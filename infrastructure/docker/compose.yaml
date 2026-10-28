@@ -1,0 +1,75 @@
+name: pixelrag
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/api.Dockerfile
+    env_file:
+      - ../../.env
+    environment:
+      AI_SERVICE_URL: http://ai:8001
+    ports:
+      - '127.0.0.1:8000:8000'
+    depends_on:
+      ai:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 2
+    restart: unless-stopped
+    networks: [services]
+  worker:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/api.Dockerfile
+    command: [/app/.venv/bin/python, -m, pixelrag_api.worker]
+    healthcheck:
+      disable: true
+    env_file:
+      - ../../.env
+    environment:
+      AI_SERVICE_URL: http://ai:8001
+    depends_on:
+      ai:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 2
+    restart: unless-stopped
+    networks: [services]
+  ai:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/ai.Dockerfile
+      target: service
+    env_file:
+      - ../../.env
+    environment:
+      HF_HOME: /models/huggingface
+    # Deliberately no published port: only API/worker can reach the AI listener.
+    volumes:
+      - model-cache:/models/huggingface
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 8g
+    cpus: 4
+    restart: unless-stopped
+    networks: [services]
+networks:
+  services:
+volumes:
+  model-cache:

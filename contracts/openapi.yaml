@@ -66,6 +66,7 @@ paths:
         is 100; encrypted, corrupt or oversized-page PDFs fail processing visibly.
         Same idempotency key and payload replays the original response; different
         payload or an in-flight request returns 409. Scope keys to owner + operation.
+        After resource deletion the retained key replays a safe 404 instead of deleted data.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -304,6 +305,8 @@ paths:
         concurrent or in-flight same-key requests return 409. Same completed key and
         payload replays existing result. Persist failures and expose via message list.
         Deleted/not-ready scoped documents yield 409; no automatic scope narrowing.
+        Deleted conversations replay a safe 404; deleted source scope replays 409.
+        Retain keys and request hashes while clearing deleted private cached content.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -471,7 +474,7 @@ components:
     Error:
       description: |
         JSON error (including FastAPI validation errors): 400 invalid_request, 401
-        unauthenticated, 404 not_found, 409 conflict/not_ready, 413 upload_too_large,
+        unauthenticated, 404 not_found, 409 conflict/not_ready/scope_unavailable, 413 upload_too_large,
         415 unsupported_media_type, 422 validation_error, 429 rate_limited,
         502 ai_unavailable, 504 ai_timeout, 500 internal_error. Retry-After on 429/503.
         Safe messages only; never paths, signed URLs, provider payloads or secrets.

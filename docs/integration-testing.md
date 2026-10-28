@@ -1,12 +1,26 @@
 # Integration and testing strategy
 
 ## Foundation checks
-Run `npm ci` then `npm run validate` from the root. The npm lock pins foundation
-validation tooling only, not future web or Python service dependencies. Contract
+Run `npm ci` then `npm run validate` from the root. The root npm lock pins validation
+tooling; web and Python services have separate committed locks. Contract
 lint checks syntax/references. Node tests exercise canonical security and schema
 expectations plus executable SQL in an embedded PostgreSQL harness. The harness
 stubs Supabase auth/storage schemas and roles; SQL behavior is real PostgreSQL,
 but no real user sessions, Storage HTTP or signing service is involved.
+
+`npm run test:runtime` additionally starts a loopback-only PGlite wire bridge and
+runs Python asyncpg against actual repository/worker code and both migrations. It
+checks upload/enqueue, manifest publication, persisted turns/citations, key replay,
+source isolation, deletion, lost leases, bounded retry/backoff and explicit retry.
+Auth/storage/AI are named test doubles. The bridge serializes one connection and
+does not prove concurrent PostgreSQL lock behavior; its Terminate handshake needs
+test-only immediate pool termination. Real PostgreSQL/Supabase concurrency remains
+a release gate. The API test virtualenv must be installed first.
+
+`npm run test:evaluation` tests evaluator behavior with mock transport only.
+`npm run test:live` is opt-in and fails when real test configuration is absent;
+it is never silently counted as passed. Its actual two-user probes are separate
+from schema policy tests. See tests/integration/README.md for variables.
 
 Record commands, outcomes and scope in integration reports. A green foundation CI
 is not an application release. No feature claims before implementation and tests.
@@ -66,6 +80,8 @@ source signing failures. Test DB/object backup and restoration. Reconcile abando
 objects, expired leases, stale pending messages and deletion jobs on a schedule.
 
 ## Current limits
-This repository is foundation documentation, contract, migration and validation
-tooling. No UI, API, AI service, durable worker or deployment is implemented yet.
-The first real end-to-end milestone remains pending.
+UI, API, durable worker, private AI adapters, CPU locks, container definitions and
+CI configuration are implemented. Live Supabase, GPU Qwen embeddings, hosted VLM,
+multi-connection job races, Docker image builds and deployed smoke checks remain
+unrun. The first real handwritten AVL milestone remains pending. See
+implementation-status.md for the recorded local evidence.

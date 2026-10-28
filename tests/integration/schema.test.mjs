@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { before, after, test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 
@@ -37,7 +37,9 @@ before(async () => {
     GRANT USAGE ON SCHEMA public, auth, storage TO anon, authenticated, service_role;
     GRANT ALL ON storage.objects TO anon, authenticated, service_role;
   `);
-  await db.exec(await readFile(new URL('../../infrastructure/migrations/0001_initial.sql', import.meta.url), 'utf8'));
+  const migrationDir = new URL('../../infrastructure/migrations/', import.meta.url);
+  for (const filename of (await readdir(migrationDir)).filter(name => name.endsWith('.sql')).sort())
+    await db.exec(await readFile(new URL(filename, migrationDir), 'utf8'));
   await db.query('INSERT INTO auth.users(id) VALUES ($1), ($2)', [a, b]);
   for (const [id, owner] of [[da, a], [dbb, b]]) {
     await db.query(`INSERT INTO documents(id, owner_id, title, filename, byte_size, sha256, storage_path)
@@ -106,6 +108,15 @@ test('page identity is immutable and one-based', async () => {
 
 test('ready document requires complete index metadata', async () => {
   await assert.rejects(db.query("UPDATE documents SET status='ready' WHERE id=$1", [da]), /check constraint/);
+});
+
+test('runtime guard permits only one pending assistant per conversation', async () => {
+  const first = '40000000-0000-4000-8000-000000000007';
+  const second = '40000000-0000-4000-8000-000000000008';
+  const sql = `INSERT INTO messages(id,conversation_id,owner_id,role,status) VALUES ($1,$2,$3,'assistant','pending')`;
+  await db.query(sql, [first, ca, a]);
+  try { await assert.rejects(db.query(sql, [second, ca, a]), /unique constraint/); }
+  finally { await db.query('DELETE FROM messages WHERE id=$1', [first]); }
 });
 
 test('atomic enqueue is service-only, owner-scoped, and duplicate active work is rejected', async () => {

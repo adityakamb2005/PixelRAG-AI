@@ -1,7 +1,7 @@
 # PixelRAG AI working agreement
 
 ## Scope and source of truth
-Day 1 establishes contracts and architecture, not a working application. Read README.md,
+The Day 1 foundation remains authoritative; implementation now exists. Read README.md,
 docs/architecture.md, docs/integration-testing.md and the assigned task before coding.
 contracts/openapi.yaml is the only HTTP contract. Internal operations are in the same
 file and MUST NOT be mounted on the public API. Auth uses Supabase directly.
@@ -50,6 +50,7 @@ project when independent tasks benefit; coordinate path ownership first.
 - Log IDs, stages, durations and safe error codes, not text/images/signed URLs/secrets.
 
 ## Completion
-Run npm ci then npm run validate at repository root. Run applicable workstream tests
+Run npm ci then npm run validate at repository root. Run npm run test:runtime after
+installing the API test virtualenv to exercise repository/worker SQL. Run workstream tests
 as features land. Report exactly which checks ran and external checks still pending.
 Keep foundation checks distinct from functional, GPU and deployed security validation.

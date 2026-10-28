@@ -1,0 +1,156 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--primary);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+}
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #fff;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --primary: #4338ca;
+  --primary-foreground: #fff;
+  --accent: #eef2ff;
+  --accent-foreground: #3730a3;
+  --border: #cbd5e1;
+  --input: #64748b;
+  --destructive: #b91c1c;
+  --destructive-foreground: #fff;
+  --success: #166534;
+}
+.dark {
+  color-scheme: dark;
+  --background: #0f172a;
+  --foreground: #f1f5f9;
+  --card: #172033;
+  --muted: #1e293b;
+  --muted-foreground: #cbd5e1;
+  --primary: #a5b4fc;
+  --primary-foreground: #0f172a;
+  --accent: #312e81;
+  --accent-foreground: #e0e7ff;
+  --border: #475569;
+  --input: #94a3b8;
+  --destructive: #fca5a5;
+  --destructive-foreground: #0f172a;
+  --success: #86efac;
+}
+* {
+  border-color: var(--border);
+}
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+}
+button,
+a,
+input,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled),
+a {
+  cursor: pointer;
+}
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+::selection {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.prose-answer {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.75;
+}
+.prose-answer p + p,
+.prose-answer ul,
+.prose-answer ol,
+.prose-answer pre {
+  margin-top: 12px;
+}
+.prose-answer ul {
+  list-style: disc;
+  padding-left: 22px;
+}
+.prose-answer ol {
+  list-style: decimal;
+  padding-left: 22px;
+}
+.prose-answer h1,
+.prose-answer h2,
+.prose-answer h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 18px 0 8px;
+}
+.prose-answer a {
+  text-decoration: underline;
+  color: var(--primary);
+}
+.prose-answer pre {
+  overflow: auto;
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.prose-answer code {
+  font-size: 12px;
+}
+.workspace-grid {
+  display: grid;
+  grid-template-columns: 244px minmax(360px, 1fr) minmax(400px, 43%);
+}
+.pane-hidden {
+  display: none;
+}
+@media (min-width: 1280px) {
+  .pane-hidden {
+    display: flex;
+  }
+}
+@media (max-width: 1279px) {
+  .workspace-grid {
+    display: flex;
+  }
+  .workspace-pane {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,6 +1,8 @@
 # PixelRAG AI architecture
 
-Status: Day 1 foundation, 2026-10-28. No application services are implemented yet.
+Foundation: 2026-10-28. Implementation status updated 2026-10-29: application,
+API/worker and AI adapters exist; see implementation-status.md for executed checks
+and pending external gates. The original ownership and contract boundaries remain.
 Target: seven-day MVP; first gate is handwritten AVL rotation retrieval with citations.
 
 ## Boundaries
@@ -43,8 +45,12 @@ prefixed /internal/ exist ONLY on the private AI listener.
 4. AI downloads only server-selected storage keys, rejects encrypted/corrupt PDFs,
    bounds render time/pixels/pages (100 max), and renders page images without relying
    on OCR. Preserve original page order and assign canonical immutable page UUIDs.
-5. Pinned official PixelRAG builds Qwen3-VL-Embedding-2B visual vectors and FAISS
-   per document. Persist page/tile-to-page mapping, normalized vector settings, upstream
+5. The adapter uses pinned official PixelRAG Qwen3-VL-Embedding-2B image helpers
+   and compatible query forwarding, plus exact per-document FAISS IndexFlatIP for
+   <=100 pages. Bounded PyMuPDF subprocess rendering replaces the upstream bulk
+   pdf2image call. These reviewed changes preserve visual retrieval and avoid IVF
+   training on tiny documents; the pipeline fingerprint identifies both changes.
+   Persist page/tile-to-page mapping, normalized vector settings, upstream
    SHA, model revision, render configuration and checksum in the index manifest.
 6. Upload immutable artifacts under owner/document/index_version. Worker publishes page
    metadata and active index_version in one DB transaction only with current lease and
@@ -90,7 +96,13 @@ Original PDFs and page images are private. Retrieval artifacts never leave serve
 
 DELETE marks deleting and enqueues durable cleanup in one transaction; deny new sources,
 retrieval and chat referencing it immediately (409 for a now-unavailable conversation).
-Workers cannot publish after tombstoning. Cleanup removes originals/pages/indexes/cache,
+Workers cannot publish after tombstoning. If ingestion was active, cleanup waits
+AI_BUILD_TIMEOUT_SECONDS + 60 seconds (default 61 minutes). AI checks its absolute
+deadline before initiating every write. The additional minute is conservative grace,
+not a proven remote-commit bound: HTTPX uses per-phase timeouts and an in-flight remote
+upload may complete later. Periodic orphan reconciliation is a production release gate;
+no hard physical-erasure deadline is claimed. Access is denied immediately. Cleanup
+removes originals/pages/indexes,
 then hard-deletes rows, with FK/citation behavior defined by schema. A scope-link deletion
 trigger permanently invalidates surviving conversations; API derives scope_available
 from this marker plus readiness. Create a new conversation for subsequent questions.

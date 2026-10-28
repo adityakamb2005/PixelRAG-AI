@@ -6,6 +6,32 @@ tables. It executes the actual migration and exercises constraints, permissions 
 It does not implement Supabase Auth JWT validation or Storage's HTTP/signed URL behavior.
 No private PDF, model download, provider secret, Docker daemon or GPU is needed.
 
+Install the API test virtualenv, then run `npm run test:runtime` at root for actual
+asyncpg calls into API/repository/worker SQL through a loopback PGlite socket. This
+executes upload -> ready -> chat/citation -> deletion with named mock auth/storage/AI,
+plus stale-lease/retry behavior. Both numbered migrations run. Single serialized
+connection and test-only immediate pool termination are wire-emulation limitations;
+real multi-connection lock/restart behavior needs real PostgreSQL integration.
+
+`deployment.test.mjs` checks private ingress, privilege/resource configuration and
+locked builds. Compose syntax can be checked without a running Docker daemon.
+
+## Opt-in live security checks
+`npm run test:live` requires an existing ready document/page owned by test user A,
+an unrelated test user B, and these process environment variables:
+
+- PIXELRAG_TEST_API_URL
+- PIXELRAG_TEST_TOKEN_A, PIXELRAG_TEST_TOKEN_B (actual short-lived user access tokens)
+- PIXELRAG_TEST_DOCUMENT_A, PIXELRAG_TEST_PAGE_A (actual UUIDs)
+- PIXELRAG_TEST_SUPABASE_URL, PIXELRAG_TEST_SUPABASE_PUBLISHABLE_KEY
+
+Use disposable test accounts/project. The suite attempts a direct title update that
+must be denied; if grants are wrong it can change that test document. It probes
+owner/foreign/anonymous reads, signing membership, internal routes and direct storage
+listing/DB writes. Missing configuration fails rather than silently skipping. Tokens
+and signed responses must not be committed or printed. These probes have not run here.
+Signed-expiry, forged-JWT live probes and concurrent job races remain additional gates.
+
 Later tests must run on a disposable real Supabase project plus API/worker/AI containers:
 
 1. Owner A cannot list/read/mutate B documents, pages, jobs, conversations, messages,

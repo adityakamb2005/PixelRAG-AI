@@ -157,11 +157,13 @@ allows one active job of either kind per document. Claim/search and
 new signed-URL issuance must exclude it. Fence/stop active workers, delete storage
 objects through Storage API, then delete the row. Repeat cleanup safely after
 crashes. When ingestion was active, defer cleanup by the shared
-`AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes); AI must reject all writes after
-its matching monotonic build deadline, including late model-thread returns. This
-permits earlier in-flight storage writes to finish before purge. Tombstone denial
-is immediate throughout the delay. Repeated cleanup sweeps remove orphan staging
-artifacts after crashes. Hard deletion cascades pages, jobs,
+`AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes); AI rejects initiation of new writes
+after its matching monotonic deadline, including late model-thread returns. This
+grace is conservative, not a hard remote-commit bound: an in-flight upload may finish
+later because HTTPX timeouts are per phase. Tombstone denial is immediate. Periodic
+physical-orphan reconciliation remains a production release gate; no complete
+physical-erasure deadline is claimed. Operational sweeps must remove orphan artifacts.
+Hard deletion cascades pages, jobs,
 scope links and citations; conversations/messages remain with their scope
 invalidated by the scope-link deletion trigger. The API must reject new messages
 for those conversations, and the UI must show deleted

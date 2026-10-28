@@ -100,10 +100,12 @@ vectors {count,dimension,key,sha256}
 Build response remains exactly the shared contract: index, canonical pages with image
 references, and manifest reference. Backend reads hashes from the private manifest.
 No local filesystem path is returned. Every artifact upload and finalization checks
-the absolute build deadline. Native GPU compute may remain busy after its caller times
-out, but cannot upload after that deadline. API deletion delays physical cleanup by the
-same maximum build window plus in-flight upload grace; tombstoning denies access at once.
-Failed partial artifacts require the backend's deletion/reconciliation cleanup.
+the absolute build deadline before initiating writes. Native GPU compute may remain
+busy after its caller times out. An in-flight remote upload can still complete after
+the deadline: HTTPX timeouts are per phase, not an absolute remote commit deadline.
+API deletion delays physical cleanup by the maximum build window plus a conservative
+grace period; this does not guarantee a hard physical-erasure time. Tombstoning denies
+access at once. Late/partial orphan reconciliation remains a production release gate.
 
 ## Evidence and limits
 

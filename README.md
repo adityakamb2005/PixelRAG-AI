@@ -3,19 +3,20 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: Day 1 foundation only.** Contracts, database migration, design system and
-development tasks are established. No running web/API/AI application, successful GPU
-retrieval or completed AVL milestone is claimed. The seven-day MVP is the next phase.
+**Status: first implementation integrated, 2026-10-29.** The Next.js workspace,
+FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
+configuration are implemented. Live Supabase, Qwen GPU inference, hosted VLM calls
+and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
 
 ## Repository
 
 ```text
-apps/web/                   Next.js / TypeScript / Tailwind / shadcn/ui boundary
-services/api/               FastAPI + Supabase authorization + durable worker boundary
-services/ai/                Official PixelRAG / Qwen / FAISS / hosted VLM boundary
+apps/web/                   Next.js / TypeScript / Tailwind / shadcn/ui workspace
+services/api/               FastAPI + Supabase authorization + durable worker
+services/ai/                Private PixelRAG / Qwen / FAISS / hosted VLM adapters
 contracts/openapi.yaml      Single shared public and private HTTP contract
 infrastructure/migrations/  Supabase SQL, ownership constraints and RLS
-infrastructure/docker/      Container/deployment plan
+infrastructure/docker/      API/AI images, worker and private Compose topology
 tests/                      Foundation checks and integration test plan
 evaluation/                 Real handwritten AVL milestone protocol
 docs/                       Architecture, design, database and four agent tasks
@@ -26,7 +27,7 @@ Start with [architecture](docs/architecture.md), [design system](docs/design-sys
 and [integration strategy](docs/integration-testing.md). Coding rules and exclusive
 ownership are in [AGENTS.md](AGENTS.md).
 
-## Validate the foundation
+## Install and validate
 
 Requires Node.js 24 and npm; no Python/GPU/provider account is needed for these checks.
 
@@ -35,19 +36,37 @@ npm ci
 npm run validate
 ```
 
-These checks lint the contract and exercise foundation/database invariants using
-embedded PostgreSQL with explicit Supabase schema/role stubs. They do not prove
-Supabase Auth/Storage behavior, GPU compatibility or real document retrieval.
-See the test files and integration strategy for the exact coverage and limitations.
+These root checks lint the contract and exercise foundation/database invariants,
+deployment configuration and evaluator behavior. They do not prove live Supabase,
+GPU compatibility or semantic retrieval. Service checks:
+
+```powershell
+uv sync --project services/api --locked --extra test
+uv sync --project services/ai --locked --extra test
+uv run --project services/api --locked --extra test pytest services/api/tests -q --asyncio-mode=auto
+uv run --project services/ai --locked --extra test pytest services/ai/tests -q
+npm run test:runtime
+Set-Location apps/web
+npm ci
+npm run generate:api
+npm run typecheck
+npm test
+npm run build
+```
+
+Python services require Python 3.12 and uv. `test:runtime` uses the API virtualenv
+and a local PostgreSQL wire bridge to execute real repository/worker SQL; Supabase,
+authentication, storage and AI are explicitly stubbed in that harness. See
+[testing strategy](docs/integration-testing.md) for exact coverage and limitations.
 
 Copy `.env.example` to a local ignored `.env` when configuring services. All values
 are placeholders. Browser sees only the public Supabase configuration and API URL;
 service-role, internal AI, database and provider secrets stay on the server. Runtime
-startup commands will be added with the first implemented service; no empty service
-scaffold is presented as runnable.
+configuration is required for API startup. See [local setup](docs/local-setup.md)
+for separate web/API/worker/AI commands and [container instructions](infrastructure/docker/README.md).
 
 The initial SQL migration targets a **fresh disposable Supabase project**, not a plain
-PostgreSQL database or an existing production project. Apply using a migration owner
+PostgreSQL database or an existing production project. Apply both numbered migrations using a migration owner
 after reviewing [database instructions](docs/database.md). Live apply is a separate gate.
 
 ## Develop in four workstreams
@@ -58,8 +77,8 @@ after reviewing [database instructions](docs/database.md). Live apply is a separ
 4. [DevOps and QA Engineer](docs/tasks/04-devops-qa.md)
 
 [Workstream instructions](docs/workstreams.md) define disjoint shared-workspace
-ownership and optional isolated Git worktrees. Do not start broad feature work until
-the foundation commit is reviewed. The integrator reviews cross-boundary changes.
+ownership and optional isolated Git worktrees. Implementation preserves the Day 1
+foundation `bf3b2b6`; the integrator reviews cross-boundary changes.
 
 ## First functional milestone
 
@@ -75,11 +94,13 @@ milestone pending until the entire workflow runs. Fixture/UI tests cannot substi
 
 Choose a hosted vision-language provider/model and region/data policy, Supabase
 project/auth settings, GPU hosting and measured capacity, immutable model revision
-and compatible dependency locks. Provision secrets outside Git. See architecture
+and the complete GPU transitive dependency lock. CPU service/web locks are committed.
+Provision secrets outside Git. See architecture
 for decisions, limits and the seven-day sequence; [testing strategy](docs/integration-testing.md)
 defines release gates. Vercel hosts the web; Python API/worker and private GPU AI
 service run in containers.
 
 Verified 2026-10-28 against [official PixelRAG source](https://github.com/StarTrail-org/PixelRAG/tree/cf91bd4fc6891a3530627a5304a3ca566e3160c2):
-use Python 3.12+, Poppler for PDFs and an explicitly configured embedding backend.
+use Python 3.12+ and an explicitly configured embedding backend. The upstream PDF
+CLI needs Poppler; this application uses the reviewed bounded PyMuPDF renderer.
 Source inspection is not an installation or GPU runtime test.

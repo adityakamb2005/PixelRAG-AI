@@ -1,0 +1,66 @@
+name: Implementation checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm run generate:api
+        working-directory: apps/web
+      - run: npm run typecheck
+        working-directory: apps/web
+      - run: npm test
+        working-directory: apps/web
+      - run: npx playwright install --with-deps chromium --only-shell
+        working-directory: apps/web
+      - run: npm run test:browser
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        service: [api, ai]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.6'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/${{ matrix.service }}/uv.lock
+      - run: uv sync --locked --extra test
+        working-directory: services/${{ matrix.service }}
+      - run: uv run --locked --extra test pytest -q
+        working-directory: services/${{ matrix.service }}
+      - uses: actions/setup-node@v4
+        if: matrix.service == 'api'
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        if: matrix.service == 'api'
+      - run: npm run test:runtime
+        if: matrix.service == 'api'
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose --env-file .env.example -f infrastructure/docker/compose.yaml config --no-env-resolution --quiet
+      - run: docker build -f infrastructure/docker/api.Dockerfile -t pixelrag-api:ci .
+      - run: docker build --target service -f infrastructure/docker/ai.Dockerfile -t pixelrag-ai:ci .

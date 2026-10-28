@@ -59,7 +59,9 @@ document from deleting back to ready.
 
 Deletion immediately denies new sources. If an ingest build was active, cleanup
 is delayed `AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes), and the AI must share
-the configured hard write deadline. Cleanup exhaustion retains a deleting tombstone
+the configured deadline for initiating artifact writes. In-flight remote uploads can
+finish after the grace period; repeated orphan reconciliation is still required before
+claiming complete physical erasure. Cleanup exhaustion retains a deleting tombstone
 for operator reconciliation. Prior signed URLs can remain usable until expiry.
 Sources are signed under a database read lock and use `Cache-Control: no-store`.
 The worker uses conservative stages: rendering while the synchronous AI build runs,

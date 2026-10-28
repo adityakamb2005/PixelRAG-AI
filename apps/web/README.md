@@ -1,70 +1,115 @@
-# Web workspace
+# PixelRAG web
 
-Day 1 status: frontend boundary and design specification only. No application
-features, package versions, or runnable frontend scaffold are claimed yet.
+Next.js App Router, strict TypeScript, Tailwind CSS, shadcn/ui primitives, Supabase
+SSR authentication, and a PDF.js canvas viewer. The frontend agent owns this package.
+The [canonical contract](../../contracts/openapi.yaml) remains the only HTTP schema;
+[design rules](../../docs/design-system.md) define the visual system.
 
-The frontend agent exclusively owns this directory. Build the client with Next.js,
-TypeScript, Tailwind CSS, shadcn/ui, and Supabase Auth after the shared foundation is
-approved for implementation. Use [the design system](../../docs/design-system.md)
-and [the canonical API contract](../../contracts/openapi.yaml).
+## Run
 
-## Planned structure
+Use Node.js 24.15 or newer in the 24 LTS line (or supported Node 26+). From this directory:
 
-```text
-app/                    App Router pages, layouts, auth callback
-components/ui/          Shared shadcn/ui primitives
-features/auth/          Registration, sign-in, session lifecycle
-features/documents/     Library, upload, processing status
-features/chat/          Conversations, composer, answer rendering
-features/sources/       PDF renderer, source cards, citation navigation
-lib/api/                Generated contract types and thin authenticated client
-lib/supabase/           Browser/server auth clients
-styles/                 Semantic theme variables
+```powershell
+npm ci
+Copy-Item .env.example .env.local
+# Configure the four public values in .env.local.
+npm run dev
 ```
 
-Keep API transport and Supabase auth helpers centralized. Generate API types from
-`contracts/openapi.yaml`; add the generation script with the application scaffold
-and do not hand-maintain duplicate DTOs. Bearer access tokens go only to the trusted
-API origin over HTTPS in deployment. Use the public Supabase URL and publishable
-key for auth; never expose database credentials, service-role credentials, AI
-credentials, or internal service tokens in browser code or `NEXT_PUBLIC_*` values.
+The default page shows a configuration screen until all public values are supplied.
+It never substitutes sample documents or answers. Build-time NEXT*PUBLIC*\* values
+must be set before building for Vercel. This package has its own exact dependency lock.
+Postinstall copies the matching locked PDF.js worker to public/; the generated
+worker is ignored by Git. API and storage origins need browser CORS access.
 
-Supabase Auth handles registration/login/logout; the backend validates identity and
-enforces document ownership. The browser does not write application database rows
-or choose private storage object paths. Upload a PDF as multipart form data to
-`POST /v1/documents` with an `Idempotency-Key`. A `202` response means the processing
-job was durably queued; poll `GET /v1/documents/{document_id}/jobs/latest` until a
-terminal state, then refresh the document. Upload bytes pass through the API;
-only source downloads use signed URLs, refreshed through authorized endpoints.
+```powershell
+npm run generate:api
+npm run typecheck
+npm test
+npm run build
+npm start
+```
 
-Plan a reviewed Supabase SSR cookie session strategy with Secure and appropriate
-SameSite cookie settings, explicit refresh handling, and CSRF review for cookie-auth
-routes. The public FastAPI calls still use Bearer tokens. Do not assume the default
-Supabase browser storage configuration satisfies this policy; finalize the SSR/browser
-configuration during auth implementation. Do not manually cache tokens or private
-content in local storage. No auth package configuration is implemented on Day 1.
+The generator reads the monorepo contract, removes private paths and unreachable
+private schemas, and writes lib/api/generated.ts with the source SHA256. Commit that
+generated file alongside contract changes; never hand-edit it. Build regenerates it.
 
-## Integration behavior
+## Implemented flows
 
-The library, conversation, and source panes share document and citation selection
-state. Use immutable citation `page_id` and 1-based `page_number`; never infer page
-numbers from array indexes or store signed URLs as citation identity. Treat server
-processing states and limits as canonical. Do not submit questions against documents
-that are not ready, or against conversations whose derived `scope_available` flag is
-false because a scoped document is unavailable or deleted. Preserve citation page
-selection when refreshing source URLs.
+- Email/password registration, sign-in, confirmation callback, password recovery,
+  password update, session refresh, and logout through Supabase.
+- Responsive library/chat/source workspace, light/dark theme, private account state
+  clearing, library search/pagination, document rename/delete, and conversation management.
+- Multipart POST /v1/documents with Idempotency-Key; actual 202 enqueue response,
+  latest-job polling, visible failures/retry and no invented processing percentages.
+- Fixed ready-document conversation scope, synchronous questions, safe Markdown,
+  persisted messages, explicit insufficient evidence, and citation navigation.
+- Original PDF download and PDF.js page canvas, source-page membership check,
+  1-based page navigation, zoom, signed URL refresh and source-unavailable handling.
 
-Clear private query caches, viewer buffers, and selected documents on logout or
-account change. Sanitize Markdown and external links. Render errors without raw
-provider responses or private implementation details. Guard against duplicate chat
-submissions using the API contract's supported request semantics: retry an uncertain
-network result with the same key to recover its persisted outcome. That also replays
-a persisted failed response; an explicit new attempt after a confirmed failure uses
-a new key. Never create a new attempt for an already completed turn.
+No fixture data is reachable from the application. Test fixtures live only under
+tests/. The browser never writes application database rows or chooses storage paths.
 
-Frontend tests should cover stateful UI behavior and API contract integration.
-Browser-level tests must verify citation navigation to the exact original PDF page,
-keyboard behavior, auth boundaries, and responsive layouts. Label all test fixtures
-clearly; live responses must use the actual visual retrieval pipeline.
+## Authentication and privacy
 
-See the specialized frontend task in `docs/tasks/` for implementation sequencing.
+Configure the Supabase site URL and exact allowed redirect URL
+`<NEXT_PUBLIC_APP_URL>/auth/callback`. Registration confirmation and recovery must
+use the PKCE code flow supported by @supabase/ssr; verify the project's email
+templates and redirect settings against the actual project before release.
+The callback accepts only a code and an allowlisted recovery destination, never an
+arbitrary redirect URL. It exchanges the code using the cookie-bound verifier.
+
+Browser and server clients use the same SSR cookie strategy: SameSite=Lax, path /,
+and Secure for HTTPS app URLs. Cookies are intentionally accessible to the Supabase
+browser client for refresh and Bearer API calls; this is not an HttpOnly-only session
+architecture. No custom cookie-auth mutation routes exist; callback PKCE and auth
+requests use the SDK. Review actual deployment cookie scope, email callback and CSRF
+behavior before release. The proxy validates/refreshes with getUser; the public API
+independently verifies every Bearer token. The UI gate is not authorization.
+
+Only public Supabase URL/publishable key, public API URL and app URL belong in this
+package's environment. Never add service-role, database, provider, internal AI
+or storage signing credentials. SSR pages contain no private API data. API responses
+and source downloads use no-store. Logout/account changes unmount the workspace,
+abort API requests and discard document/chat/viewer buffers. Only theme preference
+is stored manually in local storage.
+
+Chat retries preserve a UUID key for uncertain network outcomes; the same key recovers
+the persisted result, including a persisted failure. An explicit new attempt
+after failure uses a new key. Completed turns are not automatically resubmitted.
+A replay after source deletion can return 404 or 409 scope_unavailable/not_ready; the UI blocks the
+unavailable scope and guides the user to start a new conversation.
+
+Signed URLs identify no permanent state. Citations use immutable page_id and 1-based
+page_number; the viewer checks their correspondence through the authorized page
+list before loading the original. Links refresh before expiry while preserving page
+selection. Already downloaded pixels and issued signed URLs cannot be recalled from
+another browser after a remote deletion; the server enforces subsequent access.
+
+## Verification scope
+
+Vitest tests isolate transport/auth failures, account-state reset, input boundaries,
+upload state, fixed conversation scope, idempotent retry semantics, Markdown safety,
+citation-page mapping and PDF source refresh. Their auth/API/PDF fixtures are unit
+evidence only, not retrieval or live Supabase evidence.
+
+Real Supabase Auth/Storage, hosted generation, GPU retrieval, and handwritten AVL
+end-to-end remain external release gates. The canvas viewer exposes page/document
+labels and original-download access; a full PDF text/annotation accessibility layer
+is deferred. Desktop panes use fixed library/flexible chat/viewer widths; interactive
+pane resizing is also deferred. See tests/browser/ for isolated browser fixture checks.
+
+```powershell
+npx playwright install --only-shell chromium
+npm run test:browser
+```
+
+These browser checks start loopback-only fixture Auth/API services and an independently
+configured Next.js development server. They capture ignored .local/browser-evidence
+screenshots. Test sessions and fixture answers never enter the application bundle.
+
+Sources: [Supabase SSR client guide](https://supabase.com/docs/guides/auth/server-side/creating-a-client?queryGroups=framework&framework=nextjs),
+[Supabase SSR cookie design](https://github.com/supabase/ssr/blob/main/docs/design.md),
+[Next.js proxy](https://nextjs.org/docs/app/api-reference/file-conventions/proxy),
+[shadcn/ui](https://ui.shadcn.com/docs),
+[PDF.js](https://github.com/mozilla/pdf.js).

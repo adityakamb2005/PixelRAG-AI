@@ -113,8 +113,9 @@ class VisualEngine:
                 raise EngineError("build_timeout", "Visual indexing exceeded its deadline.", 504)
 
         def put(ref: StorageRef, data: bytes, content_type: str) -> None:
-            # Computation may be non-cancellable in native code, but an expired
-            # invocation must never create late artifacts after delayed deletion.
+            # Expired native compute must not initiate new artifact uploads.
+            # An already in-flight remote write can finish later; physical orphan
+            # reconciliation remains necessary even after delayed cleanup.
             check_deadline()
             self.store.put(ref, data, content_type)
 

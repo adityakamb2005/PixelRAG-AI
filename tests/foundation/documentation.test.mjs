@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const ignored = new Set(['.git', 'node_modules', '.local', '.worktrees']);
+const ignored = new Set(['.git', 'node_modules', '.local', '.worktrees', '.venv', '.next', '.pytest_cache', '.ruff_cache', '__pycache__']);
 async function markdownFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
   const files = [];

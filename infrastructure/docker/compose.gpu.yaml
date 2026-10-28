@@ -1,0 +1,15 @@
+# Add to the base Compose file only on a configured NVIDIA host.
+services:
+  ai:
+    build:
+      target: gpu
+    gpus: all
+    mem_limit: 24g
+    environment:
+      EMBEDDING_DEVICE: cuda
+      EMBEDDING_MODEL_PATH: /models/embedding/${EMBEDDING_MODEL_REVISION:?Set reviewed model commit}
+    volumes:
+      - type: bind
+        source: ${PIXELRAG_MODEL_HOST_PATH:?Set absolute path to reviewed pinned model snapshot}
+        target: /models/embedding/${EMBEDDING_MODEL_REVISION:?Set reviewed model commit}
+        read_only: true

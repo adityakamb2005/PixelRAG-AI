@@ -1,0 +1,4 @@
+# Generated from the exact locked pdfjs-dist dependency by postinstall.
+public/pdf.worker.min.mjs
+test-results/
+playwright-report/

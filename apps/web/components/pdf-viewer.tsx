@@ -1,0 +1,429 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import type {
+  PDFDocumentLoadingTask,
+  PDFDocumentProxy,
+  RenderTask,
+} from "pdfjs-dist";
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileSearch,
+  FileText,
+  Loader2,
+  RefreshCw,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  ApiClient,
+  errorMessage,
+  isAbort,
+  type DocumentRecord,
+  type SignedAsset,
+} from "@/lib/api/client";
+import type { SourceTarget } from "@/components/workspace";
+export function PdfViewer({
+  api,
+  target,
+  document: record,
+  onPage,
+  onBack,
+}: {
+  api: ApiClient;
+  target: SourceTarget | null;
+  document?: DocumentRecord;
+  onPage: (page: number) => void;
+  onBack: () => void;
+}) {
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [asset, setAsset] = useState<SignedAsset | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [error, setError] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [width, setWidth] = useState(500);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const selectedId = target?.documentId;
+  const page = target?.page || 1;
+  const citedPageId = target?.pageId;
+  const citedPageNumber = citedPageId ? page : undefined;
+  const unavailable = record && record.status !== "ready";
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const observer = new ResizeObserver((entries) => {
+      setWidth(entries[0]?.contentRect.width ?? 500);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!target?.citationId) return;
+    heading.current?.focus();
+  }, [target?.citationId]);
+  useEffect(() => {
+    let cancelled = false;
+    let loadingTask: PDFDocumentLoadingTask | undefined;
+    const abort = new AbortController();
+    setPdf(null);
+    setAsset(null);
+    setError("");
+    if (!selectedId || unavailable) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    async function load() {
+      if (citedPageId) {
+        const pages = await api.pages(selectedId!);
+        if (
+          !pages.items.some(
+            (item) =>
+              item.id === citedPageId && item.page_number === citedPageNumber,
+          )
+        )
+          throw new Error("Citation source is unavailable");
+      }
+      const signed = await api.asset(selectedId!);
+      if (
+        signed.content_type !== "application/pdf" ||
+        !Number.isFinite(Date.parse(signed.expires_at)) ||
+        Date.parse(signed.expires_at) <= Date.now()
+      )
+        throw new Error("Invalid or expired source");
+      const url = new URL(signed.url);
+      if (!["https:", "http:"].includes(url.protocol))
+        throw new Error("Invalid source URL");
+      const response = await fetch(signed.url, {
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
+      });
+      if (!response.ok) throw new Error("Source could not be downloaded");
+      const data = new Uint8Array(await response.arrayBuffer());
+      if (data.byteLength > 52_428_800)
+        throw new Error("Source exceeds PDF limit");
+      const pdfjs = await import("pdfjs-dist");
+      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      // PDF JavaScript and active content are never executed by the canvas viewer.
+      loadingTask = pdfjs.getDocument({
+        data,
+        enableXfa: false,
+        disableAutoFetch: true,
+      });
+      const loaded = await loadingTask.promise;
+      if (cancelled) {
+        await loadingTask.destroy();
+        return;
+      }
+      setPdf(loaded);
+      setAsset(signed);
+    }
+    load()
+      .catch((err) => {
+        if (!cancelled && !isAbort(err))
+          setError(
+            err instanceof Error && err.name === "PasswordException"
+              ? "This PDF is password protected and cannot be displayed."
+              : err instanceof Error && err.name === "ApiError"
+                ? errorMessage(err)
+                : "This source could not be opened. Refresh the source to request a new link.",
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      abort.abort();
+      void loadingTask?.destroy();
+    };
+  }, [api, selectedId, unavailable, reload, citedPageId, citedPageNumber]);
+  useEffect(() => {
+    if (!asset) return;
+    const delay = Math.max(
+      1000,
+      new Date(asset.expires_at).getTime() - Date.now() - 30_000,
+    );
+    const timer = setTimeout(
+      () => setReload((value) => value + 1),
+      Math.min(delay, 270_000),
+    );
+    return () => clearTimeout(timer);
+  }, [asset]);
+  useEffect(() => {
+    if (!pdf || !canvas.current || width < 50) return;
+    let cancelled = false;
+    let task: RenderTask | undefined;
+    setRendering(true);
+    async function render() {
+      const source = await pdf!.getPage(
+        Math.min(Math.max(1, page), pdf!.numPages),
+      );
+      if (cancelled || !canvas.current) return;
+      const natural = source.getViewport({ scale: 1 });
+      const scale = Math.min(3, ((width - 40) / natural.width) * zoom);
+      const viewport = source.getViewport({ scale });
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const element = canvas.current;
+      element.width = Math.floor(viewport.width * ratio);
+      element.height = Math.floor(viewport.height * ratio);
+      element.style.width = `${viewport.width}px`;
+      element.style.height = `${viewport.height}px`;
+      task = source.render({
+        canvas: element,
+        viewport,
+        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
+      });
+      await task.promise;
+    }
+    render()
+      .catch((err) => {
+        if (!cancelled && err?.name !== "RenderingCancelledException")
+          setError(
+            "This page could not be rendered. Try refreshing the source.",
+          );
+      })
+      .finally(() => {
+        if (!cancelled) setRendering(false);
+      });
+    return () => {
+      cancelled = true;
+      task?.cancel();
+    };
+  }, [pdf, page, width, zoom]);
+  return (
+    <>
+      <div className="flex h-16 shrink-0 items-center gap-3 border-b bg-card/70 px-5">
+        <span className="grid size-8 place-items-center rounded-lg border bg-card">
+          <FileText className="size-4 text-muted-foreground" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2
+            ref={heading}
+            tabIndex={-1}
+            className="truncate text-sm font-semibold outline-none"
+          >
+            {record?.title || (target ? "Original document" : "Source viewer")}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {target?.citationId
+              ? `Cited evidence · page ${page}`
+              : target
+                ? "Original PDF"
+                : "The evidence, in full view"}
+          </p>
+        </div>
+        {asset && (
+          <Button variant="ghost" size="icon" asChild>
+            <a
+              href={asset.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+              aria-label="Open original PDF"
+            >
+              <Download />
+            </a>
+          </Button>
+        )}
+      </div>
+      {selectedId && !unavailable && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card/50 px-3 py-2">
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Previous page"
+              onClick={() => onPage(page - 1)}
+              disabled={page <= 1 || !pdf}
+            >
+              <ChevronLeft />
+            </Button>
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              Page{" "}
+              <input
+                aria-label="PDF page number"
+                type="number"
+                min={1}
+                max={pdf?.numPages || 100}
+                value={page}
+                className="h-7 w-11 rounded border bg-card px-1 text-center text-foreground"
+                onChange={(event) => {
+                  const next = Number(event.target.value);
+                  if (
+                    Number.isInteger(next) &&
+                    next >= 1 &&
+                    next <= (pdf?.numPages || 100)
+                  )
+                    onPage(next);
+                }}
+              />
+              of {pdf?.numPages || "–"}
+            </label>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Next page"
+              onClick={() => onPage(page + 1)}
+              disabled={!pdf || page >= pdf.numPages}
+            >
+              <ChevronRight />
+            </Button>
+          </div>
+          <div className="flex items-center gap-0.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Zoom out"
+              onClick={() => setZoom((value) => Math.max(0.5, value - 0.25))}
+              disabled={zoom <= 0.5}
+            >
+              <ZoomOut />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 px-1.5 text-[11px]"
+              onClick={() => setZoom(1)}
+              aria-label="Fit page width"
+            >
+              {Math.round(zoom * 100)}%
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Zoom in"
+              onClick={() => setZoom((value) => Math.min(2, value + 0.25))}
+              disabled={zoom >= 2}
+            >
+              <ZoomIn />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="Refresh source"
+              onClick={() => setReload((value) => value + 1)}
+            >
+              <RefreshCw />
+            </Button>
+          </div>
+        </div>
+      )}
+      <div
+        ref={container}
+        className="relative min-h-0 flex-1 overflow-auto p-5"
+      >
+        {!selectedId ? (
+          <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+            <div className="relative mb-6">
+              <div className="absolute inset-0 -rotate-12 rounded-xl border bg-card/60" />
+              <div className="relative grid h-24 w-20 place-items-center rounded-xl border bg-card shadow-sm">
+                <FileSearch className="size-8 text-muted-foreground/70" />
+              </div>
+            </div>
+            <h3 className="text-sm font-semibold">
+              Every answer has a source.
+            </h3>
+            <p className="mt-2 max-w-[230px] text-xs leading-5 text-muted-foreground">
+              Open a document or click an answer's citation to see the original
+              page here.
+            </p>
+          </div>
+        ) : unavailable ? (
+          <div className="flex h-full flex-col items-center justify-center text-center">
+            <Loader2
+              className={
+                record?.status === "failed"
+                  ? "mb-4 size-6 text-destructive"
+                  : "mb-4 size-6 animate-spin text-muted-foreground"
+              }
+            />
+            <p className="text-sm font-medium">
+              {record?.status === "failed"
+                ? "Processing failed"
+                : record?.status === "deleting"
+                  ? "Source is being deleted"
+                  : "Your document is being prepared"}
+            </p>
+            <p className="mt-2 max-w-xs text-xs text-muted-foreground">
+              {record?.status === "failed"
+                ? "Retry processing from your library or upload another PDF."
+                : "Original pages become available when visual indexing is ready."}
+            </p>
+          </div>
+        ) : error ? (
+          <div className="flex h-full flex-col items-center justify-center text-center">
+            <p role="alert" className="max-w-xs text-sm text-muted-foreground">
+              {error}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-4"
+              onClick={() => setReload((value) => value + 1)}
+            >
+              <RefreshCw />
+              Refresh source
+            </Button>
+          </div>
+        ) : (
+          <>
+            {loading && (
+              <p
+                role="status"
+                className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
+              >
+                <Loader2 className="size-4 animate-spin" />
+                Opening original PDF…
+              </p>
+            )}
+            <canvas
+              ref={canvas}
+              hidden={!pdf || loading}
+              className="mx-auto bg-white shadow-md"
+              aria-label={`Original PDF page ${page}${record ? ` of ${record.title}` : ""}`}
+              role="img"
+            />
+            {rendering && !loading && (
+              <span
+                role="status"
+                className="absolute right-7 top-7 rounded-full bg-card p-2 shadow"
+              >
+                <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                <span className="sr-only">Rendering page {page}</span>
+              </span>
+            )}
+          </>
+        )}
+      </div>
+      <footer className="flex h-10 shrink-0 items-center justify-between gap-2 border-t px-4 text-[10px] text-muted-foreground">
+        <span>
+          {target
+            ? `Original source${target.pageId ? " · cited page" : ""}`
+            : "Diagrams, details, and context preserved."}
+        </span>
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1 text-primary xl:hidden"
+        >
+          <ArrowLeft className="size-3" />
+          Back to chat
+        </button>
+      </footer>
+    </>
+  );
+}

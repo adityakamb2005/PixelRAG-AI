@@ -1,7 +1,8 @@
 # Container deployment boundary
 
-Day 1 contains deployment requirements, not runnable application images. Add Dockerfiles
-after service entrypoints and dependency locks exist; don't use placeholder health services.
+Container definitions now use the implemented service entrypoints and committed CPU
+dependency locks. Compose configuration is validated; local image builds/runs remain
+unrun because the Docker Linux daemon is unavailable. Liveness is not GPU readiness.
 
 | Process | Environment | Public ingress |
 | --- | --- | --- |
@@ -30,5 +31,49 @@ structured redacted logs, queue-age/stale-lease metrics and provider timeout ala
 Inject credentials via hosting secrets; never bake .env into image layers. The web build
 receives only NEXT_PUBLIC_ values. Treat signed URLs as secrets and avoid logging them.
 
-CI currently checks contracts and SQL invariants. Image builds, GPU inference, real
-Supabase policies/storage, hosted VLM and deployed smoke tests are pending implementation.
+CI definitions check contract/SQL/evaluator invariants, web typecheck/tests/build,
+Python tests, actual repository/worker SQL through a wire bridge and CPU image builds.
+Remote execution of these workflows has not been claimed. GPU inference, real Supabase,
+hosted VLM and deployed smoke tests remain external release gates.
+
+## Validate and run
+From the repository root, after replacing `.env` placeholders and applying migrations:
+
+```powershell
+docker compose --env-file .env.example -f infrastructure/docker/compose.yaml config --no-env-resolution --quiet
+docker compose --env-file .env -f infrastructure/docker/compose.yaml up --build
+```
+
+The base AI target is a CPU adapter/service image; model operations fail clearly until
+the GPU dependency profile and reviewed model snapshot exist. It is useful for service
+inspection, not a CPU substitute for Qwen inference. For a reviewed NVIDIA Linux host:
+
+```powershell
+docker compose --env-file .env -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.gpu.yaml up --build
+```
+
+Set PIXELRAG_MODEL_HOST_PATH to the absolute host snapshot directory and
+EMBEDDING_MODEL_REVISION to its reviewed commit. The read-only container mount ends in
+that commit, matching the adapter's identity check. Configure EMBEDDING_MODEL_PATH
+accordingly for non-Compose deployments. GPU profile pins direct versions only;
+resolve the transitive CUDA lock and exercise the host driver before deployment.
+
+Only API port 8000 is published, on loopback. Put an HTTPS ingress in front for deployed
+access; do not publish 8001. Web deployment uses Vercel with apps/web as root directory,
+its committed npm lock, public variables only and the configured auth redirect.
+The web contract generator reads ../../contracts/openapi.yaml, so Vercel must include
+monorepo files outside the project directory; verify this setting/build before release.
+
+Runtime credentials are injected through the ignored env file, not build arguments.
+CPU images run as UID10001, drop capabilities, have a read-only root and bounded tmpfs.
+The AI model cache volume is writable; snapshot bind mount is read-only. Private index
+artifacts remain in Supabase; no local persistent FAISS cache is currently implemented.
+Initial Compose memory/CPU values are provisional, not measured throughput promises.
+
+## Operations still requiring configured infrastructure
+Monitor job age/retries/lease loss, OOM and provider latency/errors, plus cleanup jobs
+stuck deleting. Configure a log formatter/collector to retain safe IDs and durations;
+never log content, signed capabilities or credentials. Verify liveness separately from
+DB/model/provider readiness. Test backups/restoration and network egress on the actual
+host. The durable worker reclaims jobs and stale turns, but orphan-object/account and
+failed-cleanup reconciliation still needs an operational schedule/runbook.
