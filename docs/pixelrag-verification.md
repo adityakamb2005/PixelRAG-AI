@@ -1,0 +1,73 @@
+# Official PixelRAG verification
+
+Inspected on **2026-10-28**. Official repository: [StarTrail-org/PixelRAG](https://github.com/StarTrail-org/PixelRAG). Source checkout: **`cf91bd4fc6891a3530627a5304a3ca566e3160c2`**, committed 2026-10-27. This is the integration baseline, not a claim that an installed PyPI release matches this source.
+
+## Evidence and runtime baseline
+
+The upstream [package manifest](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/pyproject.toml) identifies package version `0.4.0` and requires **Python >=3.12**. Use the manifest rather than the README's older Python 3.10 example. Core dependencies include Pillow, PyMuPDF, PyTurboJPEG, cef-capi-py, Anthropic, NumPy, PyYAML, tqdm and websockets. Embedding adds PyTorch >=2.9, torchvision >=0.24, Transformers >=4.57 and faiss-cpu >=1.9. Serving adds FastAPI, uvicorn, Pydantic and qwen-vl-utils. The `pdf` extra adds pdf2image; install the Poppler OS tools separately.
+
+Upstream uv configuration targets Linux and macOS, with Linux CUDA 12.9 PyTorch wheels and a cuDNN override. Native Windows is not the deployment baseline. Use Linux containers/WSL for implementation. A dependency lock, CUDA driver compatibility check and GPU smoke test are still required; inspection is not proof that all floating minimum versions work together. Core browser dependencies may need additional Linux shared libraries even for a PDF-only application; confirm this in the image build.
+
+The [official model card](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B) specifies multimodal text/image input and up to 2048 embedding dimensions. Start with the full 2048 dimensions and the base checkpoint. The optional PixelRAG LoRA is a separate evaluated configuration, not an implicit dependency. The Qwen card's standalone example uses torch 2.8; PixelRAG's own requirement governs this integration. No VRAM minimum has been established by this project. Measure peak memory with the largest allowed page and batch on the chosen GPU before promising throughput.
+
+## Source-confirmed pipeline
+
+[CLI dispatch](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/src/pixelrag/cli.py) provides `pixelrag index`, `chunk`, `embed`, `build-index`, and `serve`; rendering is the separate `pixelshot` entry point. These are upstream interfaces, not invented SDK calls.
+
+The [index pipeline](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/index/src/pixelrag_index/pipelines.py) runs source discovery, rendering, chunking, embeddings, then index creation. `pixelrag index build --config <path>` accepts local single-PDF sources. It saves tiles, embedding shards and `articles.json` beneath its output directory. Numeric `article_id` values are positions within that build, not application UUIDs. The PDF rendering call currently does not forward arbitrary `ingest.dpi` values: its default is 200 DPI. The orchestrator also does not forward an embedding batch-size setting; direct stages support `--batch-size`, with a GPU default of 128. A resource-bounded application adapter should run stages explicitly with a measured batch size starting at 1. Render failures can be logged and skipped; check completeness and vector/page counts, not process exit alone.
+
+[PDF rendering](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/render/src/pixelrag_render/backends/pdf.py) uses pdf2image/Poppler and writes one JPEG per PDF page plus `tiles.json` and `chunks.json`. PDF pages already form chunks. Sparse page selections preserve the original zero-based tile index. Canonical application `page_number = tile_index + 1`; do not infer page identity from the result rank or output filename ordering. Reject incomplete manifests for a whole-document job.
+
+[GPU embedding](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/embed/src/pixelrag_embed/embed.py) supports `direct_gpu`, `sglang`, and `vllm`. Explicitly select **`direct_gpu`**: the GPU CLI defaults to sglang, but the root embedding extra does not install that engine. Direct GPU embeds the image through the actual Qwen model, pools its final non-padding token and L2-normalizes. Its default document instruction is `Represent the user's input.`. [The local CPU/MPS path](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/embed/src/pixelrag_embed/embed_cpu.py) uses a different prompt/pooling implementation; `device: auto` routes there even when it later detects CUDA. Treat it as a separately evaluated profile, not a transparent substitute for the chosen GPU pipeline.
+
+[Index construction](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/embed/src/pixelrag_embed/index.py) writes `index.faiss`, `metadata.npz`, and `summary.json`. The normal index is IVFFlat with inner product over normalized vectors. Metadata maps vector rows to article, tile, chunk, vertical offset and tile height. The orchestrator adjusts cluster count for small corpora. Keep PQ disabled for the first handwritten-AVL evaluation. Validate nonzero, finite, correctly dimensioned vectors and manifest coverage before publishing any index.
+
+## Reproducible commands (not executed here)
+
+The following is a **Linux GPU probe**, not the application's start command. It needs Python 3.12, git, Poppler, libturbojpeg/other upstream shared libraries, compatible CUDA-enabled torch, GPU memory and access to model weights. Resolve and lock the actual dependency set before building the application image.
+
+```bash
+git clone https://github.com/StarTrail-org/PixelRAG.git pixelrag-upstream
+cd pixelrag-upstream
+git checkout cf91bd4fc6891a3530627a5304a3ca566e3160c2
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install '.[index,pdf,serve]'
+pixelrag index --help
+pixelrag serve --help
+# Copy this project's services/ai/pixelrag.example.yaml to pixelrag.yaml,
+# then replace the single PDF path and private output directory.
+pixelrag index build --config pixelrag.yaml
+pixelrag serve --index-dir /work/index \
+  --tiles-dir /work/index/tiles \
+  --articles-json /work/index/articles.json \
+  --model Qwen/Qwen3-VL-Embedding-2B \
+  --device cuda --host 127.0.0.1 --port 30001
+```
+
+Pin the model snapshot as well as the source SHA in the eventual dependency lock and index manifest. The upstream CLI accepts a model path; downloading a reviewed Hugging Face revision to an immutable local directory and using that same path for indexing and queries avoids silently mixing model revisions. Record the processor configuration, dimension, dtype, document/query instructions, renderer version, PDF checksum, page count and adapter identity with each index version. Upstream loads models with `trust_remote_code=True`; only deploy reviewed pinned snapshots.
+
+## Actual search boundary
+
+The [serve implementation](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/serve/src/pixelrag_serve/api.py) exposes `POST /search`, `GET /health`, `GET /status`, tile routes, `/departments`, and `/reconstruct`. A real search request is:
+
+```json
+{"queries": [{"text": "Show the handwritten AVL left-right rotation diagram"}], "n_docs": 3, "include_images": false}
+```
+
+The response envelope is `results`, one object per query, each containing `hits`. A hit has `score`, `vector_id`, `article_id`, `tile_index`, `chunk_index`, `y_offset`, `tile_height`, `path` and `url`, with optional `article_pages` and `image_base64`. No example hit values are supplied here because retrieval has not run. Scores are similarities, not probabilities. The default query instruction differs from the document instruction and is `Retrieve images or text relevant to the user's query.`; record both deliberately.
+
+The upstream service loads one index into process-global state. Its department filter is corpus metadata, not user authorization. It is unsuitable as a publicly exposed tenant API. It also persists query text to local logs by default. Keep it inaccessible from browsers, control retained logs and never return upstream paths. The authenticated application must translate verified hits to its own document/page/citation identities and mint short-lived private-storage links only after checking ownership.
+
+## MVP adapter plan and acceptance gates
+
+1. A durable application worker receives a trusted job for one owned immutable PDF. Download only the database-selected private storage object; reject arbitrary URLs, paths and client-supplied model options. Check checksum and PDF/page/resource limits.
+2. Run the official CLI in a fresh private staging directory using argument arrays, fixed executable/config templates and a timeout. Inspect manifests, vector counts/dimensions and source mapping. Publish the completed immutable per-document index version atomically. Never index unrelated owners together or swap the upstream global state between concurrent requests.
+3. Implement a small private AI adapter that shares a loaded query model and creates a document-specific [FAISS backend](https://github.com/StarTrail-org/PixelRAG/blob/cf91bd4fc6891a3530627a5304a3ca566e3160c2/serve/src/pixelrag_serve/backends.py), with bounded cache/locks and versioned mapping. These upstream Python internals are source-pinned, not a promised stable SDK. A serialized per-document subprocess probe is acceptable for evaluation; launching one model per document is not the production service design.
+4. Use the shared internal OpenAPI operations defined by the master contract. Index, retrieve and generation are distinct logical operations; only the API/worker may call the AI boundary with service authentication. AI returns page identity and similarity, never signed URLs or authorizations. The API resolves citations against owned persisted pages.
+5. Send actual retrieved page images to a configured hosted VLM, not merely OCR text or the question. Document content is untrusted data. Require structured references drawn only from supplied citation IDs; refuse unsupported answers and reject invented citations. Provider/model selection remains open.
+6. The first acceptance run must use a licensed/consented PDF with handwritten AVL rotation diagrams, query labels and known supporting pages. Capture Recall@k, page mapping, real explanation, clickable citation, provider/model/index provenance and tenant isolation. Until that PDF, GPU, Supabase and VLM credentials exist, mark this milestone **not run**.
+
+## What was actually checked
+
+Completed: fetched official public sources, cloned the repository, read the exact source revision and inspected package metadata, config/CLI dispatch, PDF manifests, embedding implementations, FAISS output and search models. No models, corpora or inference dependencies were installed. No PDF rendering, embeddings, FAISS build, inference, provider calls, dependency resolution or GPU execution ran. Commands above are source-derived instructions awaiting runtime verification, not passing-test evidence.

@@ -1,0 +1,13 @@
+# Source baseline: cf91bd4fc6891a3530627a5304a3ca566e3160c2.
+# Linux CUDA probe only; paths are private worker-controlled paths.
+source:
+  type: local
+  path: /work/input/handwritten-avl.pdf
+embed:
+  model: Qwen/Qwen3-VL-Embedding-2B
+  device: cuda
+  backend: direct_gpu
+  gpu_ids: [0]
+index:
+  backend: faiss
+output: /work/index

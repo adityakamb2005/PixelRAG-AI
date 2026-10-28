@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private handwritten AVL evaluation manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fixture_id", "pdf_path", "sha256", "permission_confirmed", "contains_handwriting", "questions"],
+  "properties": {
+    "fixture_id": { "type": "string", "minLength": 1 },
+    "pdf_path": { "type": "string", "pattern": "\\.pdf$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "permission_confirmed": { "const": true },
+    "contains_handwriting": { "const": true },
+    "questions": {
+      "type": "array", "minItems": 2,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "query", "answerable", "relevant_pages", "expected_concepts"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "query": { "type": "string", "minLength": 1 },
+          "answerable": { "type": "boolean" },
+          "relevant_pages": { "type": "array", "uniqueItems": true, "items": { "type": "integer", "minimum": 1, "maximum": 100 } },
+          "expected_concepts": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        },
+        "allOf": [
+          { "if": { "properties": { "answerable": { "const": true } } }, "then": { "properties": { "relevant_pages": { "minItems": 1 }, "expected_concepts": { "minItems": 1 } } }, "else": { "properties": { "relevant_pages": { "maxItems": 0 } } } }
+        ]
+      }
+    }
+  }
+}

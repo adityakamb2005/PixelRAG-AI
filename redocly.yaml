@@ -1,0 +1,6 @@
+extends:
+  - minimal
+rules:
+  no-unused-components: off
+  # Day 1 documents local development listeners, not a deployed hostname.
+  no-server-example.com: off

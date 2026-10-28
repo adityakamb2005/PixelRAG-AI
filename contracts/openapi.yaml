@@ -1,0 +1,617 @@
+openapi: 3.1.0
+info:
+  title: PixelRAG AI
+  version: 0.1.0
+  description: |
+    Day 1 contract, not implemented endpoints. Public routes run on API port 8000.
+    Internal routes run ONLY on private AI port 8001 with service authentication.
+    Registration, login, logout and token refresh use Supabase Auth directly.
+    All UUID ownership derives from verified JWT sub. Foreign and missing IDs both
+    return 404. JSON errors use Error. Dates use UTC RFC3339. Pages are 1-based.
+    Browser never provides storage paths, index versions or owner IDs.
+servers:
+  - url: http://localhost:8000
+    description: Local public API (HTTPS required when deployed)
+security:
+  - UserBearer: []
+tags:
+  - {name: Health, description: Process liveness without secrets}
+  - {name: Documents, description: Owned document ingestion and private sources}
+  - {name: Conversations, description: Fixed document scope and persisted chat}
+  - {name: Internal, description: Private AI operations; never public API routes}
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Health]
+      summary: Check process liveness
+      security: []
+      responses:
+        '200':
+          description: Process is alive (does not assert GPU or provider readiness)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ok}
+  /v1/documents:
+    get:
+      operationId: listDocuments
+      tags: [Documents]
+      summary: List owned documents
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Owned documents ordered by created_at and id descending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Document'}}
+                  next_cursor: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: uploadDocument
+      tags: [Documents]
+      summary: Upload a PDF and durably queue visual indexing
+      description: |
+        Streams at most 52428800 bytes; validates PDF magic and MIME. Returns only
+        after storage succeeds and document/job enqueue commits. Rendered page limit
+        is 100; encrypted, corrupt or oversized-page PDFs fail processing visibly.
+        Same idempotency key and payload replays the original response; different
+        payload or an in-flight request returns 409. Scope keys to owner + operation.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: 'PDF only, including scanned PDFs'}
+                title: {type: string, minLength: 1, maxLength: 200}
+      responses:
+        '202': {$ref: '#/components/responses/DocumentAccepted'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+    get:
+      operationId: getDocument
+      tags: [Documents]
+      summary: Get owned document status
+      responses:
+        '200':
+          description: Current document state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Document'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: renameDocument
+      tags: [Documents]
+      summary: Rename an owned document
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TitleInput'}
+      responses:
+        '200':
+          description: Updated document
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Document'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteDocument
+      tags: [Documents]
+      summary: Tombstone and durably queue private asset cleanup
+      description: |
+        Idempotent. Returns 202 for an existing own tombstone, 404 after hard deletion.
+        Denies new reads/retrieval immediately; prior signed URLs may work until expiry.
+      responses:
+        '202':
+          description: Document is deleting; poll document until 404
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Document'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}/retry:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+    post:
+      operationId: retryDocument
+      tags: [Documents]
+      summary: Queue a failed document for another bounded attempt
+      description: Concurrent retries return the current active job; other invalid states return 409.
+      responses:
+        '202': {$ref: '#/components/responses/DocumentAccepted'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}/jobs/latest:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+    get:
+      operationId: getLatestDocumentJob
+      tags: [Documents]
+      summary: Poll latest owned document job
+      responses:
+        '200':
+          description: Current stage; no arbitrary progress percentage
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}/pages:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+    get:
+      operationId: listDocumentPages
+      tags: [Documents]
+      summary: List all rendered pages of a ready document in source order
+      responses:
+        '200':
+          description: At most 100 pages, ordered by page_number
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Page'}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}/content:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+    get:
+      operationId: getDocumentContent
+      tags: [Documents]
+      summary: Authorize and sign original PDF for viewer
+      description: Client refreshes expired URL through this route; response is Cache-Control no-store.
+      responses:
+        '200': {$ref: '#/components/responses/SignedAsset'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/documents/{document_id}/pages/{page_id}/image:
+    parameters:
+      - {$ref: '#/components/parameters/DocumentId'}
+      - {$ref: '#/components/parameters/PageId'}
+    get:
+      operationId: getPageImage
+      tags: [Documents]
+      summary: Authorize page membership and sign full source image
+      responses:
+        '200': {$ref: '#/components/responses/SignedAsset'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/conversations:
+    get:
+      operationId: listConversations
+      tags: [Conversations]
+      summary: List owned conversations
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Conversations ordered by created_at and id descending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Conversation'}}
+                  next_cursor: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createConversation
+      tags: [Conversations]
+      summary: Create a conversation scoped to ready owned documents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [document_ids]
+              properties:
+                title: {type: string, minLength: 1, maxLength: 200, default: New conversation}
+                document_ids: {type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: {type: string, format: uuid}}
+      responses:
+        '201':
+          description: Conversation created; scope cannot be changed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Conversation'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/conversations/{conversation_id}:
+    parameters:
+      - {$ref: '#/components/parameters/ConversationId'}
+    get:
+      operationId: getConversation
+      tags: [Conversations]
+      summary: Get owned conversation metadata
+      responses:
+        '200':
+          description: Conversation and fixed document scope
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Conversation'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: renameConversation
+      tags: [Conversations]
+      summary: Rename owned conversation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TitleInput'}
+      responses:
+        '200':
+          description: Updated conversation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Conversation'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteConversation
+      tags: [Conversations]
+      summary: Delete owned conversation and messages
+      responses:
+        '204': {description: Conversation deleted}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/conversations/{conversation_id}/messages:
+    parameters:
+      - {$ref: '#/components/parameters/ConversationId'}
+    get:
+      operationId: listMessages
+      tags: [Conversations]
+      summary: Read persisted messages and validated source citations
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Messages ordered by created_at and id ascending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Message'}}
+                  next_cursor: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: askQuestion
+      tags: [Conversations]
+      summary: Retrieve actual pages and persist an image-grounded answer
+      description: |
+        Synchronous non-streaming request on API container with 90-second provider
+        deadline. Persist user/pending assistant first. One active turn per conversation;
+        concurrent or in-flight same-key requests return 409. Same completed key and
+        payload replays existing result. Persist failures and expose via message list.
+        Deleted/not-ready scoped documents yield 409; no automatic scope narrowing.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content]
+              properties:
+                content: {type: string, minLength: 1, maxLength: 8000}
+                top_k: {type: integer, minimum: 1, maximum: 10, default: 5}
+      responses:
+        '201':
+          description: User turn and completed assistant answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_message, assistant_message]
+                properties:
+                  user_message: {$ref: '#/components/schemas/Message'}
+                  assistant_message: {$ref: '#/components/schemas/Message'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/v1/indexes/build:
+    servers: [{url: http://ai:8001, description: Private AI listener only}]
+    post:
+      operationId: buildVisualIndex
+      tags: [Internal]
+      security: [{ServiceBearer: []}]
+      summary: Build immutable document index while caller holds durable job lease
+      description: |
+        Caller heartbeats lease. Server trusts only authenticated backend and restricts
+        keys to owner/document/version prefixes. No URLs or filesystem paths from users.
+        Repeating a complete same-version build returns verified existing manifest.
+        Incomplete manifests must fail. AI does not publish DB readiness.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_id, document_id, index_version, source, sha256]
+              properties:
+                owner_id: {type: string, format: uuid}
+                document_id: {type: string, format: uuid}
+                index_version: {type: string, format: uuid}
+                source: {$ref: '#/components/schemas/StorageRef'}
+                sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        '200':
+          description: Complete staged artifacts; backend must fence publication
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [index, pages, manifest]
+                properties:
+                  index: {$ref: '#/components/schemas/IndexRef'}
+                  manifest: {$ref: '#/components/schemas/StorageRef'}
+                  pages:
+                    type: array
+                    minItems: 1
+                    maxItems: 100
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/Page'}
+                        - type: object
+                          required: [image]
+                          properties:
+                            image: {$ref: '#/components/schemas/StorageRef'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/v1/retrieve:
+    servers: [{url: http://ai:8001, description: Private AI listener only}]
+    post:
+      operationId: retrieveVisualPages
+      tags: [Internal]
+      security: [{ServiceBearer: []}]
+      summary: Search only explicit authorized immutable indexes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_id, indexes, query, top_k]
+              properties:
+                owner_id: {type: string, format: uuid}
+                indexes: {type: array, minItems: 1, maxItems: 10, items: {$ref: '#/components/schemas/IndexRef'}}
+                query: {type: string, minLength: 1, maxLength: 8000}
+                top_k: {type: integer, minimum: 1, maximum: 10}
+      responses:
+        '200':
+          description: Actual image-backed hits; empty means insufficient retrieval
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hits]
+                properties:
+                  hits: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/RetrievedPage'}}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/v1/answers:
+    servers: [{url: http://ai:8001, description: Private AI listener only}]
+    post:
+      operationId: generateGroundedAnswer
+      tags: [Internal]
+      security: [{ServiceBearer: []}]
+      summary: Ask hosted VLM using only authorized retrieved images
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_id, question, sources, history]
+              properties:
+                owner_id: {type: string, format: uuid}
+                question: {type: string, minLength: 1, maxLength: 8000}
+                sources: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/RetrievedPage'}}
+                history:
+                  type: array
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [role, content]
+                    properties:
+                      role: {type: string, enum: [user, assistant]}
+                      content: {type: string, maxLength: 16000}
+      responses:
+        '200':
+          description: Citation IDs must be a subset of supplied source citation IDs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [content, answer_status, citation_ids, model]
+                properties:
+                  content: {type: string, minLength: 1, maxLength: 16000}
+                  answer_status: {type: string, enum: [grounded, insufficient_evidence]}
+                  citation_ids: {type: array, uniqueItems: true, maxItems: 10, items: {type: string, format: uuid}}
+                  model: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    UserBearer: {type: http, scheme: bearer, bearerFormat: Supabase JWT}
+    ServiceBearer: {type: http, scheme: bearer, description: 'Private rotating service token, never a browser credential'}
+  parameters:
+    DocumentId: {name: document_id, in: path, required: true, schema: {type: string, format: uuid}}
+    ConversationId: {name: conversation_id, in: path, required: true, schema: {type: string, format: uuid}}
+    PageId: {name: page_id, in: path, required: true, schema: {type: string, format: uuid}}
+    Cursor: {name: cursor, in: query, schema: {type: string, maxLength: 1024}, description: 'Opaque stable pagination cursor, scoped to owner and query'}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, format: uuid}
+      description: Owner and operation scoped UUID; store request hash and result IDs for 24h minimum
+  responses:
+    Error:
+      description: |
+        JSON error (including FastAPI validation errors): 400 invalid_request, 401
+        unauthenticated, 404 not_found, 409 conflict/not_ready, 413 upload_too_large,
+        415 unsupported_media_type, 422 validation_error, 429 rate_limited,
+        502 ai_unavailable, 504 ai_timeout, 500 internal_error. Retry-After on 429/503.
+        Safe messages only; never paths, signed URLs, provider payloads or secrets.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DocumentAccepted:
+      description: Document and job committed; processing happens asynchronously
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [document, job]
+            properties:
+              document: {$ref: '#/components/schemas/Document'}
+              job: {$ref: '#/components/schemas/Job'}
+    SignedAsset:
+      description: Authorized asset; Cache-Control no-store; expires within 300 seconds
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [url, expires_at, content_type]
+            properties:
+              url: {type: string, format: uri}
+              expires_at: {type: string, format: date-time}
+              content_type: {type: string, enum: [application/pdf, image/png, image/jpeg]}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            request_id: {type: string, format: uuid}
+            retryable: {type: boolean, default: false}
+    TitleInput:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+    Document:
+      type: object
+      required: [id, title, filename, status, page_count, created_at, updated_at, error_code]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 200}
+        filename: {type: string}
+        status: {type: string, enum: [upload_pending, queued, processing, ready, failed, deleting]}
+        page_count: {type: [integer, 'null'], minimum: 1, maximum: 100}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        error_code: {type: [string, 'null']}
+    Job:
+      type: object
+      required: [id, document_id, kind, status, attempt, created_at, updated_at, error_code]
+      properties:
+        id: {type: string, format: uuid}
+        document_id: {type: string, format: uuid}
+        kind: {type: string, enum: [ingest, delete]}
+        status: {type: string, enum: [queued, rendering, embedding, indexing, completed, failed]}
+        attempt: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        error_code: {type: [string, 'null']}
+    Page:
+      type: object
+      required: [id, document_id, page_number, width, height]
+      properties:
+        id: {type: string, format: uuid, description: Stable for original document lifetime across index rebuilds}
+        document_id: {type: string, format: uuid}
+        page_number: {type: integer, minimum: 1, maximum: 100}
+        width: {type: integer, minimum: 1, description: Full rendered page width in pixels}
+        height: {type: integer, minimum: 1, description: Full rendered page height in pixels}
+    Conversation:
+      type: object
+      required: [id, title, document_ids, scope_available, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        document_ids: {type: array, maxItems: 10, uniqueItems: true, items: {type: string, format: uuid}, description: Can be empty after source deletion; no new questions then}
+        scope_available: {type: boolean, description: False if any original scoped document was deleted or is not ready; never silently narrow scope}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    Message:
+      type: object
+      required: [id, conversation_id, role, status, content, answer_status, citations, created_at, error_code]
+      properties:
+        id: {type: string, format: uuid}
+        conversation_id: {type: string, format: uuid}
+        role: {type: string, enum: [user, assistant]}
+        status: {type: string, enum: [pending, completed, failed]}
+        content: {type: [string, 'null']}
+        answer_status: {type: [string, 'null'], enum: [grounded, insufficient_evidence, null]}
+        citations: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/Citation'}}
+        created_at: {type: string, format: date-time}
+        error_code: {type: [string, 'null']}
+    Citation:
+      type: object
+      required: [id, document_id, page_id, page_number, rank, index_version]
+      properties:
+        id: {type: string, format: uuid}
+        document_id: {type: string, format: uuid}
+        page_id: {type: string, format: uuid}
+        page_number: {type: integer, minimum: 1, maximum: 100}
+        rank: {type: integer, minimum: 1, maximum: 10}
+        index_version: {type: string, format: uuid}
+        bbox:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: {type: number, minimum: 0, maximum: 1}
+          description: Optional full-page normalized x0,y0,x1,y1; ordered positive-area box
+    StorageRef:
+      type: object
+      additionalProperties: false
+      required: [bucket, key]
+      properties:
+        bucket: {type: string, enum: [documents, page-images, retrieval-artifacts]}
+        key: {type: string, minLength: 1, maxLength: 1024, description: Server-generated owner/document prefix; forbid traversal and external URLs}
+    IndexRef:
+      type: object
+      additionalProperties: false
+      required: [document_id, index_version, pipeline_fingerprint]
+      properties:
+        document_id: {type: string, format: uuid}
+        index_version: {type: string, format: uuid}
+        pipeline_fingerprint: {type: string, minLength: 1, description: 'Hash of upstream/model revision, embedding prompts/normalization and render config'}
+    RetrievedPage:
+      allOf:
+        - {$ref: '#/components/schemas/Citation'}
+        - type: object
+          required: [image, score]
+          properties:
+            image: {$ref: '#/components/schemas/StorageRef'}
+            score: {type: number, description: Real normalized-vector similarity; never an invented confidence probability}

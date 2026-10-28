@@ -1,0 +1,17 @@
+{
+  "name": "pixelrag-ai-foundation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Day 1 contract and database foundation checks; no application runtime yet",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "lint:contract": "redocly lint contracts/openapi.yaml",
+    "test:foundation": "node --test tests/foundation/*.test.mjs tests/integration/*.test.mjs",
+    "validate": "npm run lint:contract && npm run test:foundation"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.13",
+    "@redocly/cli": "2.72.0",
+    "yaml": "2.9.1"
+  }
+}

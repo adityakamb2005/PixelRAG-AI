@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { before, after, test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+
+// These are PostgreSQL policy/constraint tests, not Supabase Auth/Storage emulation.
+const db = new PGlite();
+const a = '00000000-0000-4000-8000-000000000001';
+const b = '00000000-0000-4000-8000-000000000002';
+const da = '10000000-0000-4000-8000-000000000001';
+const dbb = '10000000-0000-4000-8000-000000000002';
+const pa = '20000000-0000-4000-8000-000000000001';
+const ca = '30000000-0000-4000-8000-000000000001';
+const ma = '40000000-0000-4000-8000-000000000001';
+const sha = 'a'.repeat(64);
+
+async function asRole(role, owner, action) {
+  await db.exec(`SET ROLE ${role}`);
+  await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [owner ?? '']);
+  try { return await action(); } finally { await db.exec('RESET ROLE'); }
+}
+
+before(async () => {
+  await db.exec(`
+    CREATE ROLE anon NOLOGIN;
+    CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE service_role NOLOGIN BYPASSRLS;
+    CREATE SCHEMA auth;
+    CREATE TABLE auth.users(id uuid PRIMARY KEY);
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+      $$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    CREATE SCHEMA storage;
+    CREATE TABLE storage.buckets(id text PRIMARY KEY, name text, public boolean,
+      file_size_limit bigint, allowed_mime_types text[]);
+    CREATE TABLE storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text);
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+    GRANT USAGE ON SCHEMA public, auth, storage TO anon, authenticated, service_role;
+    GRANT ALL ON storage.objects TO anon, authenticated, service_role;
+  `);
+  await db.exec(await readFile(new URL('../../infrastructure/migrations/0001_initial.sql', import.meta.url), 'utf8'));
+  await db.query('INSERT INTO auth.users(id) VALUES ($1), ($2)', [a, b]);
+  for (const [id, owner] of [[da, a], [dbb, b]]) {
+    await db.query(`INSERT INTO documents(id, owner_id, title, filename, byte_size, sha256, storage_path)
+      VALUES ($1,$2,'AVL','notes.pdf',100,$3,$4)`, [id, owner, sha, `${owner}/${id}/original.pdf`]);
+  }
+  await db.query(`INSERT INTO document_pages(id, document_id, owner_id, page_number,
+    image_path, width, height, image_sha256) VALUES ($1,$2,$3,1,$4,100,200,$5)`,
+    [pa, da, a, `${a}/${da}/${pa}.png`, sha]);
+  await db.query('INSERT INTO conversations(id, owner_id) VALUES ($1,$2)', [ca, a]);
+  await db.query('INSERT INTO conversation_documents(conversation_id,document_id,owner_id) VALUES ($1,$2,$3)', [ca, da, a]);
+  await db.query(`INSERT INTO messages(id,conversation_id,owner_id,role,status,content,answer_status)
+    VALUES ($1,$2,$3,'assistant','completed','A grounded explanation','grounded')`, [ma, ca, a]);
+});
+
+after(async () => { await db.close(); });
+
+test('migration executes and creates all eight owner-scoped RLS tables', async () => {
+  const { rows } = await db.query(`SELECT relname, relrowsecurity FROM pg_class
+    WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname`);
+  assert.equal(rows.length, 8);
+  assert.ok(rows.every(row => row.relrowsecurity));
+});
+
+test('authenticated SELECT filters to verified owner claim, anonymous reads fail', async () => {
+  await asRole('authenticated', a, async () => {
+    const { rows } = await db.query('SELECT id FROM documents');
+    assert.deepEqual(rows.map(row => row.id), [da]);
+    assert.equal((await db.query('SELECT id FROM documents WHERE id=$1', [dbb])).rows.length, 0);
+  });
+  await asRole('authenticated', b, async () => {
+    assert.equal((await db.query('SELECT id FROM document_pages')).rows.length, 0);
+    assert.equal((await db.query('SELECT id FROM conversations')).rows.length, 0);
+    assert.equal((await db.query('SELECT id FROM messages')).rows.length, 0);
+  });
+  await asRole('authenticated', null, async () => {
+    assert.equal((await db.query('SELECT id FROM documents')).rows.length, 0);
+  });
+  await asRole('anon', null, () => assert.rejects(db.query('SELECT * FROM documents'), /permission denied/));
+});
+
+test('authenticated direct writes and internal idempotency reads are denied', async () => {
+  await asRole('authenticated', a, async () => {
+    await assert.rejects(db.query("UPDATE documents SET title='hijacked' WHERE id=$1", [da]), /permission denied/);
+    await assert.rejects(db.query('DELETE FROM documents WHERE id=$1', [da]), /permission denied/);
+    await assert.rejects(db.query('SELECT * FROM idempotency_requests'), /permission denied/);
+  });
+});
+
+test('page cannot claim a different document owner', async () => {
+  const badPage = '20000000-0000-4000-8000-000000000003';
+  await assert.rejects(db.query(`INSERT INTO document_pages(id,document_id,owner_id,page_number,image_path,width,height,image_sha256)
+    VALUES ($1,$2,$3,2,$4,100,100,$5)`, [badPage, da, b, `${b}/${da}/${badPage}.png`, sha]), /foreign key constraint/);
+});
+
+test('conversation membership rejects another owner document', async () => {
+  await assert.rejects(db.query('INSERT INTO conversation_documents(conversation_id,document_id,owner_id) VALUES ($1,$2,$3)',
+    [ca, dbb, a]), /foreign key constraint/);
+});
+
+test('page identity is immutable and one-based', async () => {
+  await assert.rejects(db.query('UPDATE document_pages SET page_number=2 WHERE id=$1', [pa]), /immutable/);
+  const invalid = '20000000-0000-4000-8000-000000000004';
+  await assert.rejects(db.query(`INSERT INTO document_pages(id,document_id,owner_id,page_number,image_path,width,height,image_sha256)
+    VALUES ($1,$2,$3,0,$4,100,100,$5)`, [invalid, da, a, `${a}/${da}/${invalid}.png`, sha]), /check constraint/);
+});
+
+test('ready document requires complete index metadata', async () => {
+  await assert.rejects(db.query("UPDATE documents SET status='ready' WHERE id=$1", [da]), /check constraint/);
+});
+
+test('atomic enqueue is service-only, owner-scoped, and duplicate active work is rejected', async () => {
+  await asRole('authenticated', a, () => assert.rejects(db.query('SELECT enqueue_document($1,$2)', [da, a]), /permission denied/));
+  await asRole('service_role', null, async () => {
+    await assert.rejects(db.query('SELECT enqueue_document($1,$2)', [da, b]), /not found/);
+    await db.query('SELECT enqueue_document($1,$2)', [da, a]);
+    assert.equal((await db.query('SELECT status FROM documents WHERE id=$1', [da])).rows[0].status, 'queued');
+    await assert.rejects(db.query('SELECT enqueue_document($1,$2)', [da, a]), /current state/);
+    await assert.rejects(db.query('INSERT INTO processing_jobs(document_id,owner_id) VALUES ($1,$2)', [da, a]), /unique constraint/);
+  });
+});
+
+test('enqueue rolls back inserted job when document state update fails', async () => {
+  const id = '10000000-0000-4000-8000-000000000003';
+  await db.query(`INSERT INTO documents(id,owner_id,title,filename,byte_size,sha256,storage_path)
+    VALUES ($1,$2,'Rollback','notes.pdf',100,$3,$4)`, [id, a, sha, `${a}/${id}/original.pdf`]);
+  await db.exec(`CREATE FUNCTION public.test_only_fail_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Forced document update failure'; END; $$;
+    CREATE TRIGGER test_only_fail_enqueue BEFORE UPDATE ON documents
+      FOR EACH ROW WHEN (NEW.id='${id}'::uuid AND NEW.status='queued')
+      EXECUTE FUNCTION public.test_only_fail_enqueue();`);
+  try {
+    await asRole('service_role', null, () =>
+      assert.rejects(db.query('SELECT enqueue_document($1,$2)', [id, a]), /Forced document update failure/));
+    assert.equal((await db.query('SELECT status FROM documents WHERE id=$1', [id])).rows[0].status, 'upload_pending');
+    assert.equal((await db.query('SELECT * FROM processing_jobs WHERE document_id=$1', [id])).rows.length, 0);
+  } finally {
+    await db.exec('DROP TRIGGER test_only_fail_enqueue ON documents; DROP FUNCTION public.test_only_fail_enqueue();');
+    await db.query('DELETE FROM documents WHERE id=$1', [id]);
+  }
+});
+
+test('processing stage requires lease, and attempts are bounded', async () => {
+  await assert.rejects(db.query("UPDATE processing_jobs SET status='rendering' WHERE document_id=$1", [da]), /check constraint/);
+  await assert.rejects(db.query('UPDATE processing_jobs SET attempt=4 WHERE document_id=$1', [da]), /check constraint/);
+});
+
+test('citations accept only assistant messages, same-owner pages and conversation scope', async () => {
+  await db.query(`INSERT INTO citations(message_id,conversation_id,owner_id,document_id,page_id,label,score,index_version)
+    VALUES ($1,$2,$3,$4,$5,1,0.9,$6)`, [ma, ca, a, da, pa, '50000000-0000-4000-8000-000000000001']);
+  const userMessage = '40000000-0000-4000-8000-000000000002';
+  await db.query(`INSERT INTO messages(id,conversation_id,owner_id,role,status,content)
+    VALUES ($1,$2,$3,'user','completed','Question')`, [userMessage, ca, a]);
+  await assert.rejects(db.query(`INSERT INTO citations(message_id,conversation_id,owner_id,document_id,page_id,label,score,index_version)
+    VALUES ($1,$2,$3,$4,$5,1,0.9,$6)`, [userMessage, ca, a, da, pa, '50000000-0000-4000-8000-000000000001']), /foreign key constraint/);
+
+  // A valid same-owner page is still forbidden when its document is outside this conversation.
+  const outsideDoc = '10000000-0000-4000-8000-000000000004';
+  const outsidePage = '20000000-0000-4000-8000-000000000005';
+  const foreignPage = '20000000-0000-4000-8000-000000000006';
+  await db.query(`INSERT INTO documents(id,owner_id,title,filename,byte_size,sha256,storage_path)
+    VALUES ($1,$2,'Outside scope','notes.pdf',100,$3,$4)`, [outsideDoc, a, sha, `${a}/${outsideDoc}/original.pdf`]);
+  for (const [page, doc, owner] of [[outsidePage, outsideDoc, a], [foreignPage, dbb, b]]) {
+    await db.query(`INSERT INTO document_pages(id,document_id,owner_id,page_number,image_path,width,height,image_sha256)
+      VALUES ($1,$2,$3,1,$4,100,100,$5)`, [page, doc, owner, `${owner}/${doc}/${page}.png`, sha]);
+  }
+  await assert.rejects(db.query(`INSERT INTO citations(message_id,conversation_id,owner_id,document_id,page_id,label,score,index_version)
+    VALUES ($1,$2,$3,$4,$5,2,0.9,$6)`, [ma, ca, a, outsideDoc, outsidePage, '50000000-0000-4000-8000-000000000001']), /foreign key constraint/);
+  // Keep authorized document and assistant scope while substituting another owner's page.
+  await assert.rejects(db.query(`INSERT INTO citations(message_id,conversation_id,owner_id,document_id,page_id,label,score,index_version)
+    VALUES ($1,$2,$3,$4,$5,2,0.9,$6)`, [ma, ca, a, da, foreignPage, '50000000-0000-4000-8000-000000000001']), /foreign key constraint/);
+  await asRole('authenticated', b, async () => assert.equal((await db.query('SELECT * FROM citations')).rows.length, 0));
+});
+
+test('private storage restrictive policy survives permissive policies elsewhere', async () => {
+  const { rows } = await db.query('SELECT id, public FROM storage.buckets ORDER BY id');
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every(row => row.public === false));
+  await db.exec(`CREATE POLICY test_only_permissive ON storage.objects FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+    INSERT INTO storage.objects(bucket_id) VALUES ('documents'),('page-images'),('retrieval-artifacts'),('unrelated');`);
+  for (const role of ['anon', 'authenticated']) {
+    await asRole(role, a, async () => {
+      assert.deepEqual((await db.query('SELECT bucket_id FROM storage.objects')).rows, [{ bucket_id: 'unrelated' }]);
+      await assert.rejects(db.query("INSERT INTO storage.objects(bucket_id) VALUES ('documents')"), /row-level security policy/);
+    });
+  }
+});
+
+test('idempotency keys are unique by owner and operation', async () => {
+  const key = '60000000-0000-4000-8000-000000000001';
+  await db.query(`INSERT INTO idempotency_requests(owner_id,key,operation,request_sha256)
+    VALUES ($1,$2,'upload_document',$3)`, [a, key, sha]);
+  await assert.rejects(db.query(`INSERT INTO idempotency_requests(owner_id,key,operation,request_sha256)
+    VALUES ($1,$2,'upload_document',$3)`, [a, key, sha]), /unique constraint/);
+  await db.query(`INSERT INTO idempotency_requests(owner_id,key,operation,request_sha256)
+    VALUES ($1,$2,'upload_document',$3)`, [b, key, sha]);
+});
+
+test('hard source deletion invalidates fixed conversation scope and removes stale citations', async () => {
+  await db.query('DELETE FROM documents WHERE id=$1', [da]);
+  assert.ok((await db.query('SELECT scope_invalidated_at FROM conversations WHERE id=$1', [ca])).rows[0].scope_invalidated_at);
+  assert.equal((await db.query('SELECT * FROM conversation_documents WHERE conversation_id=$1', [ca])).rows.length, 0);
+  assert.equal((await db.query('SELECT * FROM citations WHERE message_id=$1', [ma])).rows.length, 0);
+  assert.equal((await db.query('SELECT * FROM messages WHERE id=$1', [ma])).rows.length, 1);
+});

@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.next/
+coverage/
+dist/
+.local/
+.worktrees/
+*.log
+*.faiss
+*.safetensors
+*.pdf
+!tests/fixtures/**/*.pdf
