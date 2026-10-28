@@ -1,13 +1,119 @@
-# PixelRAG AI service boundary
+# Private PixelRAG AI engine
 
-Owner: PixelRAG Engineer. Day 1 contains integration specifications only; no runnable retrieval service is claimed.
+Implements the three private operations in [the shared contract](../../contracts/openapi.yaml):
+index build, visual retrieval and image-grounded answers. The public API owns user
+authorization, durable job leases, DB publication and source signing. This service
+accepts only internal Bearer authentication; it has no browser endpoints or live mocks.
 
-Use the official source-pinned PixelRAG pipeline with `Qwen/Qwen3-VL-Embedding-2B`, real rendered page images and FAISS. See [verified source details](../../docs/pixelrag-verification.md), [architecture](../../docs/architecture.md), and the canonical [OpenAPI contract](../../contracts/openapi.yaml).
+## Install and run CPU service/tests
 
-The application API/worker owns authentication, storage authorization, durable jobs, document lifecycle and persistence. This private service owns rendering, embeddings, immutable per-document indexes, visual retrieval and hosted vision-language generation. It must not accept browser-selected filesystem paths or mint storage URLs. Only the API/worker may call it with internal service authentication.
+Requires Python 3.12 and uv. From this directory:
 
-Implement the canonical internal contract, retaining upstream search behind an adapter. Return source identities that the API can check against its own pages; never expose upstream numeric article IDs, local file paths, raw model vectors or logs in public responses. Every successful index needs a complete source/page manifest, matching model revision and positive finite vector coverage. Failed/partial indexing is a failed job.
+```powershell
+uv sync --locked --extra test
+uv run --locked --extra test pytest -q
+uv run --locked uvicorn pixelrag_ai.main:app --host 0.0.0.0 --port 8001 --no-access-log
+```
 
-The example [PixelRAG config](pixelrag.example.yaml) is for one private single-PDF GPU evaluation. Replace paths in a fresh sandbox; do not use filenames supplied by a user as executable arguments or output-directory identifiers. The full upstream renderer uses its current default 200 DPI for PDFs; other ingest keys are not promised to be forwarded.
+The committed `uv.lock` resolves the CPU service and tests. `/healthz` reports process
+liveness only. An unconfigured service starts for inspection, but internal operations
+fail closed with safe errors. No model is downloaded implicitly. AI must stay on a
+private network; never publish port 8001 to the internet.
 
-Required tests when implemented: real rendering/page mapping; embedding finiteness/dimension/normalization; index version round trip; retrieval recall on handwritten AVL diagrams; inaccessible cross-owner indexes; timeout/partial-output cleanup; unsupported-answer behavior; invented-citation rejection. Hardware/provider tests must be explicit and report skips separately from passes.
+## GPU inference installation
+
+The official source baseline and [verified source details](../../docs/pixelrag-verification.md)
+remain authoritative. On a reviewed Linux CUDA image, install the exact CPU lock,
+then the GPU profile and source-pinned upstream distribution:
+
+```bash
+uv sync --locked
+uv pip install -r requirements-gpu.txt --extra-index-url https://download.pytorch.org/whl/cu129
+uv pip install --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
+```
+
+The upstream root wheel bundles `pixelrag_embed` and `pixelrag_serve`; no separate
+subproject install is needed. Only the embedding module and pure query prompt helper
+are imported; unrelated browser/training dependencies are not installed. The adapter
+requires the distribution's PEP 610 git commit metadata to match the reviewed SHA.
+The GPU profile pins direct versions, but its transitive CUDA dependency lock and
+runtime compatibility remain an external validation gate. Do not treat CPU lock/tests
+as proof of GPU installation. Do not rerun exact `uv sync` after GPU additions without
+reinstalling that profile. CUDA driver/wheel compatibility must be tested on the host.
+
+Mount a reviewed Hugging Face snapshot locally. `EMBEDDING_MODEL_PATH` must resolve
+to a directory whose final name is the exact 40-character `EMBEDDING_MODEL_REVISION`
+(for example `/models/.../snapshots/<commit>`). Indexing and querying use that same
+snapshot; never a floating model identifier. No CPU/text retrieval fallback is enabled.
+
+## Required configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `AI_SERVICE_TOKEN` | Distinct internal secret; missing/placeholder values fail closed |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Private Storage service credentials |
+| `EMBEDDING_MODEL_PATH`, `EMBEDDING_MODEL_REVISION` | Reviewed pinned local Qwen3-VL-Embedding-2B snapshot |
+| `EMBEDDING_DEVICE` | Must be `cuda` for this pipeline profile |
+| `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | HTTPS OpenAI-compatible chat-completions vision provider; base URL includes its version prefix |
+| `VLM_TIMEOUT_SECONDS` | Provider deadline, at most 90 seconds |
+| `AI_BUILD_TIMEOUT_SECONDS` | Absolute build write deadline, default 3600; match API/worker configuration |
+| `AI_WORK_DIR` | Private writable scratch, default `/tmp/pixelrag-ai` |
+| `MAX_UPLOAD_BYTES`, `MAX_DOCUMENT_PAGES` | Capped at 50 MiB / 100 pages |
+| `MAX_PAGE_PIXELS`, `MAX_RENDER_BYTES` | Default 25 million pixels/page, 512 MiB total rendered scratch |
+| `RENDER_TIMEOUT_SECONDS` | Bounded rasterization subprocess, default 120 seconds |
+
+Use server-only credentials. The hosted VLM receives actual PNG bytes as data URLs,
+not Supabase signed URLs. Confirm the chosen provider supports image inputs and JSON
+object responses. Provider error bodies, document content and keys are not logged.
+
+## Actual pipeline and artifact protocol
+
+1. Validate canonical owner/document source path, byte limit, PDF signature and SHA-256.
+2. Render every source page at 200 DPI using PyMuPDF in a deadline-limited subprocess;
+   reject encrypted/corrupt PDFs, excessive pages/pixels/total bytes. No text extraction.
+3. Call the official PixelRAG direct GPU helpers on actual page images, batch size 1,
+   fixed document instruction and upstream width clamp. Query prompt uses the official
+   helper; a small local forward/pooling wrapper avoids upstream process-global `_state`.
+4. Validate complete 2048-dimensional finite nonzero coverage and normalize vectors.
+   Store an exact FAISS `IndexFlatIP` per document, never mixed tenants. For <=100-page
+   MVP indexes this avoids approximate IVF training failures and keeps true cosine search.
+5. Upload immutable PNGs and FAISS bytes, then manifest last. Stable source page IDs are
+   `uuid5(document_id, "page:<1-based-number>")`. Rebuilds preserve page identity.
+6. API worker verifies/publishes manifest under its own lease fencing. Retrieval loads
+   only explicit authorized owner/document/version artifacts, verifies hash/shape and
+   pipeline fingerprint, searches, merges and ranks actual hits. No persistent cache.
+7. Generation verifies manifest source-page identity and image checksums, sends only
+   retrieved images/history, and validates returned citation IDs against supplied IDs.
+   No evidence returns an explicit deterministic abstention without a provider call.
+
+Source images: `page-images/{owner}/{document}/{page_id}.png`.
+Versioned files: `retrieval-artifacts/{owner}/{document}/{index_version}/index.faiss`
+and `manifest.json`. Bucket is separate from object key. Manifest schema version 1:
+
+```text
+owner_id, source_sha256, index {document_id,index_version,pipeline_fingerprint},
+profile {upstream/model revision,prompts,pooling,renderer,dpi,index,...},
+pages [{id,document_id,page_number,width,height,image {bucket,key},image_sha256}],
+vectors {count,dimension,key,sha256}
+```
+
+Build response remains exactly the shared contract: index, canonical pages with image
+references, and manifest reference. Backend reads hashes from the private manifest.
+No local filesystem path is returned. Every artifact upload and finalization checks
+the absolute build deadline. Native GPU compute may remain busy after its caller times
+out, but cannot upload after that deadline. API deletion delays physical cleanup by the
+same maximum build window plus in-flight upload grace; tombstoning denies access at once.
+Failed partial artifacts require the backend's deletion/reconciliation cleanup.
+
+## Evidence and limits
+
+CPU tests execute actual PDF rasterization and actual FAISS round trips, while using
+explicitly named fake embedding adapters and mocked provider transport to test flow,
+integrity, authorization, scope, deadlines and citation validation. Generated parser
+PDF fixtures are not handwritten evaluation inputs. They do not prove semantic recall.
+No GPU model inference, live Supabase, live hosted VLM or handwritten AVL end-to-end
+test has run. The required real milestone remains pending external configuration.
+
+PyMuPDF and FAISS both expose SWIG types which can collide in one native Windows
+process. Production always isolates rendering in a subprocess; tests generate their
+parser fixtures in a subprocess too. Linux/GPU behavior still requires deployment tests.

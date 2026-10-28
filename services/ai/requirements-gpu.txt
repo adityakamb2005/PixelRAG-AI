@@ -1,0 +1,8 @@
+# Install on Linux CUDA only after uv sync --locked; see README.
+# This profile is pinned but not GPU-runtime validated in this workspace.
+torch==2.9.1
+torchvision==0.24.1
+transformers==4.57.1
+tqdm==4.67.1
+# Separately install official source with --no-deps at this immutable commit:
+# pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2

@@ -71,3 +71,29 @@ The upstream service loads one index into process-global state. Its department f
 ## What was actually checked
 
 Completed: fetched official public sources, cloned the repository, read the exact source revision and inspected package metadata, config/CLI dispatch, PDF manifests, embedding implementations, FAISS output and search models. No models, corpora or inference dependencies were installed. No PDF rendering, embeddings, FAISS build, inference, provider calls, dependency resolution or GPU execution ran. Commands above are source-derived instructions awaiting runtime verification, not passing-test evidence.
+
+## Implementation adapter decisions (Day 2)
+
+The [AI service](../services/ai/README.md) now implements private operations with a
+lightweight locked CPU environment and separately pinned GPU requirements. Its actual
+model adapter invokes the pinned upstream `_init_direct_gpu`, `_clamp_width_pil` and
+`_embed_direct_gpu` functions. It reuses upstream `_parse_queries` for query prompts;
+a small local last-token/L2 forward wrapper avoids mutating the serving module's
+process-global index/model state. Image batch size is fixed at one. Runtime checks
+official installation git revision and a local immutable model snapshot directory.
+Actual GPU image/query compatibility has **not** been measured yet.
+
+Two implementation choices were explicitly reviewed by the integrator. Rendering
+uses bounded PyMuPDF 200-DPI subprocesses instead of upstream `render_pdf`, which
+materializes page images and does not expose a deadline. This still renders real
+source pages without OCR. Exact FAISS `IndexFlatIP` replaces IVFFlat for these small
+isolated <=100-page indexes, avoiding training requirements while preserving normalized
+inner-product visual similarity. Both choices are recorded in the pipeline fingerprint.
+No optional LoRA, training, text fallback or synthetic retrieval path was introduced.
+
+CPU tests have now executed real generated-PDF rasterization and real FAISS storage/
+search mechanics, with explicitly fake embeddings and mocked VLM transport. The
+earlier section records Day 1 source inspection; it is not the current CPU test status.
+No model weights were downloaded, no official Qwen inference ran, and no live
+Supabase/provider or handwritten AVL result is claimed. See service tests and the
+integration report for exact commands/results.
