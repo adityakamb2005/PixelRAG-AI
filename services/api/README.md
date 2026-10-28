@@ -1,8 +1,17 @@
-# API boundary
+# Public API and durable worker
 
-This directory owns the FastAPI application and durable PostgreSQL worker. Day 1
-provides the database foundation; HTTP endpoints and the worker are not implemented.
+This directory implements the Python 3.12 FastAPI public application and durable
+PostgreSQL worker. Runtime requires configured Supabase/PostgreSQL and private AI;
+there is no synthetic fallback. Apply both migrations in order before startup.
 The canonical public and internal wire schemas live in `contracts/openapi.yaml`.
+
+```powershell
+uv sync --locked --extra test
+uv run uvicorn pixelrag_api.main:app --host 0.0.0.0 --port 8000
+# Separate terminal/container with the same configured environment:
+uv run python -m pixelrag_api.worker
+uv run pytest -q
+```
 
 Serialize database rows through explicit response models: `citations.label` maps
 to public `rank`, empty pending/failed message text maps to null, and every message
@@ -12,9 +21,10 @@ includes nullable `answer_status`. Completed assistants use `grounded` or
 Removing a document invalidates old scope, so reject new messages for that
 conversation and require a newly selected scope in a new conversation.
 
-Planned modules: `auth`, `documents`, `conversations`, `messages`, `jobs`, `storage`,
-`ai_client`, `settings`. Keep routes thin; domain services own authorization and
-transactions. Supabase Auth owns registration/login. Verify JWT signature, allowed
+Implemented modules: `main` (public routes), `models`, `config`, `auth` (JWKS),
+`repository` (owner-scoped transactions), `gateways` (Storage/AI), and `worker`
+(SKIP LOCKED claims, heartbeat/fencing, retries, manifest checks/publication,
+deletion and recovery). Supabase Auth owns registration/login. Verify JWT signature, allowed
 algorithm, issuer, audience and expiry against the project's current signing keys;
 derive owner ID from `sub`, never a client-provided owner ID.
 
@@ -41,13 +51,23 @@ generation deadline; it must run on container infrastructure, not a Vercel funct
 
 Use a PostgreSQL transaction/connection for multi-step writes, not independent
 PostgREST calls. Service-only `enqueue_document` demonstrates an atomic state/job
-transition. Claim, heartbeat, publish, retry, deletion and idempotency transaction
-code remain Day 2 work; see `docs/database.md` for required fencing rules.
+transition. Claim, heartbeat, publication, retry, deletion, quota and idempotency
+transactions are implemented; see `docs/database.md` for fencing rules.
 The same durable queue handles job kinds `ingest` and `delete`; deletion first
 fences active ingestion and queues cleanup atomically. Cleanup never changes a
 document from deleting back to ready.
 
-Before implementation, generate or validate FastAPI models against the canonical
-OpenAPI document; do not create a competing schema. Tests must cover two users,
-expired tokens, upload limits, transaction rollback, duplicate requests, stale
-worker leases, signed-URL refresh and sources from deleted documents.
+Deletion immediately denies new sources. If an ingest build was active, cleanup
+is delayed `AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes), and the AI must share
+the configured hard write deadline. Cleanup exhaustion retains a deleting tombstone
+for operator reconciliation. Prior signed URLs can remain usable until expiry.
+Sources are signed under a database read lock and use `Cache-Control: no-store`.
+The worker uses conservative stages: rendering while the synchronous AI build runs,
+then indexing while completed artifacts are verified. It does not invent progress.
+
+Tests exercise real RSA signatures/claim rejection and mocked HTTP/AI/storage
+boundaries; the root asyncpg/PostgreSQL harness exercises actual repository/worker
+SQL with stub Supabase schemas. These are separate from live Supabase/GPU/AVL gates.
+Before internet deployment configure shared ingress/IP limits and VLM spend controls;
+the in-process owner limiter is a single-replica safeguard. Run one ingestion worker
+initially. Auth account deletion requires domain/storage cleanup before auth deletion.

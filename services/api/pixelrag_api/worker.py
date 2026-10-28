@@ -1,0 +1,452 @@
+"""Run separately: python -m pixelrag_api.worker. PostgreSQL owns durability."""
+
+import asyncio
+import json
+import logging
+import re
+from uuid import UUID, uuid4, uuid5
+
+import asyncpg
+import httpx
+
+from .config import Settings
+from .errors import APIError, missing
+from .gateways import AI, Storage
+from .repository import encoded
+
+log = logging.getLogger("pixelrag_worker")
+
+
+class LostLease(Exception):
+    pass
+
+
+def valid_manifest(result: dict, manifest: dict, job: dict) -> list[dict]:
+    owner, document, version = (
+        str(job["owner_id"]),
+        str(job["document_id"]),
+        str(job["index_version"]),
+    )
+    index = result["index"]
+    if (
+        str(index["document_id"]) != document
+        or str(index["index_version"]) != version
+        or not index["pipeline_fingerprint"]
+    ):
+        raise ValueError("Index identity mismatch")
+    if (
+        manifest["index"] != index
+        or manifest["source_sha256"] != job["sha256"]
+        or manifest["owner_id"] != owner
+        or manifest["schema_version"] != 1
+    ):
+        raise ValueError("Manifest source mismatch")
+    pages = manifest["pages"]
+    if not 1 <= len(pages) <= 100 or len(pages) != len(result["pages"]):
+        raise ValueError("Manifest page count")
+    for number, (page, response_page) in enumerate(
+        zip(pages, result["pages"], strict=True), 1
+    ):
+        identity = str(uuid5(UUID(document), f"page:{number}"))
+        if (
+            str(page["id"]) != identity
+            or str(page["document_id"]) != document
+            or page["page_number"] != number
+        ):
+            raise ValueError("Manifest page identity")
+        if (
+            page["width"] <= 0
+            or page["height"] <= 0
+            or page["width"] * page["height"] > 40000000
+        ):
+            raise ValueError("Page dimensions")
+        expected = {
+            "bucket": "page-images",
+            "key": f"{owner}/{document}/{identity}.png",
+        }
+        if page["image"] != expected or not re.fullmatch(
+            "[a-f0-9]{64}", page["image_sha256"]
+        ):
+            raise ValueError("Manifest page hash/path")
+        for key in ("id", "document_id", "page_number", "width", "height", "image"):
+            if page[key] != response_page[key]:
+                raise ValueError("Build response mismatch")
+    vectors = manifest["vectors"]
+    if (
+        vectors["count"] < len(pages)
+        or vectors["dimension"] != 2048
+        or vectors["key"] != f"{owner}/{document}/{version}/index.faiss"
+        or not re.fullmatch("[a-f0-9]{64}", vectors["sha256"])
+    ):
+        raise ValueError("Invalid vector metadata")
+    return pages
+
+
+class Queue:
+    def __init__(self, pool: asyncpg.Pool, settings: Settings):
+        self.pool, self.settings = pool, settings
+
+    async def claim(self) -> dict | None:
+        # Document-before-job locking is shared by retry/delete/publish.
+        for _ in range(20):
+            async with self.pool.acquire() as conn, conn.transaction():
+                doc = await conn.fetchrow("""select d.* from public.documents d
+                    where exists(select 1 from public.processing_jobs j where j.document_id=d.id and j.owner_id=d.owner_id
+                    and ((j.status='queued' and j.available_at<=now()) or
+                         (j.status in ('rendering','embedding','indexing') and j.lease_expires_at<now())))
+                    order by d.created_at,d.id for update of d skip locked limit 1""")
+                if not doc:
+                    return None
+                job = await conn.fetchrow(
+                    """select * from public.processing_jobs where owner_id=$1 and document_id=$2
+                    and status in ('queued','rendering','embedding','indexing') for update""",
+                    doc["owner_id"],
+                    doc["id"],
+                )
+                if job["attempt"] >= job["max_attempts"]:
+                    await self._terminal(conn, job, "ATTEMPTS_EXHAUSTED")
+                    continue
+                if (job["kind"] == "ingest" and doc["status"] == "deleting") or (
+                    job["kind"] == "delete" and doc["status"] != "deleting"
+                ):
+                    await self._terminal(conn, job, "INVALID_DOCUMENT_STATE")
+                    continue
+                lease = uuid4()
+                row = await conn.fetchrow(
+                    """update public.processing_jobs set attempt=attempt+1,status=$4,
+                    lease_token=$3,lease_expires_at=now()+make_interval(secs=>$5),worker_id=$6,error_code=null
+                    where owner_id=$1 and id=$2 returning *""",
+                    doc["owner_id"],
+                    job["id"],
+                    lease,
+                    "rendering" if job["kind"] == "ingest" else "indexing",
+                    self.settings.job_lease_seconds,
+                    "worker",
+                )
+                if job["kind"] == "ingest":
+                    await conn.execute(
+                        "update public.documents set status='processing',error_code=null where owner_id=$1 and id=$2",
+                        doc["owner_id"],
+                        doc["id"],
+                    )
+                return {
+                    **dict(row),
+                    "sha256": doc["sha256"],
+                    "storage_path": doc["storage_path"],
+                    "index_version": uuid4(),
+                }
+        return None
+
+    async def _terminal(self, conn: asyncpg.Connection, job: dict, code: str) -> None:
+        await conn.execute(
+            """update public.processing_jobs set status='failed',finished_at=now(),error_code=$3,
+            lease_token=null,lease_expires_at=null where owner_id=$1 and id=$2""",
+            job["owner_id"],
+            job["id"],
+            code,
+        )
+        await conn.execute(
+            """update public.documents set status=case when $3='delete' then 'deleting' else 'failed' end,error_code=$4
+            where owner_id=$1 and id=$2""",
+            job["owner_id"],
+            job["document_id"],
+            job["kind"],
+            code,
+        )
+
+    async def fence(self, conn: asyncpg.Connection, job: dict) -> asyncpg.Record:
+        doc = await conn.fetchrow(
+            "select * from public.documents where owner_id=$1 and id=$2 for update",
+            job["owner_id"],
+            job["document_id"],
+        )
+        current = await conn.fetchrow(
+            """select * from public.processing_jobs where owner_id=$1 and id=$2 and lease_token=$3
+            and attempt=$4 and lease_expires_at>now() and status in ('rendering','embedding','indexing') for update""",
+            job["owner_id"],
+            job["id"],
+            job["lease_token"],
+            job["attempt"],
+        )
+        if (
+            not doc
+            or not current
+            or (doc["status"] == "deleting") != (job["kind"] == "delete")
+        ):
+            raise LostLease()
+        return doc
+
+    async def heartbeat(self, job: dict) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.fence(conn, job)
+            await conn.execute(
+                """update public.processing_jobs set lease_expires_at=now()+make_interval(secs=>$4)
+                where owner_id=$1 and id=$2 and lease_token=$3""",
+                job["owner_id"],
+                job["id"],
+                job["lease_token"],
+                self.settings.job_lease_seconds,
+            )
+
+    async def stage(self, job: dict, status: str) -> None:
+        if status not in {"rendering", "embedding", "indexing"}:
+            raise ValueError("Invalid job stage")
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.fence(conn, job)
+            await conn.execute(
+                "update public.processing_jobs set status=$4 where owner_id=$1 and id=$2 and lease_token=$3",
+                job["owner_id"],
+                job["id"],
+                job["lease_token"],
+                status,
+            )
+
+    async def fail(self, job: dict, code: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.fence(conn, job)
+            if job["attempt"] >= job["max_attempts"]:
+                await self._terminal(conn, job, code)
+            else:
+                await conn.execute(
+                    """update public.processing_jobs set status='queued',available_at=now()+make_interval(secs=>$4),
+                    lease_token=null,lease_expires_at=null,error_code=$3 where owner_id=$1 and id=$2""",
+                    job["owner_id"],
+                    job["id"],
+                    code,
+                    min(300, 2 ** job["attempt"] * 5),
+                )
+                if job["kind"] == "ingest":
+                    await conn.execute(
+                        "update public.documents set status='queued',error_code=$3 where owner_id=$1 and id=$2",
+                        job["owner_id"],
+                        job["document_id"],
+                        code,
+                    )
+
+    async def publish(self, job: dict, result: dict, pages: list[dict]) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.fence(conn, job)
+            for page in pages:
+                old = await conn.fetchrow(
+                    "select * from public.document_pages where owner_id=$1 and document_id=$2 and id=$3",
+                    job["owner_id"],
+                    job["document_id"],
+                    UUID(page["id"]),
+                )
+                if old:
+                    if any(
+                        old[k] != page[k]
+                        for k in ("page_number", "width", "height", "image_sha256")
+                    ):
+                        raise ValueError("Immutable page mismatch")
+                else:
+                    await conn.execute(
+                        """insert into public.document_pages(id,document_id,owner_id,page_number,image_path,width,height,image_sha256)
+                        values($1,$2,$3,$4,$5,$6,$7,$8)""",
+                        UUID(page["id"]),
+                        job["document_id"],
+                        job["owner_id"],
+                        page["page_number"],
+                        page["image"]["key"],
+                        page["width"],
+                        page["height"],
+                        page["image_sha256"],
+                    )
+            await conn.execute(
+                """update public.documents set status='ready',page_count=$3,index_version=$4,
+                pipeline_fingerprint=$5,error_code=null where owner_id=$1 and id=$2""",
+                job["owner_id"],
+                job["document_id"],
+                len(pages),
+                job["index_version"],
+                result["index"]["pipeline_fingerprint"],
+            )
+            await conn.execute(
+                """update public.processing_jobs set status='completed',finished_at=now(),lease_token=null,lease_expires_at=null
+                where owner_id=$1 and id=$2 and lease_token=$3""",
+                job["owner_id"],
+                job["id"],
+                job["lease_token"],
+            )
+
+    async def delete(self, job: dict) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.fence(conn, job)
+            await conn.execute(
+                """update public.idempotency_requests set status='failed',response_status=404,
+                response_body=$3::jsonb,resource_ids='{}'::jsonb where owner_id=$1 and operation='upload_document'
+                and resource_ids->>'document_id'=$2""",
+                job["owner_id"],
+                str(job["document_id"]),
+                encoded(missing().body()),
+            )
+            await conn.execute(
+                """update public.idempotency_requests set status='failed',response_status=409,
+                response_body=$3::jsonb,resource_ids='{}'::jsonb where owner_id=$1 and operation='create_message'
+                and resource_ids->>'conversation_id' in (
+                    select conversation_id::text from public.conversation_documents where owner_id=$1 and document_id=$2)""",
+                job["owner_id"],
+                job["document_id"],
+                encoded(
+                    APIError(
+                        409,
+                        "scope_unavailable",
+                        "Conversation sources are unavailable; create a new conversation.",
+                    ).body()
+                ),
+            )
+            await conn.execute(
+                "delete from public.documents where owner_id=$1 and id=$2 and status='deleting'",
+                job["owner_id"],
+                job["document_id"],
+            )
+
+    async def recover_messages(self) -> None:
+        # 90s deadline + generous crash margin; live requests finish before this cutoff.
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("""update public.messages set status='failed',error_code='API_RESTART'
+                where status='pending' and updated_at<now()-interval '5 minutes'""")
+            error = APIError(
+                502,
+                "ai_unavailable",
+                "The request was interrupted. Submit a new request.",
+                True,
+            )
+            await conn.execute(
+                """update public.idempotency_requests set status='failed',response_status=502,response_body=$1::jsonb
+                where status='in_progress' and operation='create_message' and updated_at<now()-interval '5 minutes'""",
+                encoded(error.body()),
+            )
+
+    async def reconcile_uploads(self, storage: Storage) -> None:
+        # Reservations survive a crash between object upload and DB commit. Work in
+        # bounded batches; never delete an object referenced by a committed document.
+        async with self.pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch("""select * from public.idempotency_requests where operation='upload_document'
+                and status in ('in_progress','failed') and updated_at<now()-interval '10 minutes'
+                and resource_ids ? 'document_id' order by updated_at for update skip locked limit 20""")
+            for row in rows:
+                identity = UUID(json.loads(row["resource_ids"])["document_id"])
+                exists = await conn.fetchval(
+                    "select exists(select 1 from public.documents where owner_id=$1 and id=$2)",
+                    row["owner_id"],
+                    identity,
+                )
+                if not exists:
+                    await storage.purge(str(row["owner_id"]), str(identity))
+                error = APIError(
+                    502,
+                    "storage_unavailable",
+                    "The upload was interrupted. Submit a new request.",
+                    True,
+                )
+                await conn.execute(
+                    """update public.idempotency_requests set status='failed',resource_ids='{}'::jsonb,
+                    response_status=502,response_body=$3::jsonb where owner_id=$1 and id=$2""",
+                    row["owner_id"],
+                    row["id"],
+                    encoded(error.body()),
+                )
+
+
+class Worker:
+    def __init__(self, queue: Queue, ai: AI, storage: Storage):
+        self.queue, self.ai, self.storage = queue, ai, storage
+
+    async def _heartbeat(self, job: dict) -> None:
+        while True:
+            await asyncio.sleep(self.queue.settings.job_lease_seconds / 3)
+            await self.queue.heartbeat(job)
+
+    async def process(self, job: dict) -> None:
+        async def work():
+            await self.queue.heartbeat(job)
+            if job["kind"] == "delete":
+                await self.storage.purge(str(job["owner_id"]), str(job["document_id"]))
+                await self.queue.delete(job)
+                return
+            result = await self.ai.call(
+                "/internal/v1/indexes/build",
+                {
+                    "owner_id": job["owner_id"],
+                    "document_id": job["document_id"],
+                    "index_version": job["index_version"],
+                    "source": {"bucket": "documents", "key": job["storage_path"]},
+                    "sha256": job["sha256"],
+                },
+                timeout=self.queue.settings.ai_build_timeout_seconds,
+            )
+            manifest_ref = result["manifest"]
+            expected = f"{job['owner_id']}/{job['document_id']}/{job['index_version']}/manifest.json"
+            if manifest_ref != {"bucket": "retrieval-artifacts", "key": expected}:
+                raise ValueError("Manifest reference mismatch")
+            manifest = await self.storage.read_json("retrieval-artifacts", expected)
+            pages = valid_manifest(result, manifest, job)
+            await self.queue.stage(job, "indexing")
+            await self.storage.verify_object(
+                "retrieval-artifacts",
+                manifest["vectors"]["key"],
+                manifest["vectors"]["sha256"],
+                256 * 1024 * 1024,
+            )
+            for page in pages:
+                await self.storage.verify_object(
+                    "page-images",
+                    page["image"]["key"],
+                    page["image_sha256"],
+                    20 * 1024 * 1024,
+                )
+            await self.queue.publish(job, result, pages)
+
+        task = asyncio.create_task(work())
+        heartbeat = asyncio.create_task(self._heartbeat(job))
+        try:
+            done, _ = await asyncio.wait(
+                {task, heartbeat}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for completed in done:
+                await completed
+        except LostLease:
+            log.warning("job_lease_lost", extra={"job_id": str(job["id"])})
+        except Exception:
+            try:
+                await self.queue.fail(job, "PROCESSING_FAILED")
+            except LostLease:
+                pass
+            log.warning(
+                "job_failed",
+                extra={"job_id": str(job["id"]), "safe_code": "PROCESSING_FAILED"},
+            )
+        finally:
+            task.cancel()
+            heartbeat.cancel()
+            await asyncio.gather(task, heartbeat, return_exceptions=True)
+
+
+async def run():
+    settings = Settings()
+    pool = await asyncpg.create_pool(
+        settings.database_url.get_secret_value(),
+        min_size=1,
+        max_size=5,
+        command_timeout=30,
+    )
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+        queue = Queue(pool, settings)
+        worker = Worker(queue, AI(settings, client), Storage(settings, client))
+        try:
+            while True:
+                await queue.recover_messages()
+                await queue.reconcile_uploads(worker.storage)
+                job = await queue.claim()
+                if job:
+                    await worker.process(job)
+                else:
+                    await asyncio.sleep(2)
+        finally:
+            await pool.close()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(run())

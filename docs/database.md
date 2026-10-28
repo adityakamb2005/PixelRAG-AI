@@ -132,9 +132,12 @@ hash and checksums. No global shared FAISS index is used in the MVP.
    restore the document or leave it eligible for retrieval. A manual ingest retry
    creates a new job only for failed documents; rate-limit explicit retries.
 
-Only the enqueue RPC and queue schema exist on Day 1. Claim/heartbeat/reaper,
-fenced publication and compensation are implementation tasks, not running workers.
-The database job queue avoids introducing Redis/Celery in a seven-day MVP.
+The Day 2 implementation in `services/api/pixelrag_api/repository.py` and `worker.py`
+implements upload/enqueue/idempotency completion, SKIP LOCKED claims, heartbeats,
+fenced publication, retries/reclaim, tombstones/cleanup and abandoned-upload/pending
+message reconciliation. Migration `0002_runtime_guards.sql` adds one-pending-turn
+uniqueness, recovery indexes and clock-based sequential message timestamps. The
+database job queue avoids introducing Redis/Celery in a seven-day MVP.
 
 ## Chat, deletion and recovery
 
@@ -153,7 +156,12 @@ transaction, terminalizes/fences any active ingest job and creates a queued
 allows one active job of either kind per document. Claim/search and
 new signed-URL issuance must exclude it. Fence/stop active workers, delete storage
 objects through Storage API, then delete the row. Repeat cleanup safely after
-crashes and sweep orphan staging artifacts. Hard deletion cascades pages, jobs,
+crashes. When ingestion was active, defer cleanup by the shared
+`AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes); AI must reject all writes after
+its matching monotonic build deadline, including late model-thread returns. This
+permits earlier in-flight storage writes to finish before purge. Tombstone denial
+is immediate throughout the delay. Repeated cleanup sweeps remove orphan staging
+artifacts after crashes. Hard deletion cascades pages, jobs,
 scope links and citations; conversations/messages remain with their scope
 invalidated by the scope-link deletion trigger. The API must reject new messages
 for those conversations, and the UI must show deleted
@@ -169,6 +177,14 @@ start a duplicate in-flight operation. Never persist JWTs, provider credentials,
 signed URLs or raw PDF bytes in idempotency response JSON. Migration reversals on
 real data require a reviewed forward migration and backup; no destructive rollback
 script is supplied.
+
+Deletion retains idempotency keys and request digests through their retention
+window while clearing cached response content/resource IDs. A deleted document's
+upload replay and deleted conversation's turn replay become stable 404 results;
+turn replays for surviving conversations whose source was hard-deleted become
+stable 409 results. Ordinary retained message history remains available, with
+unavailable sources indicated. This deletion exception avoids replaying removed
+content or allowing the same key to create a replacement resource.
 
 ## Validation
 
@@ -187,6 +203,7 @@ or commit it:
 
 ```powershell
 psql "$env:PIXELRAG_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f infrastructure/migrations/0001_initial.sql
+psql "$env:PIXELRAG_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f infrastructure/migrations/0002_runtime_guards.sql
 ```
 
 QA must execute the migration on a clean database and test: owner A/B SELECT

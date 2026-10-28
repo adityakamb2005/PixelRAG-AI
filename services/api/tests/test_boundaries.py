@@ -1,0 +1,224 @@
+import copy
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4, uuid5
+
+import httpx
+import pytest
+
+from pixelrag_api.errors import APIError
+from pixelrag_api.gateways import Storage, scoped_key
+from pixelrag_api.repository import Repository, cursor_decode, cursor_encode, digest
+from pixelrag_api.worker import LostLease, Queue, valid_manifest
+
+
+def test_cursor_owner_query_binding_and_stable_digest():
+    owner = uuid4()
+    row = {"created_at": datetime.now(timezone.utc), "id": uuid4()}
+    value = cursor_encode(owner, "messages:test", row)
+    assert cursor_decode(value, owner, "messages:test") == tuple(row.values())
+    for other, query in [(uuid4(), "messages:test"), (owner, "documents")]:
+        with pytest.raises(APIError):
+            cursor_decode(value, other, query)
+    assert digest({"a": 1, "b": 2}) == digest({"b": 2, "a": 1})
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "owner/document/../evil",
+        "owner/document/%2e%2e",
+        "other/document/file",
+        "owner/document/a\\b",
+        "owner/document//file",
+    ],
+)
+def test_private_paths_reject_traversal_and_wrong_tenant(key):
+    with pytest.raises(APIError):
+        scoped_key(key, "owner", "document")
+
+
+async def test_signed_url_ttl_and_checksum_verification(settings):
+    seen = []
+
+    def response(request):
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(
+                200, json={"signedURL": "/object/sign/documents/test?token=test-only"}
+            )
+        return httpx.Response(200, content=b"actual-object")
+
+    import hashlib
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        storage = Storage(settings, client)
+        signed = await storage.sign(
+            "documents", "owner/document/original.pdf", "application/pdf"
+        )
+        assert (
+            0
+            < (signed["expires_at"] - datetime.now(timezone.utc)).total_seconds()
+            <= 300
+        )
+        assert b'"expiresIn":300' in seen[0].content
+        await storage.verify_object(
+            "page-images",
+            "owner/doc/page.png",
+            hashlib.sha256(b"actual-object").hexdigest(),
+            100,
+        )
+        with pytest.raises(ValueError):
+            await storage.verify_object(
+                "page-images", "owner/doc/page.png", "0" * 64, 100
+            )
+
+
+def manifest_fixture():
+    owner, doc, version = uuid4(), uuid4(), uuid4()
+    page = {
+        "id": str(uuid5(doc, "page:1")),
+        "document_id": str(doc),
+        "page_number": 1,
+        "width": 100,
+        "height": 100,
+        "image": {
+            "bucket": "page-images",
+            "key": f"{owner}/{doc}/{uuid5(doc, 'page:1')}.png",
+        },
+        "image_sha256": "a" * 64,
+    }
+    index = {
+        "document_id": str(doc),
+        "index_version": str(version),
+        "pipeline_fingerprint": "test-only-profile",
+    }
+    manifest = {
+        "owner_id": str(owner),
+        "schema_version": 1,
+        "source_sha256": "b" * 64,
+        "index": index,
+        "pages": [page],
+        "vectors": {
+            "count": 1,
+            "dimension": 2048,
+            "sha256": "c" * 64,
+            "key": f"{owner}/{doc}/{version}/index.faiss",
+        },
+    }
+    result = {
+        "index": index,
+        "pages": [{k: v for k, v in page.items() if k != "image_sha256"}],
+    }
+    job = {
+        "owner_id": owner,
+        "document_id": doc,
+        "index_version": version,
+        "sha256": "b" * 64,
+    }
+    return result, manifest, job
+
+
+def test_manifest_rejects_source_page_and_vector_mismatches():
+    result, manifest, job = manifest_fixture()
+    assert len(valid_manifest(result, manifest, job)) == 1
+    for field, value in [("source_sha256", "x" * 64), ("owner_id", str(uuid4()))]:
+        changed = copy.deepcopy(manifest)
+        changed[field] = value
+        with pytest.raises(ValueError):
+            valid_manifest(result, changed, job)
+    changed = copy.deepcopy(manifest)
+    changed["pages"][0]["id"] = str(uuid4())
+    with pytest.raises(ValueError):
+        valid_manifest(result, changed, job)
+    changed = copy.deepcopy(manifest)
+    changed["vectors"]["key"] = "other/doc/index.faiss"
+    with pytest.raises(ValueError):
+        valid_manifest(result, changed, job)
+
+
+async def test_unknown_citations_are_rejected_before_any_database_write():
+    repo = Repository(AsyncMock())
+    with pytest.raises(ValueError):
+        await repo.complete_turn(
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            {
+                "content": "Unsupported",
+                "citation_ids": [str(uuid4())],
+                "answer_status": "grounded",
+                "model": "mock",
+            },
+            [],
+        )
+    repo.pool.acquire.assert_not_called()
+
+
+async def test_retrieval_cannot_cross_owner_document_or_index():
+    repo = Repository(AsyncMock())
+    hit = {
+        "id": str(uuid4()),
+        "document_id": str(uuid4()),
+        "page_id": str(uuid4()),
+        "index_version": str(uuid4()),
+    }
+    with pytest.raises(ValueError):
+        await repo.validate_hits(
+            uuid4(), [{"document_id": uuid4(), "index_version": uuid4()}], [hit], 5
+        )
+    repo.pool.fetchrow.assert_not_called()
+
+
+async def test_stale_lease_or_tombstone_cannot_publish(settings):
+    queue = Queue(AsyncMock(), settings)
+    conn = AsyncMock()
+    job = {
+        "owner_id": uuid4(),
+        "document_id": uuid4(),
+        "id": uuid4(),
+        "lease_token": uuid4(),
+        "attempt": 1,
+        "kind": "ingest",
+    }
+    conn.fetchrow.side_effect = [{"status": "deleting"}, {"id": job["id"]}]
+    with pytest.raises(LostLease):
+        await queue.fence(conn, job)
+    conn.execute.assert_not_called()
+    conn.fetchrow.side_effect = [{"status": "processing"}, None]
+    with pytest.raises(LostLease):
+        await queue.fence(conn, job)
+
+
+async def test_unavailable_scope_is_terminal_and_distinct_from_inflight_conflict():
+    repo = Repository(AsyncMock())
+    conn = AsyncMock()
+    conn.fetchrow.return_value = {"scope_invalidated_at": None}
+    conn.fetch.return_value = []
+    with pytest.raises(APIError) as error:
+        await repo.locked_scope(conn, uuid4(), uuid4())
+    assert error.value.status == 409
+    assert error.value.code == "scope_unavailable"
+    from pixelrag_api.errors import conflict
+
+    assert conflict("A turn is already in progress.").code == "conflict"
+
+
+async def test_deleted_source_cached_replay_uses_terminal_scope_code(settings):
+    import json
+
+    conn = MagicMock()
+    conn.execute = AsyncMock()
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    queue = Queue(pool, settings)
+    queue.fence = AsyncMock()
+    await queue.delete({"owner_id": uuid4(), "document_id": uuid4()})
+    cached = conn.execute.await_args_list[1].args
+    assert "response_status=409" in cached[0]
+    assert json.loads(cached[3])["error"]["code"] == "scope_unavailable"
