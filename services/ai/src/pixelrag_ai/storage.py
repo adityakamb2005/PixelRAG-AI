@@ -22,7 +22,13 @@ class SupabaseObjectStore:
 
     def _headers(self) -> dict[str, str]:
         self.settings.require_storage()
-        return {"Authorization": f"Bearer {self.settings.supabase_key}", "apikey": self.settings.supabase_key}
+        headers = {"apikey": self.settings.supabase_key}
+        # Supabase exchanges opaque secret API keys at its gateway; they are not
+        # JWTs and must not be sent as Bearer tokens. Legacy service_role JWTs
+        # still require their original Authorization header.
+        if not self.settings.supabase_key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.settings.supabase_key}"
+        return headers
 
     def get(self, ref: StorageRef, max_bytes: int) -> bytes:
         try:

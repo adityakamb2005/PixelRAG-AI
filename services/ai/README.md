@@ -51,7 +51,7 @@ snapshot; never a floating model identifier. No CPU/text retrieval fallback is e
 | Variable | Purpose |
 | --- | --- |
 | `AI_SERVICE_TOKEN` | Distinct internal secret; missing/placeholder values fail closed |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Private Storage service credentials |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Private Storage service credentials; legacy `SUPABASE_SERVICE_ROLE_KEY` remains supported |
 | `EMBEDDING_MODEL_PATH`, `EMBEDDING_MODEL_REVISION` | Reviewed pinned local Qwen3-VL-Embedding-2B snapshot |
 | `EMBEDDING_DEVICE` | Must be `cuda` for this pipeline profile |
 | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | HTTPS OpenAI-compatible chat-completions vision provider; base URL includes its version prefix |
@@ -65,6 +65,9 @@ snapshot; never a floating model identifier. No CPU/text retrieval fallback is e
 Use server-only credentials. The hosted VLM receives actual PNG bytes as data URLs,
 not Supabase signed URLs. Confirm the chosen provider supports image inputs and JSON
 object responses. Provider error bodies, document content and keys are not logged.
+`SUPABASE_SECRET_KEY` takes precedence when nonempty. Opaque `sb_secret_` keys are
+sent only through `apikey`; legacy service-role JWTs retain `apikey` and Bearer
+authorization. Publishable keys fail the private storage configuration check.
 
 ## Actual pipeline and artifact protocol
 

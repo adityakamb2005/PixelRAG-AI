@@ -51,7 +51,7 @@ class Settings:
         return cls(
             service_token=os.getenv("AI_SERVICE_TOKEN", ""),
             supabase_url=os.getenv("SUPABASE_URL", "").rstrip("/"),
-            supabase_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
+            supabase_key=os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
             model_path=os.getenv("EMBEDDING_MODEL_PATH", ""),
             model_revision=os.getenv("EMBEDDING_MODEL_REVISION", ""),
             device=os.getenv("EMBEDDING_DEVICE", "cuda"),
@@ -69,5 +69,5 @@ class Settings:
         )
 
     def require_storage(self) -> None:
-        if not self.supabase_url.startswith(("https://", "http://localhost", "http://127.0.0.1", "http://supabase")) or not self.supabase_key or "REPLACE_" in self.supabase_key:
+        if not self.supabase_url.startswith(("https://", "http://localhost", "http://127.0.0.1", "http://supabase")) or not self.supabase_key or "REPLACE_" in self.supabase_key or self.supabase_key.startswith("sb_publishable_"):
             raise EngineError("configuration_missing", "Private storage is not configured.", 503)

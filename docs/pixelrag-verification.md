@@ -97,3 +97,20 @@ earlier section records Day 1 source inspection; it is not the current CPU test 
 No model weights were downloaded, no official Qwen inference ran, and no live
 Supabase/provider or handwritten AVL result is claimed. See service tests and the
 integration report for exact commands/results.
+
+## Configuration review, 2026-10-29
+
+Rechecked the pinned official image helper signatures and text-query prompt/pooling
+against the source links above. The current adapter follows those interfaces; this
+source check does not demonstrate CUDA compatibility. This Windows host reports
+Intel Iris Xe graphics, with no `nvidia-smi` executable or configured model snapshot,
+hosted VLM credentials or model ID. Real visual inference and the AVL acceptance run
+remain blocked on a CUDA host, reviewed immutable model snapshot, configured vision
+provider and authorized evaluation PDF with expected pages.
+
+The private storage client now supports `SUPABASE_SECRET_KEY`, falling back to
+`SUPABASE_SERVICE_ROLE_KEY`. Following [Supabase's API key guidance](https://supabase.com/docs/guides/getting-started/api-keys),
+opaque `sb_secret_` values use `apikey` without Bearer authorization; legacy service-role
+JWT behavior remains compatible. Publishable keys fail closed. Fixture HTTP tests
+verify both header formats, configuration precedence and rejection before a network
+write; these do not authenticate against live Supabase.
