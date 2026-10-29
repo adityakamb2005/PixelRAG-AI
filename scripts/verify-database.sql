@@ -1,0 +1,82 @@
+-- Read-only catalog/bucket checks. Run as the migration owner after both migrations.
+-- No application content, credentials, object paths or signed URLs are selected.
+do $$
+declare
+  table_name text;
+  tables constant text[] := array['documents','document_pages','processing_jobs',
+    'conversations','conversation_documents','messages','citations','idempotency_requests'];
+  index_name text;
+begin
+  foreach table_name in array tables loop
+    if not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relname = table_name and c.relkind = 'r' and c.relrowsecurity) then
+      raise exception 'Missing application table or disabled RLS: %', table_name;
+    end if;
+    if has_table_privilege('anon', 'public.' || table_name, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      or has_table_privilege('authenticated', 'public.' || table_name, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') then
+      raise exception 'Browser table privileges are too broad: %', table_name;
+    end if;
+    if not has_table_privilege('service_role', 'public.' || table_name, 'SELECT')
+      or not has_table_privilege('service_role', 'public.' || table_name, 'INSERT')
+      or not has_table_privilege('service_role', 'public.' || table_name, 'UPDATE')
+      or not has_table_privilege('service_role', 'public.' || table_name, 'DELETE') then
+      raise exception 'Missing server table privileges: %', table_name;
+    end if;
+    if table_name = 'idempotency_requests' then
+      if has_table_privilege('authenticated', 'public.' || table_name, 'SELECT') then
+        raise exception 'Idempotency data is exposed';
+      end if;
+    elsif not has_table_privilege('authenticated', 'public.' || table_name, 'SELECT')
+      or not exists (select 1 from pg_policies where schemaname = 'public' and tablename = table_name
+        and policyname = 'owner_select' and cmd = 'SELECT' and 'authenticated' = any(roles)
+        and qual like '%auth.uid()%' and qual like '%owner_id%') then
+      raise exception 'Missing owner SELECT policy: %', table_name;
+    end if;
+  end loop;
+  -- Eight composite ownership FKs protect pages, jobs, scope, messages and citations.
+  if (select count(*) from pg_constraint c
+    where c.contype = 'f' and c.connamespace = 'public'::regnamespace
+      and c.conrelid in (select ('public.' || unnest(tables))::regclass)
+      and c.convalidated and cardinality(c.conkey) > 1
+      and exists (select 1 from pg_attribute a where a.attrelid = c.conrelid
+        and a.attnum = any(c.conkey) and a.attname = 'owner_id')
+      and exists (select 1 from pg_attribute a where a.attrelid = c.confrelid
+        and a.attnum = any(c.confkey) and a.attname = 'owner_id')) <> 8 then
+    raise exception 'Composite ownership foreign keys differ from the reviewed schema';
+  end if;
+  foreach index_name in array array['documents_owner_created_idx','document_pages_owner_idx',
+    'processing_jobs_one_active_idx','processing_jobs_claim_idx','processing_jobs_expired_idx',
+    'processing_jobs_owner_idx','conversations_owner_created_idx','conversation_documents_document_idx',
+    'conversation_documents_owner_idx','messages_conversation_created_idx','messages_owner_idx',
+    'citations_owner_idx','citations_page_idx','idempotency_requests_expiry_idx',
+    'messages_one_pending_turn_idx','messages_pending_recovery_idx','idempotency_requests_active_idx'] loop
+    if not exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+      where c.relnamespace = 'public'::regnamespace and c.relname = index_name and i.indisvalid) then
+      raise exception 'Missing or invalid runtime index: %', index_name;
+    end if;
+  end loop;
+  if (select count(*) from pg_constraint where conrelid = 'public.idempotency_requests'::regclass
+    and contype = 'u' and pg_get_constraintdef(oid) = 'UNIQUE (owner_id, operation, key)') <> 1 then
+    raise exception 'Missing idempotency uniqueness';
+  end if;
+  if has_function_privilege('anon', 'public.enqueue_document(uuid,uuid)', 'EXECUTE')
+    or has_function_privilege('authenticated', 'public.enqueue_document(uuid,uuid)', 'EXECUTE')
+    or not has_function_privilege('service_role', 'public.enqueue_document(uuid,uuid)', 'EXECUTE') then
+    raise exception 'Queue function grants differ from the reviewed schema';
+  end if;
+  if (select count(*) from storage.buckets where id in ('documents','page-images','retrieval-artifacts')
+    and public = false) <> 3 then
+    raise exception 'Required private buckets are missing or public';
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+    and policyname = 'pixelrag_private_buckets_guard' and permissive = 'RESTRICTIVE'
+    and cmd = 'ALL' and 'anon' = any(roles) and 'authenticated' = any(roles)
+    and qual is not null and with_check is not null) then
+    raise exception 'Missing restrictive private-storage guard';
+  end if;
+  if not exists (select 1 from pg_class where oid = 'storage.objects'::regclass and relrowsecurity) then
+    raise exception 'Storage object RLS is disabled';
+  end if;
+end;
+$$;
+select 'PixelRAG schema checks passed; live Auth/Storage and concurrency tests still required.' as result;

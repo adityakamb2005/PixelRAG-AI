@@ -56,6 +56,17 @@ before(async () => {
 
 after(async () => { await db.close(); });
 
+test('deployment verifier accepts both migrations and rejects public buckets and browser writes', async () => {
+  const sql = await readFile(new URL('../../scripts/verify-database.sql', import.meta.url), 'utf8');
+  await db.exec(sql);
+  await db.exec("UPDATE storage.buckets SET public=true WHERE id='documents'");
+  try { await assert.rejects(db.exec(sql), /private buckets/); }
+  finally { await db.exec("UPDATE storage.buckets SET public=false WHERE id='documents'"); }
+  await db.exec('GRANT UPDATE ON public.documents TO authenticated');
+  try { await assert.rejects(db.exec(sql), /privileges are too broad/); }
+  finally { await db.exec('REVOKE UPDATE ON public.documents FROM authenticated'); }
+});
+
 test('migration executes and creates all eight owner-scoped RLS tables', async () => {
   const { rows } = await db.query(`SELECT relname, relrowsecurity FROM pg_class
     WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname`);
