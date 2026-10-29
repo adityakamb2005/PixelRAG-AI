@@ -26,7 +26,10 @@ class Storage:
         self.settings, self.client = settings, client
         self.base = settings.supabase_url.rstrip("/") + "/storage/v1"
         key = settings.supabase_service_role_key.get_secret_value()
-        self.headers = {"Authorization": "Bearer " + key, "apikey": key}
+        self.headers = {"apikey": key}
+        # New Supabase secret keys are opaque API keys, not bearer JWTs.
+        if not key.startswith("sb_secret_"):
+            self.headers["Authorization"] = "Bearer " + key
 
     async def upload(self, key: str, stream) -> None:
         async def chunks():

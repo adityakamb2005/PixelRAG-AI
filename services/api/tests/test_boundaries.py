@@ -74,6 +74,27 @@ async def test_signed_url_ttl_and_checksum_verification(settings):
             )
 
 
+@pytest.mark.parametrize("modern", [True, False])
+async def test_storage_server_key_headers_support_opaque_and_legacy_keys(settings, modern):
+    key = "sb_secret_test-only" if modern else "legacy-test-only-server-jwt"
+    from pydantic import SecretStr
+
+    settings.supabase_service_role_key = SecretStr(key)
+    seen = []
+
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(200, json={"signedURL": "/object/sign/documents/test"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        await Storage(settings, client).sign("documents", "owner/doc/original.pdf", "application/pdf")
+    assert seen[0].headers["apikey"] == key
+    if modern:
+        assert "authorization" not in seen[0].headers
+    else:
+        assert seen[0].headers["authorization"] == "Bearer " + key
+
+
 def manifest_fixture():
     owner, doc, version = uuid4(), uuid4(), uuid4()
     page = {

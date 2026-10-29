@@ -4,7 +4,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from tempfile import SpooledTemporaryFile
-from typing import Annotated
+from typing import Annotated, Callable
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -47,6 +47,19 @@ from .models import (
 from .repository import Repository, digest
 
 logger = logging.getLogger("pixelrag_api")
+
+
+class RuntimeCORSMiddleware(CORSMiddleware):
+    """Use validated startup settings, including origins loaded from .env."""
+
+    def __init__(self, app, settings: Callable[[], Settings], **kwargs):
+        super().__init__(app, **kwargs)
+        self.settings = settings
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        return origin in {
+            value.strip() for value in self.settings().cors_origins.split(",")
+        }
 
 
 class BodyLimit:
@@ -152,14 +165,9 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
 
     api = FastAPI(title="PixelRAG AI", version="0.2.0", lifespan=lifespan)
     # Config is loaded during startup to fail closed without contacting dependencies at import.
-    origins = settings.cors_origins.split(",") if settings else []
-    if settings is None:
-        import os
-
-        origins = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
     api.add_middleware(
-        CORSMiddleware,
-        allow_origins=[o.strip() for o in origins if o.strip() and o.strip() != "*"],
+        RuntimeCORSMiddleware,
+        settings=lambda: api.state.resources["config"],
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
         expose_headers=["Retry-After"],

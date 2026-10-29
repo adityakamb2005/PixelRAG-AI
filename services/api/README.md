@@ -7,11 +7,16 @@ The canonical public and internal wire schemas live in `contracts/openapi.yaml`.
 
 ```powershell
 uv sync --locked --extra test
-uv run uvicorn pixelrag_api.main:app --host 0.0.0.0 --port 8000
+uv run --locked --env-file ../../.env uvicorn pixelrag_api.main:app --host 127.0.0.1 --port 8000 --no-access-log
 # Separate terminal/container with the same configured environment:
-uv run python -m pixelrag_api.worker
+uv run --locked --env-file ../../.env python -m pixelrag_api.worker
 uv run pytest -q
 ```
+
+These commands run from `services/api` and load the ignored root environment.
+Complete database/server-key configuration before startup; start the worker only
+after the real private AI service is provisioned to avoid exhausting queued retries.
+See [local setup](../../docs/local-setup.md) for commands from the repository root.
 
 Serialize database rows through explicit response models: `citations.label` maps
 to public `rank`, empty pending/failed message text maps to null, and every message
@@ -27,6 +32,14 @@ Implemented modules: `main` (public routes), `models`, `config`, `auth` (JWKS),
 deletion and recovery). Supabase Auth owns registration/login. Verify JWT signature, allowed
 algorithm, issuer, audience and expiry against the project's current signing keys;
 derive owner ID from `sub`, never a client-provided owner ID.
+
+Use `SUPABASE_SECRET_KEY` for a current server-only `sb_secret_...` key. The legacy
+`SUPABASE_SERVICE_ROLE_KEY` environment name remains supported; if both are set,
+`SUPABASE_SECRET_KEY` takes precedence. New opaque keys travel only in `apikey`;
+legacy service-role JWTs retain their bearer header. Publishable keys are rejected
+as server storage credentials. These API keys do not provide SQL migration access.
+`CORS_ORIGINS` is read from the same validated startup settings as the API, including
+the local `.env`; use an explicit comma-separated list of browser origins.
 
 All mutating operations run on the container API with server-only credentials.
 Supabase service-role requests bypass RLS, so every read/write query must explicitly

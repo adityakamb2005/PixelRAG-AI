@@ -28,3 +28,25 @@ def test_build_timeout_matches_private_ai_bounds(settings, timeout):
             _env_file=None,
             **(settings.model_dump() | {"ai_build_timeout_seconds": timeout}),
         )
+
+
+def test_supabase_secret_key_environment_alias(settings, monkeypatch):
+    values = settings.model_dump(exclude={"supabase_service_role_key"})
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test-only-server-credential")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "legacy-test-only")
+    configured = Settings(_env_file=None, **values)
+    assert configured.supabase_service_role_key.get_secret_value() == (
+        "sb_secret_test-only-server-credential"
+    )
+    monkeypatch.delenv("SUPABASE_SECRET_KEY")
+    assert Settings(_env_file=None, **values).supabase_service_role_key.get_secret_value() == (
+        "legacy-test-only"
+    )
+
+
+def test_supabase_publishable_key_is_not_a_server_credential(settings):
+    with pytest.raises(ValidationError, match="server-only"):
+        Settings(
+            _env_file=None,
+            **(settings.model_dump() | {"supabase_service_role_key": "sb_publishable_test-only"}),
+        )

@@ -42,6 +42,34 @@ async def test_health_and_auth_fail_closed(settings):
         assert (await client.get("/internal/v1/retrieve")).status_code == 404
 
 
+async def test_cors_uses_dotenv_startup_settings_and_rejects_other_origins(settings, monkeypatch, tmp_path):
+    import pixelrag_api.main as main
+    from pixelrag_api.config import Settings
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("CORS_ORIGINS=https://web.pixelrag.test\n", encoding="utf-8")
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    configured = Settings(_env_file=env_file, **settings.model_dump(exclude={"cors_origins"}))
+    monkeypatch.setattr(main, "Settings", lambda: configured)
+    app = create_app(resources={"config": configured})
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            headers = {
+                "Origin": "https://web.pixelrag.test",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization,Idempotency-Key,Content-Type",
+            }
+            response = await client.options("/v1/documents", headers=headers)
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == headers["Origin"]
+            response = await client.options("/v1/documents", headers=headers | {"Origin": "https://attacker.invalid"})
+            assert response.status_code == 400
+            assert "access-control-allow-origin" not in response.headers
+            response = await client.get("/v1/documents", headers={"Origin": headers["Origin"]})
+            assert response.status_code == 401
+            assert response.headers["access-control-allow-origin"] == headers["Origin"]
+
+
 async def test_validation_errors_do_not_echo_payload_and_owner_is_verified(settings):
     async with client_for(settings) as (client, r, owner):
         response = await client.post(

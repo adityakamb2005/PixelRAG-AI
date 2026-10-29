@@ -1,6 +1,6 @@
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +10,13 @@ class Settings(BaseSettings):
     )
     database_url: SecretStr
     supabase_url: str
-    supabase_service_role_key: SecretStr
+    supabase_service_role_key: SecretStr = Field(
+        validation_alias=AliasChoices(
+            "SUPABASE_SECRET_KEY",
+            "SUPABASE_SERVICE_ROLE_KEY",
+            "supabase_service_role_key",
+        )
+    )
     supabase_jwt_issuer: str
     supabase_jwt_audience: str = "authenticated"
     supabase_jwks_url: str
@@ -33,6 +39,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"Configure {name}")
         if len(self.ai_service_token.get_secret_value()) < 32:
             raise ValueError("AI service token must contain at least 32 characters")
+        if self.supabase_service_role_key.get_secret_value().startswith("sb_publishable_"):
+            raise ValueError("Storage requires a server-only Supabase secret key")
         origin = self.supabase_url.rstrip("/")
         parsed = urlparse(origin)
         if parsed.scheme != "https" and parsed.hostname not in (
