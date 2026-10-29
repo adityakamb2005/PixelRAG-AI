@@ -130,7 +130,8 @@ reviewed data policy. HTTPS public ingress; restrictive CORS to web origins.
 
 ## Decisions pending before functional deployment
 - Hosted VLM provider/model, retention terms, region and spend limit.
-- Supabase project/region, auth redirects and email delivery; no live credentials supplied.
+- Supabase production auth redirects/email delivery and deployed session flows;
+  local live PostgreSQL/schema/RLS, Storage and JWT/API checks now pass for the intended project.
 - GPU hosting/provider and measured rendering/embedding/query capacity.
 - Model immutable revision and resolved CUDA/PyTorch/Transformers lock compatible with
   verified upstream (see source verification); don't infer from training dependencies.

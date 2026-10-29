@@ -114,3 +114,28 @@ opaque `sb_secret_` values use `apikey` without Bearer authorization; legacy ser
 JWT behavior remains compatible. Publishable keys fail closed. Fixture HTTP tests
 verify both header formats, configuration precedence and rejection before a network
 write; these do not authenticate against live Supabase.
+
+## Resumed runtime inspection, 2026-10-29
+
+The current CPU environment contains FAISS 1.11.0, PyMuPDF 1.27.2.3 and HTTPX
+0.28.1. The `torch`, `transformers` and official `pixelrag` distributions are not
+installed, `nvidia-smi` is unavailable, and the configured Qwen model path/revision
+and hosted VLM endpoint/key/model remain placeholders. No local model snapshot
+directory exists. No permitted PDF was found in the project or Codex attachments,
+or among matching Trees PDFs in Downloads/Documents. The real LL-rotation
+upload-to-citation acceptance workflow therefore remains unrun.
+
+The full AI suite passed **48 tests**, with two third-party deprecation warnings,
+in 20.45 seconds after setting `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
+`MKL_NUM_THREADS` to `1` for the test process. Earlier attempts failed during
+collection with host `MemoryError` in the isolated PyMuPDF fixture subprocess;
+they were not passing test runs. Serializing verification and bounding numerical
+library threads resolved the rerun without application code changes.
+
+A temporary actual AI listener on loopback port 8001 returned HTTP 200 from
+`/healthz`. Missing and unrelated internal tokens returned 401; the current shared
+root-environment token reached the expected 422 schema validation for an empty
+retrieve request. That probe exercised process liveness and internal authentication
+only, made no model/provider/storage calls and submitted no ingestion work. The
+temporary listener was stopped after verification. No GPU inference, semantic
+retrieval, live VLM answer or real citation-grounding result is claimed.

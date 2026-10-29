@@ -81,9 +81,11 @@ objects, expired leases, stale pending messages and deletion jobs on a schedule.
 
 ## Current limits
 UI, API, durable worker, private AI adapters, CPU locks, container definitions and
-CI configuration are implemented. Live Supabase, GPU Qwen embeddings, hosted VLM,
-multi-connection job races, Docker image builds and deployed smoke checks remain
-unverified. CPU image builds were attempted after starting Docker Desktop, but failed
+CI configuration are implemented. Live Supabase schema/RLS, real JWT/API access and
+private Storage security probes now pass; temporary users/objects were cleaned up
+and SQL authorization fixtures were rolled back. These checks did not process a PDF.
+GPU Qwen embeddings, hosted VLM, multi-connection job races, Docker image builds and
+deployed smoke checks remain unverified. CPU image builds were attempted after starting Docker Desktop, but failed
 on its internal storage I/O/read-only filesystem; a disposable PostgreSQL image pull
 failed too. The first real handwritten AVL milestone remains pending. See
 implementation-status.md for the recorded local evidence.

@@ -3,10 +3,11 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: implementation integrated; live integration blocked, 2026-10-29.** The Next.js workspace,
+**Status: live Supabase/API verified; real inference pending, 2026-10-29.** The Next.js workspace,
 FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
-configuration are implemented. Live Supabase, Qwen GPU inference, hosted VLM calls
-and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
+configuration are implemented. Live PostgreSQL/schema/RLS, private Storage, real JWTs
+and authenticated API requests have passed checks. Qwen GPU inference, hosted VLM
+calls and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
 
 ## Repository
 

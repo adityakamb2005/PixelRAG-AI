@@ -1,9 +1,10 @@
 # Deployment and live integration runbook
 
-Public deployment remains gated on real authentication, tenant isolation and visual
-retrieval evidence. The current local environment has public web configuration but
-no working database/server key, CUDA model or hosted VLM configuration. Nothing in
-this procedure implies those checks have passed.
+Public deployment remains gated on full tenant isolation and visual retrieval evidence.
+Live PostgreSQL/schema/RLS, private Storage and real JWT/API checks passed on 2026-10-29.
+The actual worker ran an idle smoke check, then stopped pending a ready AI service.
+CUDA/model and hosted VLM configuration are still missing. Current evidence and
+limits are recorded in [implementation status](implementation-status.md).
 
 ## Inspect configuration safely
 
@@ -27,8 +28,9 @@ the VLM key belongs to AI only, database access to API/worker only, public value
 ## Apply and verify the intended Supabase database
 
 For the existing project, the user reports both migrations have now succeeded.
-Do not rerun them. Once database credentials are supplied, use only the read-only
-verification step below. The fresh-apply procedure is retained for new databases.
+Live read-only catalog verification has now passed too. Do not rerun them. Use only
+the read-only verification step for the existing project. The fresh-apply procedure
+is retained for new databases.
 
 The target project for this integration is `buqndechebpkatgaqugv`. In its Dashboard,
 verify that project reference before using **Connect** to obtain a supported direct
@@ -48,6 +50,9 @@ Install a PostgreSQL client. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and
 `PGPASSWORD` privately in that terminal from the verified Dashboard connection;
 set `PGSSLMODE=require`. Use a provider CA and `verify-full` where supported by the
 deployment. Do not put a credential URL in command history or command arguments.
+When using DATABASE_URL, percent-encode reserved password characters such as @
+before storing it privately. An unescaped @ caused asyncpg to resolve the wrong
+hostname during live integration. The API now rejects that ambiguous form early.
 Run these commands from the repository root:
 
 ```powershell

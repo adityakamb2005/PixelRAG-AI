@@ -5,6 +5,10 @@ the official Qwen profile targets Linux CUDA. No model is automatically download
 All commands below start at the repository root unless a directory change is shown.
 
 ## Configuration
+The intended existing project has passed live schema verification after migrations
+0001/0002. Do not rerun those migrations. Real model/VLM readiness remains separate;
+see [current integration evidence](implementation-status.md).
+
 Copy `.env.example` to ignored `.env` for API/worker/AI, then replace placeholders.
 Copy `apps/web/.env.example` to `apps/web/.env.local` and supply only its four public
 variables. The frontend must be rebuilt after changing NEXT_PUBLIC values.
