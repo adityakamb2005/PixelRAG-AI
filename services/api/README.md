@@ -41,6 +41,14 @@ as server storage credentials. These API keys do not provide SQL migration acces
 `CORS_ORIGINS` is read from the same validated startup settings as the API, including
 the local `.env`; use an explicit comma-separated list of browser origins.
 
+Percent-encode reserved characters in the database password when putting it in
+`DATABASE_URL` (for example `@` becomes `%40`). An extra unescaped `@` is rejected
+at configuration time, without exposing the connection string. A live integration
+check found this could otherwise appear as an unrelated DNS failure in asyncpg.
+Database connection/resource failures and pooler circuit breakers return a redacted,
+retryable 503 with `Retry-After` and normal CORS headers. SQL defects remain 500;
+database exception messages and credentials are never returned to clients.
+
 All mutating operations run on the container API with server-only credentials.
 Supabase service-role requests bypass RLS, so every read/write query must explicitly
 filter the verified owner and IDs. Unknown and foreign-owned IDs return the same

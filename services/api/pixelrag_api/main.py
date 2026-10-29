@@ -202,6 +202,33 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
             status_code=status,
         )
 
+    @api.exception_handler(asyncpg.PostgresError)
+    async def database_error(request: Request, error: asyncpg.PostgresError) -> JSONResponse:
+        # Pooler authentication circuit breakers can use XX000 instead of a
+        # connection-class SQLSTATE. Never return or log their raw messages.
+        state = error.sqlstate or ""
+        unavailable = state[:2] in {"08", "53", "28"} or state == "57P03"
+        if state == "XX000":
+            unavailable = any(
+                marker in str(error).lower()
+                for marker in ("temporarily blocked", "circuit breaker")
+            )
+        status = 503 if unavailable else 500
+        code = "database_unavailable" if unavailable else "internal_error"
+        logger.error("database_request_failed", extra={"safe_code": code.upper()})
+        return JSONResponse(
+            APIError(
+                status,
+                code,
+                "The database is temporarily unavailable. Try again shortly."
+                if unavailable
+                else "The request could not be completed.",
+                True,
+            ).body(),
+            status_code=status,
+            headers={"Retry-After": "60"} if unavailable else {},
+        )
+
     @api.exception_handler(Exception)
     async def internal(request, error):
         logger.error("request_failed", extra={"safe_code": "INTERNAL_ERROR"})

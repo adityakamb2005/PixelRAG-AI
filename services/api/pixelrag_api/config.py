@@ -39,6 +39,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"Configure {name}")
         if len(self.ai_service_token.get_secret_value()) < 32:
             raise ValueError("AI service token must contain at least 32 characters")
+        if urlparse(self.database_url.get_secret_value()).netloc.count("@") > 1:
+            raise ValueError("Percent-encode reserved characters in DATABASE_URL credentials")
         if self.supabase_service_role_key.get_secret_value().startswith("sb_publishable_"):
             raise ValueError("Storage requires a server-only Supabase secret key")
         origin = self.supabase_url.rstrip("/")

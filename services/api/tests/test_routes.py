@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import asyncpg
 import httpx
+import pytest
 
 from pixelrag_api.errors import APIError, missing
 from pixelrag_api.main import OwnerRateLimit, create_app
@@ -68,6 +70,30 @@ async def test_cors_uses_dotenv_startup_settings_and_rejects_other_origins(setti
             response = await client.get("/v1/documents", headers={"Origin": headers["Origin"]})
             assert response.status_code == 401
             assert response.headers["access-control-allow-origin"] == headers["Origin"]
+
+
+@pytest.mark.parametrize(
+    "error,status,code",
+    [
+        (asyncpg.ConnectionDoesNotExistError("private database detail"), 503, "database_unavailable"),
+        (asyncpg.InternalServerError("too many authentication failures, new connections are temporarily blocked"), 503, "database_unavailable"),
+        (asyncpg.InvalidPasswordError("private database detail"), 503, "database_unavailable"),
+        (asyncpg.UndefinedTableError("private database detail"), 500, "internal_error"),
+    ],
+)
+async def test_database_errors_are_redacted_and_keep_cors(settings, error, status, code):
+    async with client_for(settings) as (client, resources, owner):
+        resources["repo"].list_rows.side_effect = error
+        response = await client.get("/v1/documents", headers={"Origin": "http://localhost:3000"})
+        assert response.status_code == status
+        assert response.json()["error"]["code"] == code
+        assert response.json()["error"]["retryable"] is True
+        assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+        assert (response.headers.get("retry-after") == "60") is (status == 503)
+        assert "private database detail" not in response.text
+        assert "authentication failures" not in response.text
+        denied = await client.get("/v1/documents", headers={"Authorization": "", "Origin": "http://localhost:3000"})
+        assert denied.status_code == 401
 
 
 async def test_validation_errors_do_not_echo_payload_and_owner_is_verified(settings):

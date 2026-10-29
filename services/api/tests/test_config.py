@@ -50,3 +50,12 @@ def test_supabase_publishable_key_is_not_a_server_credential(settings):
             _env_file=None,
             **(settings.model_dump() | {"supabase_service_role_key": "sb_publishable_test-only"}),
         )
+
+
+def test_database_password_requires_escaped_credential_delimiter(settings):
+    values = settings.model_dump()
+    with pytest.raises(ValidationError, match="Percent-encode") as error:
+        Settings(_env_file=None, **(values | {"database_url": "postgresql://test:private@password@localhost/test"}))
+    assert "private@password" not in str(error.value)
+    configured = Settings(_env_file=None, **(values | {"database_url": "postgresql://test:private%40password@localhost/test"}))
+    assert configured.database_url.get_secret_value().endswith("private%40password@localhost/test")
