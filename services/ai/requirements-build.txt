@@ -1,0 +1,2 @@
+# Upstream PixelRAG's unpinned hatchling build requirement is constrained separately.
+hatchling==1.27.0

@@ -14,12 +14,12 @@ EXPOSE 8001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
 CMD ["/app/.venv/bin/uvicorn", "pixelrag_ai.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
 
-# Explicit opt-in GPU image. No GPU inference or full CUDA lock is claimed until
-# this profile is built and exercised on the selected NVIDIA host.
+# Explicit Linux x86_64 / CPython 3.12 / CUDA 12.9 profile.
+# Dependency resolution is locked; installation/inference still need the NVIDIA host.
 FROM service AS gpu
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY services/ai/requirements-gpu.txt /app/requirements-gpu.txt
-RUN uv pip install --python /app/.venv/bin/python --index-url https://download.pytorch.org/whl/cu129 torch==2.9.1 torchvision==0.24.1
-RUN uv pip install --python /app/.venv/bin/python -r /app/requirements-gpu.txt && uv pip install --python /app/.venv/bin/python --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
+COPY services/ai/requirements-gpu.lock services/ai/requirements-build.lock /app/
+RUN uv pip install --python /app/.venv/bin/python --require-hashes --only-binary :all: --torch-backend cu129 -r /app/requirements-gpu.lock
+RUN uv pip install --python /app/.venv/bin/python --build-constraints /app/requirements-build.lock --require-build-hashes --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
 USER app

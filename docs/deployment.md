@@ -6,6 +6,12 @@ The actual worker ran an idle smoke check, then stopped pending a ready AI servi
 CUDA/model and hosted VLM configuration are still missing. Current evidence and
 limits are recorded in [implementation status](implementation-status.md).
 
+For the current Intel-to-cloud inference setup, use the
+[private cloud GPU staging runbook](cloud-gpu.md). It provides a one-L4 host proposal,
+immutable model artifact hashes, resolved CUDA locks, AI-only environment and Compose
+profile, encrypted SSH forwarding and real GPU/provider acceptance commands. This is
+prepared configuration; no paid host has been approved or provisioned.
+
 ## Inspect configuration safely
 
 ```powershell

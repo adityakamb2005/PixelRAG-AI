@@ -1,0 +1,48 @@
+# Standalone AI host: does not start or reconfigure the verified API/worker/web.
+name: pixelrag-cloud-ai
+services:
+  ai:
+    image: pixelrag-ai-gpu:reviewed
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/ai.Dockerfile
+      target: gpu
+    env_file:
+      - ${PIXELRAG_AI_ENV_FILE:?Set absolute path to AI-only secret environment file}
+    environment:
+      EMBEDDING_DEVICE: cuda
+      EMBEDDING_MODEL_REVISION: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+      EMBEDDING_MODEL_PATH: /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+      HF_HOME: /tmp/huggingface
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      AI_WORK_DIR: /tmp/pixelrag-ai
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    # SSH forwarding terminates here. Never change this to 0.0.0.0.
+    ports:
+      - '127.0.0.1:8001:8001'
+    volumes:
+      - type: bind
+        source: ${PIXELRAG_MODEL_HOST_PATH:?Set absolute persistent verified snapshot directory}
+        target: /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 24g
+    cpus: 6
+    restart: unless-stopped

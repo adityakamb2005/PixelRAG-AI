@@ -1,0 +1,127 @@
+"""Explicit preparation of the reviewed public model snapshot; no implicit downloads."""
+
+import argparse
+import hashlib
+from importlib.resources import files
+import json
+import os
+from pathlib import Path
+import time
+import urllib.error
+import urllib.request
+
+
+class SnapshotError(ValueError):
+    """Safe error codes suitable for deployment output."""
+
+
+def model_pin() -> dict:
+    return json.loads(files("pixelrag_ai").joinpath("model-pin.json").read_text(encoding="utf-8"))
+
+
+def _root(path: Path, pin: dict) -> Path:
+    if path.is_symlink() or path.resolve().name != pin["revision"]:
+        raise SnapshotError("snapshot_revision_path_mismatch")
+    return path.resolve()
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_file(root: Path, item: dict) -> None:
+    path = root / item["path"]
+    if path.is_symlink() or not path.is_file():
+        raise SnapshotError("snapshot_file_missing_or_unsafe")
+    if path.stat().st_size != item["size"] or _digest(path) != item["sha256"]:
+        raise SnapshotError("snapshot_checksum_mismatch")
+
+
+def verify_snapshot(path: Path) -> dict:
+    pin = model_pin()
+    root = _root(path, pin)
+    for item in pin["files"]:
+        _verify_file(root, item)
+    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    if (
+        config.get("architectures") != [pin["architecture"]]
+        or config.get("model_type") != "qwen3_vl"
+        or config.get("text_config", {}).get("hidden_size") != pin["dimension"]
+        or config.get("auto_map")
+    ):
+        raise SnapshotError("snapshot_model_identity_mismatch")
+    return {"revision": pin["revision"], "files": len(pin["files"]), "verified": True}
+
+
+class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise SnapshotError("snapshot_insecure_redirect")
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+def download_snapshot(path: Path) -> dict:
+    """Download only pinned runtime files, verify before atomic publication, never overwrite."""
+    pin = model_pin()
+    root = _root(path, pin)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    opener = urllib.request.build_opener(_HTTPSRedirect())
+    deadline = time.monotonic() + 3600
+    for item in pin["files"]:
+        destination = root / item["path"]
+        if destination.exists() or destination.is_symlink():
+            _verify_file(root, item)
+            continue
+        partial = destination.with_suffix(destination.suffix + ".part")
+        url = f"https://huggingface.co/{pin['model_id']}/resolve/{pin['revision']}/{item['path']}"
+        created = False
+        try:
+            # Exclusive creation prevents following a stale/hostile partial-file symlink.
+            with partial.open("xb") as output:
+                created = True
+                with opener.open(url, timeout=60) as response:
+                    if response.status != 200:
+                        raise SnapshotError("snapshot_download_failed")
+                    size = 0
+                    digest = hashlib.sha256()
+                    while chunk := response.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > item["size"] or time.monotonic() > deadline:
+                            raise SnapshotError("snapshot_download_limit")
+                        digest.update(chunk)
+                        output.write(chunk)
+            if size != item["size"] or digest.hexdigest() != item["sha256"]:
+                raise SnapshotError("snapshot_checksum_mismatch")
+            # Both paths are on the same filesystem. Unlike rename on POSIX,
+            # hard-link publication cannot replace a concurrently created file.
+            os.link(partial, destination)
+        except SnapshotError:
+            raise
+        except (OSError, urllib.error.URLError):
+            raise SnapshotError("snapshot_download_failed") from None
+        finally:
+            if created:
+                partial.unlink(missing_ok=True)
+    return verify_snapshot(root)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path, help="Local directory ending in the pinned revision")
+    parser.add_argument("--download", action="store_true", help="Explicitly download ~4.27 GB of public model artifacts")
+    args = parser.parse_args()
+    try:
+        result = download_snapshot(args.path) if args.download else verify_snapshot(args.path)
+    except (SnapshotError, OSError, json.JSONDecodeError) as exc:
+        code = str(exc) if isinstance(exc, SnapshotError) else "snapshot_verification_failed"
+        print(json.dumps({"verified": False, "code": code}))
+        raise SystemExit(1) from None
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

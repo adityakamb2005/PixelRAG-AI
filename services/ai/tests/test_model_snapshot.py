@@ -1,0 +1,154 @@
+"""Artifact integrity/preparation tests, with tiny explicit transport fixtures, not inference."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import tomllib
+
+import pytest
+
+from pixelrag_ai import gpu_readiness, model_snapshot
+
+
+@pytest.fixture
+def snapshot(tmp_path, monkeypatch):
+    config = json.dumps({
+        "architectures": ["Qwen3VLForConditionalGeneration"], "model_type": "qwen3_vl",
+        "text_config": {"hidden_size": 2048},
+    }).encode()
+    pin = {"revision": "a" * 40, "model_id": "Qwen/Qwen3-VL-Embedding-2B",
+           "architecture": "Qwen3VLForConditionalGeneration", "dimension": 2048,
+           "files": [{"path": "config.json", "size": len(config), "sha256": hashlib.sha256(config).hexdigest()}]}
+    monkeypatch.setattr(model_snapshot, "model_pin", lambda: pin)
+    path = tmp_path / pin["revision"]
+    path.mkdir()
+    (path / "config.json").write_bytes(config)
+    return path, config, pin
+
+
+def test_model_pin_is_immutable_and_has_all_runtime_artifacts():
+    pin = model_snapshot.model_pin()
+    assert pin["revision"] == "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
+    assert pin["dimension"] == 2048
+    assert len(pin["files"]) == 11
+    assert sum(item["size"] for item in pin["files"]) == 4_271_028_116
+    for item in pin["files"]:
+        assert re.fullmatch(r"[a-zA-Z0-9_.]+", item["path"])
+        assert re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+        assert item["size"] > 0
+
+
+def test_verify_accepts_complete_snapshot_and_rejects_checksum_and_revision(snapshot):
+    path, _, pin = snapshot
+    assert model_snapshot.verify_snapshot(path)["verified"]
+    (path / "config.json").write_text("tampered")
+    with pytest.raises(model_snapshot.SnapshotError, match="checksum_mismatch"):
+        model_snapshot.verify_snapshot(path)
+    with pytest.raises(model_snapshot.SnapshotError, match="revision_path_mismatch"):
+        model_snapshot.verify_snapshot(path.parent / "main")
+
+
+def test_verify_rejects_missing_file_and_wrong_identity(snapshot):
+    path, _, pin = snapshot
+    (path / "config.json").unlink()
+    with pytest.raises(model_snapshot.SnapshotError, match="missing_or_unsafe"):
+        model_snapshot.verify_snapshot(path)
+    bad_config = b'{"model_type":"wrong"}'
+    (path / "config.json").write_bytes(bad_config)
+    pin["files"][0].update(size=len(bad_config), sha256=hashlib.sha256(bad_config).hexdigest())
+    with pytest.raises(model_snapshot.SnapshotError, match="identity_mismatch"):
+        model_snapshot.verify_snapshot(path)
+
+
+class Response(io.BytesIO):
+    status = 200
+
+
+def test_download_verifies_before_publication_and_resumes_completed_files(snapshot, monkeypatch):
+    path, content, pin = snapshot
+    (path / "config.json").unlink()
+    calls = []
+
+    class Opener:
+        def open(self, url, timeout):
+            assert url == f"https://huggingface.co/{pin['model_id']}/resolve/{pin['revision']}/config.json"
+            assert timeout == 60
+            calls.append(url)
+            return Response(content)
+
+    monkeypatch.setattr(model_snapshot.urllib.request, "build_opener", lambda _: Opener())
+    assert model_snapshot.download_snapshot(path)["verified"]
+    assert model_snapshot.download_snapshot(path)["verified"]
+    assert len(calls) == 1
+    assert not list(path.glob("*.part"))
+
+
+@pytest.mark.parametrize("failure", ["oversize", "checksum", "stale_partial"])
+def test_download_never_publishes_unverified_file(snapshot, monkeypatch, failure):
+    path, content, _ = snapshot
+    destination = path / "config.json"
+    destination.unlink()
+    partial = path / "config.json.part"
+    if failure == "stale_partial":
+        partial.write_bytes(b"keep")
+
+    class Opener:
+        def open(self, url, timeout):
+            return Response(content + b"extra" if failure == "oversize" else b"x" * len(content))
+
+    monkeypatch.setattr(model_snapshot.urllib.request, "build_opener", lambda _: Opener())
+    with pytest.raises(model_snapshot.SnapshotError):
+        model_snapshot.download_snapshot(path)
+    assert not destination.exists()
+    if failure == "stale_partial":
+        assert partial.read_bytes() == b"keep"
+    else:
+        assert not partial.exists()
+
+
+def test_download_rejects_https_downgrade():
+    with pytest.raises(model_snapshot.SnapshotError, match="insecure_redirect"):
+        model_snapshot._HTTPSRedirect().redirect_request(None, None, 302, "", {}, "http://example.com")
+
+
+def test_download_does_not_replace_concurrently_created_destination(snapshot, monkeypatch):
+    path, content, _ = snapshot
+    destination = path / "config.json"
+    destination.unlink()
+
+    class Opener:
+        def open(self, url, timeout):
+            destination.write_bytes(b"keep")
+            return Response(content)
+
+    monkeypatch.setattr(model_snapshot.urllib.request, "build_opener", lambda _: Opener())
+    with pytest.raises(model_snapshot.SnapshotError, match="download_failed"):
+        model_snapshot.download_snapshot(path)
+    assert destination.read_bytes() == b"keep"
+    assert not (path / "config.json.part").exists()
+
+
+def test_gpu_lock_retains_cpu_versions_and_all_packages_have_hashes():
+    root = Path(__file__).resolve().parents[1]
+    cpu = tomllib.loads((root / "uv.lock").read_text())["package"]
+    for name in ("requirements-gpu.lock", "requirements-build.lock"):
+        raw = (root / name).read_text()
+        blocks = re.findall(r"(?m)^([a-zA-Z0-9_-]+)==([^\s]+) \\\n((?: +--hash=sha256:[a-f0-9]{64}(?: \\)?\n)+)", raw)
+        assert len(blocks) >= (57 if "gpu" in name else 5)
+        versions = {package: version for package, version, _ in blocks}
+        for package in cpu:
+            if package["name"] in versions:
+                assert versions[package["name"]] == package["version"]
+        if "gpu" in name:
+            assert versions["torch"] == "2.9.1+cu129"
+            assert versions["torchvision"] == "0.24.1+cu129"
+
+
+def test_readiness_rejects_wrong_dependency_before_loading_model(snapshot, monkeypatch):
+    path, _, _ = snapshot
+    monkeypatch.setattr(gpu_readiness.importlib.metadata, "version", lambda _: "wrong")
+    with pytest.raises(gpu_readiness.EngineError) as caught:
+        gpu_readiness.check(path, load_model=True)
+    assert caught.value.code == "embedding_dependency_mismatch"

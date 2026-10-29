@@ -139,3 +139,31 @@ retrieve request. That probe exercised process liveness and internal authenticat
 only, made no model/provider/storage calls and submitted no ingestion work. The
 temporary listener was stopped after verification. No GPU inference, semantic
 retrieval, live VLM answer or real citation-grounding result is claimed.
+
+## Cloud preparation, 2026-10-29
+
+The resumed run resolved the selected Linux x86_64 / Python 3.12 / CUDA 12.9
+dependency profile: 57 runtime packages and five build packages have exact versions
+and artifact hashes. Existing CPU lock versions were retained. The direct Torch
+2.9.1+cu129 wheel metadata was checked against its official index; this narrow profile
+uses its declared cuDNN 9.10.2.21 rather than upstream's broader uv override.
+The official PixelRAG source was built and installed without dependencies in an
+isolated local environment using hashed build constraints. Version 0.4.0, PEP 610
+git SHA and bundled embedding/serving packages were confirmed. That pure-Python
+package build does not install or validate CUDA.
+
+The public Qwen model is pinned to `9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`.
+Configuration/tokenizer/processor artifacts were inspected and hashed; weight hash
+and byte size were recorded from immutable Hugging Face metadata. A reviewed manifest
+and explicit download/offline verification CLI now ship with the service. No full
+weight snapshot was downloaded locally. The optional readiness CLI can perform real
+model loading and one-image/query vector/FAISS checks on the future host; these
+options were not executed here. It does not report semantic accuracy.
+
+The updated AI suite passed **59 tests**, including 11 preparation/integrity checks,
+with two existing third-party warnings. Rendering/FAISS remain real CPU operations;
+embeddings/provider transport remain named doubles in those tests. The service wheel
+was built and checked to include the manifest and both preparation modules.
+The [cloud runbook](cloud-gpu.md) records a one-L4 host proposal, private transport,
+provider compatibility and remaining acceptance gates. No paid infrastructure,
+worker, live model or hosted VLM was started by this preparation work.

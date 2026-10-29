@@ -100,8 +100,10 @@ milestone pending until the entire workflow runs. Fixture/UI tests cannot substi
 ## Before deployment
 
 Choose a hosted vision-language provider/model and region/data policy, Supabase
-project/auth settings, GPU hosting and measured capacity, immutable model revision
-and the complete GPU transitive dependency lock. CPU service/web locks are committed.
+project/auth settings, GPU hosting and measured capacity. The immutable Qwen revision
+and full hash-pinned Linux CUDA profile are now prepared; target-host installation
+and inference remain unverified. See [cloud GPU staging](docs/cloud-gpu.md).
+CPU service/web locks are committed.
 Provision secrets outside Git. See architecture
 for decisions, limits and the seven-day sequence; [testing strategy](docs/integration-testing.md)
 defines release gates. Vercel hosts the web; Python API/worker and private GPU AI

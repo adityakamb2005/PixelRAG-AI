@@ -56,11 +56,18 @@ inspection, not a CPU substitute for Qwen inference. For a reviewed NVIDIA Linux
 docker compose --env-file .env -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.gpu.yaml up --build
 ```
 
+For AI on a separate cloud host while keeping the existing verified backend local,
+use standalone `compose.cloud-gpu.yaml` and the [cloud runbook](../../docs/cloud-gpu.md).
+It loads an AI-only secret file, reserves one GPU, mounts the pinned snapshot read-only
+and binds port 8001 to loopback for SSH forwarding. Never publish it on all interfaces.
+
 Set PIXELRAG_MODEL_HOST_PATH to the absolute host snapshot directory and
 EMBEDDING_MODEL_REVISION to its reviewed commit. The read-only container mount ends in
 that commit, matching the adapter's identity check. Configure EMBEDDING_MODEL_PATH
-accordingly for non-Compose deployments. GPU profile pins direct versions only;
-resolve the transitive CUDA lock and exercise the host driver before deployment.
+accordingly for non-Compose deployments. The GPU target now installs a hash-pinned
+Linux CUDA runtime lock and hashed build constraints for the source-pinned upstream.
+Resolution passed; image build, driver compatibility and real inference must still
+be exercised on the selected host before deployment.
 
 Only API port 8000 is published, on loopback. Put an HTTPS ingress in front for deployed
 access; do not publish 8001. Web deployment uses Vercel with apps/web as root directory,

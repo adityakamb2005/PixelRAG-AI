@@ -114,3 +114,32 @@ VLM answer, citation accuracy or latency benchmark exists from this run.
 - Earlier validated integration commits remain intact, including c4f1d47, 07980fe,
   93d44cf, 66ca865, e0d3981 and 3e8b5fb. Final evidence documentation is committed
   separately after listener and cleanup checks.
+
+## Cloud GPU preparation follow-up, 2026-10-29
+
+The interrupted run had left no uncommitted implementation. This follow-up preserves
+the verified backend/frontend and introduces deployment preparation only:
+
+- Immutable Qwen model manifest at revision `9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`,
+  explicit bounded artifact download/verification and optional real GPU smoke tooling.
+- Hash-pinned Linux CPython 3.12 / CUDA 12.9 runtime and upstream build profiles;
+  existing CPU locks unchanged. Source-pinned PixelRAG built/installed in an isolated
+  environment and its git metadata checked; service wheel contents checked too.
+- Standalone AI cloud profile with one GPU, read-only snapshot, AI-only secrets and
+  loopback port for encrypted SSH forwarding. Existing Supabase buckets persist FAISS
+  artifacts; no new database/vector store or public HTTP contract was introduced.
+- [Cloud staging instructions](cloud-gpu.md) for an L4/8-vCPU/32-GiB/100-GiB starting
+  allocation, provider compatibility, persistence, readiness and acceptance tests.
+
+Executed checks: root `npm ci` (zero audit findings), `npm run validate` (OpenAPI,
+27 foundation/integration and three evaluator tests), `npm run test:runtime` (four
+repository/worker SQL tests with Auth/Storage/AI doubles), and AI pytest (59 passed,
+two third-party warnings). Base+GPU and standalone cloud Compose configuration
+validation passed with template values; `git diff --check` passed. These are
+preparation/CPU checks, not GPU image installation or inference results.
+
+No paid host was provisioned. No full model weights or provider credentials were
+obtained, no worker was launched and no real Qwen/VLM/LL-rotation result exists.
+Remaining actions: approve provider/region/budget, supply approved host access and
+VLM credentials/data policy, follow the host build/readiness and encrypted-tunnel
+steps, then start one worker and run the permitted annotated PDF acceptance workflow.

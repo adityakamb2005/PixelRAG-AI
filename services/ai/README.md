@@ -28,23 +28,50 @@ then the GPU profile and source-pinned upstream distribution:
 
 ```bash
 uv sync --locked
-uv pip install -r requirements-gpu.txt --extra-index-url https://download.pytorch.org/whl/cu129
-uv pip install --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
+uv pip install --require-hashes --only-binary :all: --torch-backend cu129 -r requirements-gpu.lock
+uv pip install --build-constraints requirements-build.lock --require-build-hashes --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
 ```
 
 The upstream root wheel bundles `pixelrag_embed` and `pixelrag_serve`; no separate
 subproject install is needed. Only the embedding module and pure query prompt helper
 are imported; unrelated browser/training dependencies are not installed. The adapter
 requires the distribution's PEP 610 git commit metadata to match the reviewed SHA.
-The GPU profile pins direct versions, but its transitive CUDA dependency lock and
-runtime compatibility remain an external validation gate. Do not treat CPU lock/tests
-as proof of GPU installation. Do not rerun exact `uv sync` after GPU additions without
+The GPU profile now has a full hash-pinned runtime lock for Linux x86_64 / CPython
+3.12 / CUDA 12.9, constrained to existing CPU lock versions, plus hashed upstream
+build constraints. This narrow embedding profile uses Torch's own cuDNN dependency,
+not upstream's broader uv override. Runtime compatibility remains an external
+validation gate. Do not treat package resolution or CPU tests as proof of GPU
+installation. Do not rerun exact `uv sync` after GPU additions without
 reinstalling that profile. CUDA driver/wheel compatibility must be tested on the host.
 
 Mount a reviewed Hugging Face snapshot locally. `EMBEDDING_MODEL_PATH` must resolve
 to a directory whose final name is the exact 40-character `EMBEDDING_MODEL_REVISION`
 (for example `/models/.../snapshots/<commit>`). Indexing and querying use that same
-snapshot; never a floating model identifier. No CPU/text retrieval fallback is enabled.
+snapshot; never a floating model identifier. The reviewed revision is
+`9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`; packaged `model-pin.json` records runtime
+artifact hashes. No CPU/text retrieval fallback is enabled.
+
+From this directory, prepare and verify a snapshot explicitly:
+
+```bash
+.venv/bin/python -m pixelrag_ai.model_snapshot /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda --download
+.venv/bin/python -m pixelrag_ai.model_snapshot /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+# After GPU installation, use the venv executable directly; avoid uv sync pruning it.
+.venv/bin/python -m pixelrag_ai.gpu_readiness --model-path /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda --load-model
+```
+
+`--download` obtains approximately 4.27 GB of public pinned runtime files. Without it,
+the snapshot command verifies local files offline. Readiness checks hashes, selected
+package versions, installed upstream SHA and CUDA/BF16. `--load-model` opts into a
+real model load; `--image /private/page.png` additionally runs real image/query
+embeddings and a FAISS round trip, without claiming semantic retrieval accuracy.
+Nothing starts a worker or calls a hosted provider automatically. Follow
+[cloud GPU staging](../../docs/cloud-gpu.md) for the AI-only profile, private tunnel,
+storage permissions and exact remaining runtime gates.
+
+To deliberately regenerate the dependency profiles, use the pinned uv 0.13.6 resolver:
+`python scripts/compile_gpu_lock.py --uv uv`. Review the diff and rerun target-host
+validation before accepting any changed package set. This is not a startup command.
 
 ## Required configuration
 
