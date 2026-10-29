@@ -6,6 +6,41 @@ worktree; foundation `bf3b2b6` and all existing work were preserved. Frontend, b
 and AI specialists worked on disjoint paths while the integrator handled tooling,
 QA and deployment preparation (four concurrent slots including the integrator).
 
+## Latest environment follow-up
+
+The user reports both migrations, `0001_initial.sql` and `0002_runtime_guards.sql`,
+were successfully executed. They were not rerun. Hosted schema/RLS and private
+bucket verification remain pending authenticated access; user-reported migration
+completion is distinct from an independently observed database verification.
+
+The root `.env` had reverted to template values. Restored the intended project URL,
+public key from the existing web configuration, issuer/JWKS, local AI URL and a new
+random internal token. CORS now allows both `http://localhost:3000` and
+`http://127.0.0.1:3000`. The web file was preserved, and both environment files remain
+ignored. No application code, UI, contract or dependency changes were needed.
+
+Only `SUPABASE_SECRET_KEY` and `DATABASE_URL` block API configuration/startup.
+Neither is available in project environment files or process/user/machine environment
+variables. The user explicitly chose to leave live connection checks pending.
+Frontend HTTP 200/no-store was verified; API port 8000 and AI port 8001 were
+unreachable. No worker was started and no upload was retried. The canonical liveness
+route is `/healthz`; `/health/live` and a readiness endpoint are not implemented.
+Real Auth session forwarding, PostgreSQL, private Storage and inference remain unverified.
+
+This follow-up reran root `npm ci` and `npm run validate` (26 foundation/integration
+checks plus 3 evaluator tests), `npm run test:runtime` (4 passed), backend tests
+(36 passed), and frontend TypeScript, zero-warning ESLint and unit tests (26 passed)
+using the existing temporary Node 24.15.0 runtime. No new dependencies were added.
+Production build, fixture browser and AI-suite results below are retained from the
+previous integration session; those suites were not rerun for environment-only edits.
+
+When resuming, enter the intended project's server secret key and database connection
+string directly in ignored root `.env`; never paste them into chat. Then run the
+read-only verifier, start the API using the existing root-env startup command, and
+verify both CORS origins and authenticated requests. Use the same root environment
+for API/AI so their internal token matches; provision actual AI dependencies before
+starting ingestion work.
+
 ## Implemented
 - Web: Next.js, Supabase SSR authentication/callback/recovery, responsive library,
   uploads/job states, fixed-scope conversations, safe Markdown, original PDF.js viewer,
@@ -89,8 +124,9 @@ Public frontend configuration targets `buqndechebpkatgaqugv`; project settings/J
 respond, but SQL migration-owner access and a server-only Storage key are unavailable.
 The Supabase plugin was found in the directory but is not connected; the browser
 access host was unavailable, so no authenticated dashboard session was inspected.
-No live migration, private bucket HTTP verification, authenticated API startup or
-worker execution is claimed. Current upload connection errors remain until API
+The user now reports successful migrations; no independent hosted schema check,
+private bucket HTTP verification, authenticated API startup or worker execution is
+claimed. Current upload connection errors remain until API
 configuration/startup is unblocked; the UI was not connected to a substitute server.
 
 GPU host/driver/model revision, hosted vision-language model/account and a permitted
@@ -117,9 +153,9 @@ states remain follow-up UI work documented in the frontend README.
 1. Connect the Supabase plugin to the intended project, or privately configure
    `DATABASE_URL` and `SUPABASE_SECRET_KEY` in ignored root `.env`, with migration-owner
    SQL access separate from REST keys. Do not paste credentials into chat or Git.
-2. Follow [migration preflight/apply/verification](deployment.md): review target and
-   collisions, apply 0001 then 0002, retain actual database success and run the verifier.
-   Hosted schema/buckets are still unknown; do not blindly reapply an existing schema.
+2. Both migrations are reported applied. Do not rerun them; use the read-only
+   [database verification step](deployment.md) once authenticated SQL access is
+   available. Hosted schema/buckets have not yet been independently checked.
 3. Verify site/redirect/email settings and real signup/login/recovery/refresh/logout.
    Supply two disposable user sessions for live API/RLS/Storage isolation tests.
 4. Provision private Linux CUDA hosting, reviewed Qwen snapshot and complete compatible

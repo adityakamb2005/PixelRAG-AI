@@ -26,6 +26,10 @@ the VLM key belongs to AI only, database access to API/worker only, public value
 
 ## Apply and verify the intended Supabase database
 
+For the existing project, the user reports both migrations have now succeeded.
+Do not rerun them. Once database credentials are supplied, use only the read-only
+verification step below. The fresh-apply procedure is retained for new databases.
+
 The target project for this integration is `buqndechebpkatgaqugv`. In its Dashboard,
 verify that project reference before using **Connect** to obtain a supported direct
 or session-pooler connection. A publishable/secret REST key cannot apply SQL. Use a
