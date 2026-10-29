@@ -203,10 +203,9 @@ has not been applied to a Supabase instance. Run the following against a disposa
 Supabase project after configuring a connection string; never print that string
 or commit it:
 
-```powershell
-psql "$env:PIXELRAG_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f infrastructure/migrations/0001_initial.sql
-psql "$env:PIXELRAG_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f infrastructure/migrations/0002_runtime_guards.sql
-```
+Use private PostgreSQL connection environment variables rather than a password URL
+in command arguments. The [deployment runbook](deployment.md) gives exact preflight,
+ordered apply and read-only verification commands with stop-on-error behavior.
 
 QA must execute the migration on a clean database and test: owner A/B SELECT
 isolation using real JWT claims; anonymous/mutation/function denials; cross-owner
@@ -215,6 +214,22 @@ buckets and signed capability expiry; duplicate active-job rejection; atomic
 enqueue rollback; immutable page updates; race/recovery cases above. A plain
 Postgres test harness may stub Supabase schemas/roles to validate DDL and relational
 invariants, but cannot verify Storage HTTP signed-URL behavior or Supabase JWTs.
+
+For the intended hosted project `buqndechebpkatgaqugv`, apply `0001_initial.sql`
+before `0002_runtime_guards.sql`. The first migration creates eight tables, their
+indexes/ownership foreign keys, triggers, grants/RLS, three private storage buckets
+and a restrictive Storage policy. The second depends on `messages` and
+`idempotency_requests`, and adds pending-turn/recovery guards. Neither contains
+destructive DROP/TRUNCATE operations; both are transactional and intended for a
+fresh schema. Do not rerun either blindly against an already configured project.
+
+After authenticated SQL access is available and migration execution succeeds, run
+[the catalog verification SQL](../scripts/verify-database.sql). It checks application
+tables, owner constraints, indexes, RLS/grants, queue/idempotency guards and private
+buckets/policies. Use the connection commands and secret-safe environment workflow
+in [deployment preparation](deployment.md). A publishable or server API key grants
+HTTP access only; it cannot replace a database password or an authenticated migration
+owner connection. Local embedded SQL checks do not establish hosted migration status.
 
 Official guidance inspected 2026-10-28: [RLS](https://supabase.com/docs/guides/database/postgres/row-level-security),
 [Storage access control](https://supabase.com/docs/guides/storage/security/access-control),

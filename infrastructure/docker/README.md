@@ -1,8 +1,12 @@
 # Container deployment boundary
 
 Container definitions now use the implemented service entrypoints and committed CPU
-dependency locks. Compose configuration is validated; local image builds/runs remain
-unrun because the Docker Linux daemon is unavailable. Liveness is not GPU readiness.
+dependency locks. Compose configuration is validated. Local CPU image builds were
+attempted on 2026-10-29 after starting Docker Desktop. Registry TLS errors occurred
+first; after a successful uv-image retry, both builds failed because Docker's internal
+storage reported I/O errors and a read-only BuildKit metadata filesystem. A PostgreSQL
+test-image pull also failed. Images/runs remain unverified; no destructive Docker
+repair was attempted. Liveness is not GPU readiness.
 
 | Process | Environment | Public ingress |
 | --- | --- | --- |

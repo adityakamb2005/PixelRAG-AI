@@ -3,7 +3,7 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: first implementation integrated, 2026-10-29.** The Next.js workspace,
+**Status: implementation integrated; live integration blocked, 2026-10-29.** The Next.js workspace,
 FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
 configuration are implemented. Live Supabase, Qwen GPU inference, hosted VLM calls
 and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
@@ -34,11 +34,14 @@ Requires Node.js 24 and npm; no Python/GPU/provider account is needed for these 
 ```powershell
 npm ci
 npm run validate
+npm run check:environment
 ```
 
-These root checks lint the contract and exercise foundation/database invariants,
+The validation checks lint the contract and exercise foundation/database invariants,
 deployment configuration and evaluator behavior. They do not prove live Supabase,
-GPU compatibility or semantic retrieval. Service checks:
+GPU compatibility or semantic retrieval. `check:environment` reports configuration
+names/status only and exits 1 for missing/invalid configuration; it makes no live
+requests and never prints secrets. Service checks:
 
 ```powershell
 uv sync --project services/api --locked --extra test
@@ -50,6 +53,7 @@ Set-Location apps/web
 npm ci
 npm run generate:api
 npm run typecheck
+npm run lint
 npm test
 npm run build
 ```
@@ -64,6 +68,8 @@ are placeholders. Browser sees only the public Supabase configuration and API UR
 service-role, internal AI, database and provider secrets stay on the server. Runtime
 configuration is required for API startup. See [local setup](docs/local-setup.md)
 for separate web/API/worker/AI commands and [container instructions](infrastructure/docker/README.md).
+The [deployment runbook](docs/deployment.md) includes exact migration commands,
+a read-only database verifier, hosting requirements and outstanding release gates.
 
 The initial SQL migration targets a **fresh disposable Supabase project**, not a plain
 PostgreSQL database or an existing production project. Apply both numbered migrations using a migration owner

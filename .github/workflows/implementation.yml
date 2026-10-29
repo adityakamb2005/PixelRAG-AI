@@ -21,6 +21,8 @@ jobs:
         working-directory: apps/web
       - run: npm run typecheck
         working-directory: apps/web
+      - run: npm run lint
+        working-directory: apps/web
       - run: npm test
         working-directory: apps/web
       - run: npx playwright install --with-deps chromium --only-shell

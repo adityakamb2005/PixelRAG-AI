@@ -83,5 +83,14 @@ objects, expired leases, stale pending messages and deletion jobs on a schedule.
 UI, API, durable worker, private AI adapters, CPU locks, container definitions and
 CI configuration are implemented. Live Supabase, GPU Qwen embeddings, hosted VLM,
 multi-connection job races, Docker image builds and deployed smoke checks remain
-unrun. The first real handwritten AVL milestone remains pending. See
+unverified. CPU image builds were attempted after starting Docker Desktop, but failed
+on its internal storage I/O/read-only filesystem; a disposable PostgreSQL image pull
+failed too. The first real handwritten AVL milestone remains pending. See
 implementation-status.md for the recorded local evidence.
+
+The root suite now also exercises the credential-safe environment inspector and the
+read-only deployment SQL verifier, including rejection of public buckets and browser
+write grants. `npm run check:environment` is an offline configuration check and exits
+1 on missing/invalid values. It is not part of the passing live acceptance evidence.
+Web CI includes ESLint alongside type checks, tests, fixture browser checks and build.
+Use the [deployment runbook](deployment.md) for actual migration/hosting steps.
