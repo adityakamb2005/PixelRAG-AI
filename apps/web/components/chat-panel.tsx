@@ -290,7 +290,7 @@ export function ChatPanel({
               )}
               {message.answer_status === "insufficient_evidence" && (
                 <p className="mt-3 rounded-lg bg-muted p-3 text-xs text-muted-foreground">
-                  There isn't enough supporting evidence in these documents. Try
+                  There isn&apos;t enough supporting evidence in these documents. Try
                   a more specific question or start a conversation with other
                   documents.
                 </p>

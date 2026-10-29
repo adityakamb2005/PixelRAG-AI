@@ -62,6 +62,8 @@ function ConnectedApplication({ config }: { config: PublicConfig }) {
   const [recovery, setRecovery] = useState(false);
   useEffect(() => {
     let mounted = true;
+    // Read browser callback state after the server's initial render has hydrated.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRecovery(
       new URLSearchParams(window.location.search).get("recovery") === "1",
     );
@@ -144,6 +146,8 @@ function AuthScreen({
   const [notice, setNotice] = useState("");
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("auth_error"))
+      // Callback state is browser-only and must be read after hydration.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setError(
         "This sign-in link expired or could not be verified. Request a new link.",
       );

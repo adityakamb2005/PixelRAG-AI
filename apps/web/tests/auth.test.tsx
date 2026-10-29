@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   signIn: vi.fn(),
   signUp: vi.fn(),
   reset: vi.fn(),
+  update: vi.fn(),
 }));
 vi.mock("@/lib/supabase/client", () => ({
   browserAuth: () => ({
@@ -17,6 +18,7 @@ vi.mock("@/lib/supabase/client", () => ({
       signInWithPassword: mocks.signIn,
       signUp: mocks.signUp,
       resetPasswordForEmail: mocks.reset,
+      updateUser: mocks.update,
     },
   }),
 }));
@@ -44,6 +46,7 @@ const config = {
 };
 let authEvent: (event: string, session: unknown) => void;
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   mocks.getSession.mockResolvedValue({ data: { session: null } });
   mocks.subscribe.mockImplementation((callback) => {
     authEvent = callback;
@@ -52,6 +55,7 @@ beforeEach(() => {
   mocks.signIn.mockResolvedValue({ error: null });
   mocks.signUp.mockResolvedValue({ data: { session: null }, error: null });
   mocks.reset.mockResolvedValue({ error: null });
+  mocks.update.mockResolvedValue({ error: null });
 });
 it("shows a real missing-configuration state without fixture documents", () => {
   render(
@@ -138,4 +142,25 @@ it("unmounts private workspace state on account change and logout", async () => 
   expect(screen.getByLabelText("Private draft")).toHaveValue("");
   await act(async () => authEvent("SIGNED_OUT", null));
   expect(screen.queryByLabelText("Private draft")).toBeNull();
+});
+it("keeps a persisted recovery session on password update before opening the workspace", async () => {
+  window.history.replaceState(null, "", "/?recovery=1");
+  mocks.getSession.mockResolvedValue({
+    data: { session: { user: { id: "A" }, access_token: "a" } },
+  });
+  render(<Application settings={{ config, missing: [] }} />);
+  expect(await screen.findByText("Choose a new password")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Private draft")).toBeNull();
+  await userEvent.type(screen.getByLabelText("Password"), "newstrongpass123");
+  await userEvent.click(screen.getByRole("button", { name: "Update password" }));
+  expect(mocks.update).toHaveBeenCalledWith({ password: "newstrongpass123" });
+  expect(await screen.findByLabelText("Private draft")).toBeInTheDocument();
+  expect(window.location.search).toBe("");
+});
+it("shows callback failure safely on the initial sign-in screen", async () => {
+  window.history.replaceState(null, "", "/?auth_error=1");
+  render(<Application settings={{ config, missing: [] }} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This sign-in link expired or could not be verified",
+  );
 });

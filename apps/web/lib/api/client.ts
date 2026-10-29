@@ -79,7 +79,7 @@ export class ApiClient {
           AbortSignal.timeout(deadline),
         ]),
       });
-    } catch (error) {
+    } catch {
       if (this.controller.signal.aborted)
         throw new DOMException("Cancelled", "AbortError");
       throw new ApiError(

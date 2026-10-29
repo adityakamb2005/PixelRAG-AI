@@ -5,6 +5,20 @@ export type PublicConfig = {
   appUrl: string;
 };
 type Env = Record<string, string | undefined>;
+function isPublicSupabaseKey(key: string): boolean {
+  if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) return true;
+  // Inspect legacy key type only; JWT authentication is verified by the API.
+  try {
+    const parts = key.split(".");
+    if (parts.length !== 3) return false;
+    const payload = JSON.parse(
+      atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")),
+    );
+    return payload.role === "anon";
+  } catch {
+    return false;
+  }
+}
 export function readConfig(env: Env): {
   config: PublicConfig | null;
   missing: string[];
@@ -36,6 +50,9 @@ export function readConfig(env: Env): {
       missing.push(name);
     }
   }
+  const keyName = "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY";
+  if (!missing.includes(keyName) && !isPublicSupabaseKey(env[keyName]!))
+    missing.push(keyName);
   if (missing.length) return { config: null, missing };
   return {
     config: {

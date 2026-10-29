@@ -115,7 +115,9 @@ export function Workspace({
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const documentsRef = useRef(documents);
-  documentsRef.current = documents;
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
   const mounted = useRef(true);
   const selectedDocument = documents.find(
     (doc) => doc.id === target?.documentId,
@@ -124,6 +126,8 @@ export function Workspace({
     const next =
       localStorage.getItem("pixelrag-theme") ||
       (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    // Browser preference hydration must follow the server's initial light render.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTheme(next);
     document.documentElement.classList.toggle("dark", next === "dark");
   }, []);

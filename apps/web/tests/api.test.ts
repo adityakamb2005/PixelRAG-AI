@@ -94,6 +94,35 @@ describe("configuration and input boundaries", () => {
       }).config,
     ).not.toBeNull();
   });
+  it("accepts browser key formats and rejects privileged or malformed keys", () => {
+    const env = {
+      NEXT_PUBLIC_SUPABASE_URL: "https://project.supabase.co",
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_example",
+      NEXT_PUBLIC_API_BASE_URL: "https://api.example.com",
+      NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+    };
+    const legacyKey = (role: string) =>
+      `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ role }))}.signature`;
+    for (const key of ["sb_publishable_example", legacyKey("anon")]) {
+      expect(
+        readConfig({ ...env, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key }).config,
+      ).not.toBeNull();
+    }
+    for (const key of [
+      "sb_secret_server_only",
+      legacyKey("service_role"),
+      legacyKey("authenticated"),
+      "invalid-key",
+    ]) {
+      const result = readConfig({
+        ...env,
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
+      });
+      expect(result.config).toBeNull();
+      expect(result.missing).toContain("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
+      expect(JSON.stringify(result)).not.toContain(key);
+    }
+  });
   it("rejects oversized, empty, and non-PDF uploads before network use", () => {
     expect(
       validatePdf({

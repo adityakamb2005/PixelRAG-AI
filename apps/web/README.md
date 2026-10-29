@@ -25,6 +25,7 @@ worker is ignored by Git. API and storage origins need browser CORS access.
 ```powershell
 npm run generate:api
 npm run typecheck
+npm run lint
 npm test
 npm run build
 npm start
@@ -69,9 +70,11 @@ independently verifies every Bearer token. The UI gate is not authorization.
 
 Only public Supabase URL/publishable key, public API URL and app URL belong in this
 package's environment. Never add service-role, database, provider, internal AI
-or storage signing credentials. SSR pages contain no private API data. API responses
-and source downloads use no-store. Logout/account changes unmount the workspace,
-abort API requests and discard document/chat/viewer buffers. Only theme preference
+or storage signing credentials. SSR pages contain no private API data.
+The configuration guard accepts publishable keys and legacy `anon` keys; privileged
+secret/service-role or malformed keys keep the workspace in its setup state.
+API responses and source downloads use no-store. Logout/account changes unmount the
+workspace, abort API requests and discard document/chat/viewer buffers. Only theme preference
 is stored manually in local storage.
 
 Chat retries preserve a UUID key for uncertain network outcomes; the same key recovers

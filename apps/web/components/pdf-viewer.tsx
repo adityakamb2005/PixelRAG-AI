@@ -72,6 +72,8 @@ export function PdfViewer({
     let cancelled = false;
     let loadingTask: PDFDocumentLoadingTask | undefined;
     const abort = new AbortController();
+    // Reset the prior imperative PDF.js resource while its replacement loads.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPdf(null);
     setAsset(null);
     setError("");
@@ -339,7 +341,7 @@ export function PdfViewer({
               Every answer has a source.
             </h3>
             <p className="mt-2 max-w-[230px] text-xs leading-5 text-muted-foreground">
-              Open a document or click an answer's citation to see the original
+              Open a document or click an answer&apos;s citation to see the original
               page here.
             </p>
           </div>
