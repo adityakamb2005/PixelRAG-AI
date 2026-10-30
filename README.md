@@ -105,7 +105,7 @@ and full hash-pinned Linux CUDA profile are now prepared; target-host installati
 and inference remain unverified. See [cloud GPU staging](docs/cloud-gpu.md).
 CPU service/web locks are committed.
 Provision secrets outside Git. See architecture
-for decisions, limits and the seven-day sequence; [testing strategy](docs/integration-testing.md)
+for decisions, limits and the implementation sequence; [testing strategy](docs/integration-testing.md)
 defines release gates. Vercel hosts the web; Python API/worker and private GPU AI
 service run in containers.
 

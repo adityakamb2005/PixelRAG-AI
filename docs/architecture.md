@@ -3,7 +3,8 @@
 Foundation: 2026-10-28. Implementation status updated 2026-10-29: application,
 API/worker and AI adapters exist; see implementation-status.md for executed checks
 and pending external gates. The original ownership and contract boundaries remain.
-Target: seven-day MVP; first gate is handwritten AVL rotation retrieval with citations.
+Target: milestone-driven MVP with no fixed completion deadline; first gate is
+handwritten AVL rotation retrieval with citations. The original blueprint and scope remain.
 
 ## Boundaries
 Browser -> Next.js web (Vercel); browser -> FastAPI API (container, HTTPS).
@@ -133,11 +134,14 @@ reviewed data policy. HTTPS public ingress; restrictive CORS to web origins.
 - Supabase production auth redirects/email delivery and deployed session flows;
   local live PostgreSQL/schema/RLS, Storage and JWT/API checks now pass for the intended project.
 - GPU hosting/provider and measured rendering/embedding/query capacity.
-- Model immutable revision and resolved CUDA/PyTorch/Transformers lock compatible with
-  verified upstream (see source verification); don't infer from training dependencies.
+- Target-host validation of the pinned model and resolved CUDA/PyTorch/Transformers
+  lock against verified upstream (see source verification); artifact hashes now pass.
 - User-supplied handwritten AVL PDF with usage permission and page-level ground truth.
 
-## Seven-day sequence
+## Original implementation sequence
+
+The original day labels below describe the planned order of work, not current deadlines.
+
 Day 1: contracts/schema/design/tasks/checks and reviewed foundation commit.
 Day 2: authenticated API + private upload + durable worker + rendering/embedding spike.
 Day 3: real isolated FAISS retrieval and handwritten AVL evaluation (highest priority).

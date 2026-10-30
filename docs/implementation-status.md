@@ -143,3 +143,60 @@ obtained, no worker was launched and no real Qwen/VLM/LL-rotation result exists.
 Remaining actions: approve provider/region/budget, supply approved host access and
 VLM credentials/data policy, follow the host build/readiness and encrypted-tunnel
 steps, then start one worker and run the permitted annotated PDF acceptance workflow.
+
+## First-inference readiness audit, 2026-10-30
+
+Starting commit: `15c4e68`. The existing application, model, dependency locks and
+deployment configuration were preserved. Documentation now supplies the missing AWS
+quota/security setup sequence, bounded PDF/vector probe commands and detailed
+Advanced Trees upload-to-citation procedure. The original implementation order is
+retained without a fixed completion deadline. No paid resource was provisioned.
+
+Rechecked the immutable Hugging Face revision and all ten non-weight runtime files
+against their recorded sizes/SHA-256 values. The weight size/hash also matches the
+immutable LFS metadata. Official Torch wheel metadata matches all 16 exact CUDA/Triton
+dependency pins, including cuDNN 9.10.2.21. The pinned upstream has an explicit FP32
+Conv3d patch-embedding workaround for that cuDNN version; actual L4 performance still
+needs measurement. No confirmed source/API compatibility blocker was found.
+
+The complete 11-file runtime snapshot is now present under ignored
+`.local/models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`. The first large
+transfer was interrupted before completion. A resumable transfer then completed;
+the full 4,255,140,312-byte weight file matched SHA-256
+`c73fa9caeddeb3ff831d46c085a7a5708343248ca777e90f2d486964464509c1`, and the committed
+snapshot verifier returned `files: 11, verified: true` for all 4,271,028,116 bytes.
+No model was loaded and no CUDA package was installed on the Intel host. The snapshot
+is excluded from Git; runtime configuration remains a separate host setup step.
+
+Private model mounts, owner/document/version FAISS persistence, image hashes/page
+identity, loopback/SSH networking, internal Bearer authentication and AI-only secret
+separation were reviewed. The configured template remains an optional compatible
+vision provider baseline, not a verified account or live generation result. Its
+GPT-4.1 mini snapshot retires on 2027-01-14; no provider/model was replaced.
+
+Fresh checks in this audit:
+
+| Check | Result and scope |
+| --- | --- |
+| Root npm ci / npm run validate | Passed; zero audit findings, OpenAPI lint, 27 foundation/integration and 3 evaluator tests. |
+| API tests | 41 passed. |
+| AI tests | 59 passed, two existing third-party deprecation warnings. Real CPU rendering/FAISS with explicit fake embedding/provider boundaries. |
+| SQL runtime tests | 4 passed; actual repository/worker SQL, serialized wire bridge and explicit Auth/Storage/AI doubles. |
+| Python dependency checks | API 33 and AI 26 installed CPU packages compatible. Does not validate a CUDA installation. |
+| Full model snapshot | All 11 files verified, including the complete safetensors SHA-256; weights remain under ignored .local. |
+| Local GPU readiness CLI | Expected exit 1 with `embedding_dependencies_missing` after snapshot verification; no fallback/model load attempted. |
+| Frontend | Node 24 npm ci, unchanged API generation, TypeScript, ESLint, 26 unit tests, production build and 3 fixture browser checks passed. |
+| Compose / documentation | Base+GPU and standalone cloud configuration passed with template values; four Bash blocks syntax-checked, both AI CLI help checks passed, relative links/whitespace checked. |
+| Local environment inspector | Expected exit 1: local embedding configuration and hosted VLM configuration remain missing. Other configuration groups classified as configured; no live connection claim. |
+| Container execution | Blocked: Linux engine named pipe absent; Docker Desktop start timed out after 30 seconds. No image build/runtime pass claimed; no reset/prune/repair performed. |
+
+The first frontend unit run had one five-second citation-navigation timeout. The
+serial rerun with a 15-second deadline passed all 26. The initial web npm command used
+system Node 25, so installation/checks were repeated explicitly under Node 24; existing
+ESLint peer-range warnings remain. No frontend source/lock changes were needed.
+
+No matching Trees/AVL PDF was found in Downloads, Documents or Codex attachments.
+Permission, handwritten page labels, an approved GPU host, provider credentials and
+actual runtime evidence remain external requirements. AI/worker and fixture listeners
+remain stopped. No model inference, semantic recall, provider answer or LL citation
+accuracy is claimed by these CPU/fixture checks.

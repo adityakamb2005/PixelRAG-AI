@@ -167,3 +167,16 @@ was built and checked to include the manifest and both preparation modules.
 The [cloud runbook](cloud-gpu.md) records a one-L4 host proposal, private transport,
 provider compatibility and remaining acceptance gates. No paid infrastructure,
 worker, live model or hosted VLM was started by this preparation work.
+
+## Complete model artifact verification, 2026-10-30
+
+The full Qwen runtime snapshot at revision
+`9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda` has now been downloaded to the ignored
+local model directory and verified using the committed snapshot tool. All 11 files
+(4,271,028,116 bytes total) match their pinned sizes/SHA-256 values, including the
+complete 4,255,140,312-byte safetensors file. This supersedes the earlier no-download
+status for artifacts only. Official CUDA wheel metadata was rechecked against all
+16 pinned CUDA/Triton dependencies; no lock changes were needed. GPU installation,
+model loading/embeddings, L4 memory/latency and hosted VLM generation remain unrun.
+See [the current audit](implementation-status.md) and
+[exact first-test commands](cloud-gpu.md) for remaining requirements.

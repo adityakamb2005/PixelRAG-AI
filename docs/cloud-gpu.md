@@ -37,6 +37,36 @@ SSD + data transfer + hosted VLM usage + taxes. Specify an hourly budget and max
 running hours, then configure billing alerts and a shutdown procedure. No price or
 region availability has been assumed. Stopping compute can leave disk charges active.
 
+For AWS, the exact setup sequence is below. These are operator instructions for
+after approval; no account settings or resources were changed during preparation.
+
+1. Select the approved region and confirm `g6.2xlarge` capacity. In Service Quotas,
+   check **Running On-Demand G and VT instances**: at least eight unused vCPUs are
+   needed for this host. The default can be zero; quota is regional and does not
+   reserve capacity. See [AWS quota instructions](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-on-demand-instances.html).
+2. In EC2's launch wizard choose Ubuntu 24.04 **x86_64**, one `g6.2xlarge` and the
+   reviewed SSH key. Use encrypted gp3 EBS totaling at least 100 GiB; record whether
+   each volume survives instance termination. Put `/srv/pixelrag` on EBS, not the
+   G6 instance-store NVMe disk. Require IMDSv2 in Advanced details and do not attach
+   an administrator IAM role or place credentials in user data. See
+   [metadata configuration](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html).
+3. Use the approved VPC/subnet and an SSH-reachable address or existing private access
+   path. Allow inbound TCP 22 only from the operator's current public IP (/32, or
+   /128 for IPv6). Leave 8000/8001/80/443 closed inbound. Check every attached
+   [security group](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/creating-security-group.html)
+   for broader rules. No load balancer, public AI endpoint or database ingress is needed.
+4. Permit outbound HTTPS for image/package registries, GitHub, Hugging Face and its
+   CDN during preparation; at runtime permit the intended Supabase and VLM hosts.
+   Permit required DNS and OS update traffic. Security groups cannot filter by DNS
+   hostname; enforce hostname policy with the approved egress mechanism if required.
+5. After approval, launch the reviewed specification, verify its SSH fingerprint,
+   install a supported NVIDIA driver, Docker and NVIDIA Container Toolkit using
+   their official instructions. Configure Docker with
+   `sudo nvidia-ctk runtime configure --runtime=docker`, then restart Docker and check
+   `nvidia-smi`. This host change is performed only on the new approved GPU host.
+   Configure billing alerts and a stop time before beginning tests. Record AMI,
+   driver, toolkit and final image digest in the private test receipt.
+
 ## Reproducible artifacts
 
 The [model manifest](../services/ai/src/pixelrag_ai/model-pin.json) pins public,
@@ -46,6 +76,13 @@ hashes, including weights, tokenizer and processor configuration. The inspected
 configuration uses `Qwen3VLForConditionalGeneration`, BF16 and 2048 text hidden
 dimensions, matching the adapter. No remote Python model code is downloaded.
 See the [official model card](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B).
+
+On 2026-10-30 all 11 runtime files, including the complete weight file, were downloaded
+and SHA-256 verified locally at
+`A:\PixelRAG-AI\.local\models\embedding\9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`.
+This ignored snapshot can be transferred to the approved host or downloaded there
+using the same pinned tool; always verify again on the host. It is not a model-load
+or inference result, and weights must not be committed or baked into image layers.
 
 The CPU `uv.lock` is unchanged. `services/ai/requirements-gpu.lock` resolves the
 full selected Linux GPU profile with hashes while constraining existing CPU package
@@ -58,6 +95,9 @@ separately with `--no-deps` and hashed build constraints. This deliberately narr
 profile does not install its browser/training stack or copy its cuDNN override.
 Dependency resolution is evidence of a satisfiable package set, not successful GPU
 installation. Preserve the built image digest after the target-host build succeeds.
+The locked cuDNN 9.10.2.21 selects the pinned PixelRAG source's explicit FP32 Conv3d
+patch-embedding workaround for cuDNN below 9.15. This is a reviewed source path, not
+proof of its L4 performance; include it when measuring memory and latency.
 
 ## Prepare the approved host
 
@@ -145,6 +185,18 @@ Check for an existing worker before launching; stop duplicates. Neither this clo
 profile nor readiness tooling starts a worker. Stop the worker if the tunnel/provider
 fails, so queued jobs do not exhaust their retry budget during setup.
 
+Do not put the service token in curl arguments. A safe negative probe, which never
+uses the real token or submits work, is:
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code}" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8001/internal/v1/retrieve
+```
+
+Expect 401. Repeat with `-H "Authorization: Bearer deliberately-invalid-probe"` and
+expect 401 again. An authenticated empty request should return 422; supply its token
+only through a private in-process client environment. Liveness/401/422 do not load
+the model, test Storage access or generate an answer.
+
 ## Persistence and FAISS
 
 PostgreSQL already durably owns jobs and published versions. Existing private Supabase
@@ -193,6 +245,89 @@ hosted answer -> opened original PDF citation. Ask: "Explain LL rotation using t
 diagram in my notes." Check the diagram page, right-rotation explanation, retrieved
 image identity and final source navigation manually. Include unsupported and unrelated
 owner cases. No semantic result is implied by CPU tests or a single-vector smoke.
+
+### First actual PDF/vector smoke
+
+After the approved host/model setup, place the permitted PDF at
+`/srv/pixelrag/private/AdvancedTrees.pdf`, grant UID 10001 read access to that file,
+and create `/srv/pixelrag/probe-output` as a private writable directory owned by
+UID/GID 10001. Do not transfer a PDF without permission. From the GPU checkout root,
+with `PIXELRAG_AI_ENV_FILE` and `PIXELRAG_MODEL_HOST_PATH` exported as above:
+
+```bash
+docker compose -f infrastructure/docker/compose.cloud-gpu.yaml run --rm --no-deps \
+  -v /srv/pixelrag/private/AdvancedTrees.pdf:/probe/source.pdf:ro \
+  -v /srv/pixelrag/probe-output:/probe-output \
+  ai timeout --kill-after=10s 120s /app/.venv/bin/python -m pixelrag_ai.render_worker \
+  /probe/source.pdf /probe-output/pages 100 25000000 200 536870912
+docker compose -f infrastructure/docker/compose.cloud-gpu.yaml run --rm --no-deps \
+  -v /srv/pixelrag/probe-output:/probe:ro \
+  ai timeout --kill-after=10s 600s /app/.venv/bin/python -m pixelrag_ai.gpu_readiness \
+  --model-path /models/embedding/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda \
+  --image /probe/pages/page-1.png
+```
+
+Run the second command only if rendering exits zero and `pages/render.json` has
+complete one-based page coverage. A repeat uses a fresh private output directory;
+do not mix stale pages from a previous PDF. The second command must exit zero with
+`model_loaded=true` and `image_query_smoke=true`. It performs real Qwen image/text
+inference and a FAISS round trip on page one. It is **not** an LL retrieval test.
+These private CLI probes do not upload artifacts, publish DB readiness or call a VLM.
+Record GPU utilization/peak memory separately with `nvidia-smi`; do not run another
+model-loaded AI process concurrently with the probe. Start the long-running AI only
+after the probe exits. Native timeout exit 124 or OOM is a failed check, never a pass.
+
+### Advanced Trees upload-to-citation evaluation
+
+On the existing Windows checkout, keep the PDF and annotation manifest under ignored
+`.local/evaluation/`. No matching Trees/AVL PDF was found in Downloads, Documents or
+Codex attachments in this audit. Human page labels and permission are still required.
+
+1. Open the actual PDF, confirm permission/handwriting and annotate the one-based LL
+   diagram page before retrieving. Hash the unchanged input with
+   `Get-FileHash -Algorithm SHA256 -LiteralPath '.local/evaluation/AdvancedTrees.pdf'`.
+   Create `manifest.json` using [the existing schema](../evaluation/avl-manifest.schema.json),
+   `pdf_path: "AdvancedTrees.pdf"`, its lowercase SHA-256 and genuine permission flags.
+   Include the exact LL question, its human-labelled `relevant_pages`, and expected
+   concepts: left-left imbalance, right rotation, subtree movement, preserved BST
+   ordering and corrected heights/balance where shown. Do not assign an invented page.
+2. Include an actually unsupported question with `answerable: false` and an empty
+   `relevant_pages` array, plus distractors/other rotation questions only if present.
+   Ground-truth annotations belong to the evaluator; never seed them into retrieval.
+3. Configure the approved vision provider privately and verify image input/JSON mode
+   using a permitted image before ingestion. Check model entitlement, data policy,
+   timeout and budget. Then start the private AI service, SSH tunnel and existing API.
+   Check the actual worker process count and start **one** worker in a separate terminal:
+
+   ```powershell
+   .local/tools/uv/uv.exe run --project services/api --locked --env-file .env python -m pixelrag_api.worker
+   ```
+
+4. Supply a real short-lived test-user access token as `PIXELRAG_EVAL_USER_TOKEN` in
+   process environment, never as a command argument. Set
+   `$env:PIXELRAG_EVAL_API_URL='http://127.0.0.1:8000'`, then run:
+
+   ```powershell
+   npm.cmd run evaluate:avl -- .local/evaluation/manifest.json
+   ```
+
+5. Require the actual document job to complete, full page/vector counts to agree,
+   all source image hashes/UUIDs/page numbers to match, and the generated LL answer
+   to cite a human-labelled relevant page. Click every citation in the real web UI
+   and confirm the original PDF page and visible diagram. Check its explanation
+   manually and require the unsupported question to abstain without invented sources.
+6. Retain the private evaluation report, model/upstream/profile fingerprint, hardware,
+   provider model, latency and operator review. The public evaluator measures cited
+   relevant-page validity, **not Recall@5**. For Recall@5, separately record the actual
+   top-five hits from the authenticated private retrieve operation for the verified
+   owned index; compare their page numbers to ground truth. Do not expose that route
+   publicly or infer its hits from answer citations.
+7. Restart AI and repeat retrieval against the same persisted manifest/index to verify
+   FAISS persistence. Run [the configured two-user probes](../tests/integration/README.md)
+   against real owned/foreign ready documents. Preserve failed/retry state for diagnosis;
+   do not re-upload blindly. Review reports before cleaning up disposable documents,
+   conversations and private render files. No result is complete until the human,
+   restart and browser checks have actual evidence.
 
 For failure, stop the local worker, stop cloud AI, retain jobs/private objects/model
 and revert the application image/config to the previous reviewed version. Do not
