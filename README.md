@@ -97,6 +97,12 @@ The private PDF and page-level expected answers have not been supplied. Follow
 [evaluation instructions](evaluation/README.md); record real evidence and report this
 milestone pending until the entire workflow runs. Fixture/UI tests cannot substitute.
 
+For the confirmed free Colab T4 environment, the [FP16 notebook](notebooks/README.md)
+prepares a separate real image/query embedding smoke using the same pinned model and
+existing inference methods. It preserves production locks and does not deploy the
+API/worker or establish the full retrieval/citation milestone. Actual Colab execution
+remains unverified until the notebook is run there.
+
 ## Before deployment
 
 Choose a hosted vision-language provider/model and region/data policy, Supabase

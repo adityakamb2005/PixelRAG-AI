@@ -1,0 +1,12 @@
+# Isolated source-level inference experiment; never install the Python 3.12 service here.
+# Reuse Colab's verified torch 2.11.0+cu130 / torchvision 0.26.0+cu130 unchanged.
+# Production CPU versions are retained where selected; CUDA packages are excluded.
+numpy==2.2.6
+Pillow==11.2.1
+faiss-cpu==1.11.0
+PyMuPDF==1.27.2.3
+pydantic==2.11.7
+fastapi==0.115.12
+httpx==0.28.1
+tqdm==4.67.1
+transformers==4.57.1

@@ -200,3 +200,33 @@ Permission, handwritten page labels, an approved GPU host, provider credentials 
 actual runtime evidence remain external requirements. AI/worker and fixture listeners
 remain stopped. No model inference, semantic recall, provider answer or LL citation
 accuracy is claimed by these CPU/fixture checks.
+
+## Free Colab T4 notebook preparation, 2026-10-30
+
+The user confirmed Tesla T4, 14.56 GiB available GPU memory, Python 3.13.16 and
+Torch 2.11.0+cu130/CUDA 13.0. The new [interactive notebook](../notebooks/README.md)
+checks that profile, the matching torchvision 0.26.0+cu130 and actual free GPU memory.
+It explicitly loads the same pinned Qwen checkpoint in FP16 with SDPA; the existing
+PixelRAG image/query methods are inherited unchanged. Only the experimental model
+loader is overridden, avoiding the upstream loader's hard-coded BF16 path on T4.
+
+Production Python requirements, application code, CUDA/CPU locks, model/source pins,
+architecture and UI remain unchanged. A separate 31-package hash-pinned Python 3.13
+profile installs non-CUDA dependencies into an isolated target; the production
+service package is not installed with a Python-version bypass. Actual source/input
+uploads remain local to the free notebook session. No credentials or service listener
+are needed. Reports/vectors remain private and separate from BF16 production indexes.
+
+Offline checks passed: nbformat 5.10.4 schema validation, all seven code cells compiled
+with empty outputs, dependency pin/hash/no-CUDA boundary checks, Python 3.13 Linux
+wheel resolution/hash metadata audit, 81 AI tests (including 22 new experiment checks),
+41 API tests, root npm ci/OpenAPI/27 foundation + 3 evaluator tests, and four SQL runtime
+tests. The two existing AI third-party deprecation warnings remain. New tests cover
+low-memory and runtime/dtype failures, malformed embeddings, untrusted source archives,
+snapshot failure before loading and actual bounded CPU PDF page mapping. Fake CUDA
+interfaces in those unit tests are explicitly not real inference evidence.
+
+The notebook contains no recorded GPU outputs. Real Colab native imports, FP16 image/
+text vectors, measured memory/latency and numerical stability require running it in
+the confirmed free session. A one-image FAISS round trip cannot establish LL recall,
+VLM answers or citation accuracy. No paid resource, worker or hosted model was started.
