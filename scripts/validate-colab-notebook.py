@@ -60,6 +60,11 @@ def validate(root: Path) -> dict:
     for item in ("colab-t4-py313.lock", "--require-hashes", "--no-deps", "--no-build-isolation"):
         assert item in code
     ast.parse((root / "notebooks/colab_t4.py").read_text())
+    ast.parse((root / "notebooks/colab_retrieval.py").read_text())
+    assert "colab_retrieval.py" in code and '"--expected-pages", "20"' in code
+    # The labels cell is intentionally downstream of the real search invocation.
+    assert code.index('"--queries"') < code.index('LABELS = {"ll": [7]')
+    assert '"--evaluate-report"' in code and '"--evaluation-output"' in code
     versions = validate_profile(root)
     return {"cells": len(seen), "compiled_code_cells": len(codes), "outputs_empty": True,
             "model_revision": pin["revision"], "executed_gpu_cells": False,

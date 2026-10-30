@@ -230,3 +230,37 @@ The notebook contains no recorded GPU outputs. Real Colab native imports, FP16 i
 text vectors, measured memory/latency and numerical stability require running it in
 the confirmed free session. A one-image FAISS round trip cannot establish LL recall,
 VLM answers or citation accuracy. No paid resource, worker or hosted model was started.
+
+## User-confirmed free T4 smoke and all-page retrieval preparation
+
+The user has now successfully executed notebook commit `8d2a6ef` on the free Tesla T4
+(14.56 GiB VRAM) with the same Qwen revision and verified model checksums, in FP16.
+Reported measurements: model load 19.65 seconds, image embedding 3.87 seconds and query
+embedding 0.68 seconds; image/text vectors both 2048-dimensional; FAISS round trip passed.
+The PDF had 20 pages, but only page one was embedded. These are the user's actual
+single-page observations, not timings measured by this local CPU test run or evidence
+of semantic retrieval/VLM performance.
+
+The updated notebook prepares the next ₹0 experiment: render every original page,
+embed all 20 real images sequentially with the existing FP16 PixelRAG implementation,
+save/reload an exact normalized FAISS index, search the LL/RR/LR/RL/balance queries and
+show actual top-five page numbers/scores/previews. Stable row-to-page mappings, source/
+image hashes, indexing/query wall times and per-stage GPU counters are saved as private
+portable JSON with relative image paths. No production code, architecture, dependency
+lock, authentication or GPU deployment configuration was modified.
+
+Raw `retrieval.json` is persisted before separate labels are accepted. The known LL
+page 7 appears only in the notebook's post-search evaluation configuration. Search
+accepts no expected-page or answer fields. `evaluation.json` binds raw/PDF hashes and
+computes Hit/Recall@1/3/5 and reciprocal rank@5; unannotated other queries remain pending
+and excluded from aggregate means. Changing labels cannot change FAISS bytes or hits.
+Crop-tile retrieval is not added because the existing application adapter uses whole
+PDF pages. No new all-page GPU results, rankings, metrics or VLM answers are claimed.
+
+Offline validation for this extension passed: 119 AI tests (including 36 new retrieval
+mechanics/evaluation cases and two dependency-reuse cases), 41 API tests, root npm ci,
+OpenAPI lint, 27 foundation/integration + three evaluator tests, and four SQL runtime
+tests. Actual CPU rendering of all 20 generated parser-fixture pages and actual FAISS
+mechanics ran; GPU/model doubles and synthetic vectors in tests remain explicitly
+separate from semantic evidence. Notebook schema validation and all 12 code cells
+passed with empty outputs. Production source/locks/configuration stayed unchanged.

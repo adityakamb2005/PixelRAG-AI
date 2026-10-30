@@ -3,11 +3,12 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: live Supabase/API verified; real inference pending, 2026-10-29.** The Next.js workspace,
+**Status: live Supabase/API and Colab T4 FP16 smoke verified; semantic retrieval pending.** The Next.js workspace,
 FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
 configuration are implemented. Live PostgreSQL/schema/RLS, private Storage, real JWTs
-and authenticated API requests have passed checks. Qwen GPU inference, hosted VLM
-calls and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
+and authenticated API requests have passed checks. The user has verified real pinned
+Qwen image/query embeddings on a free T4 for one page. Full-document semantic retrieval,
+hosted VLM calls and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
 
 ## Repository
 
@@ -98,10 +99,10 @@ The private PDF and page-level expected answers have not been supplied. Follow
 milestone pending until the entire workflow runs. Fixture/UI tests cannot substitute.
 
 For the confirmed free Colab T4 environment, the [FP16 notebook](notebooks/README.md)
-prepares a separate real image/query embedding smoke using the same pinned model and
-existing inference methods. It preserves production locks and does not deploy the
-API/worker or establish the full retrieval/citation milestone. Actual Colab execution
-remains unverified until the notebook is run there.
+now extends the successful one-page smoke to all 20 Advanced Trees pages, actual
+top-five FAISS retrieval, previews and separate page-7 LL evaluation. It preserves
+production locks and does not deploy API/worker or call a VLM. The new all-page
+semantic retrieval remains unrun until the updated notebook is executed there.
 
 ## Before deployment
 

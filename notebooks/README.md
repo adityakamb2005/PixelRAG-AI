@@ -1,8 +1,8 @@
-# Free Colab T4 FP16 smoke
+# Free Colab T4 FP16 visual retrieval
 
 Open [pixelrag_colab_t4.ipynb](pixelrag_colab_t4.ipynb) in Google Colab using
 **File → Upload notebook**, select **Runtime → Change runtime type → T4 GPU**,
-and run cells from top to bottom in a fresh free session. No paid infrastructure,
+and run the setup and all-page retrieval cells in order. No paid infrastructure,
 Supabase credentials, VLM key, public listener, tunnel or worker is used.
 
 The confirmed experiment environment is Python 3.13.16, Torch 2.11.0+cu130,
@@ -11,13 +11,19 @@ also requires the matching torchvision 0.26.0+cu130. It checks the actual versio
 T4 identity and a tiny real FP16 CUDA kernel before downloading weights. A changed
 profile stops instead of silently installing another Torch/CUDA build.
 
+The previous one-page smoke has now succeeded on the user's free T4: model load
+19.65 seconds, image embedding 3.87 seconds, query embedding 0.68 seconds, 2048-dimensional
+vectors, verified snapshot checksums and FAISS round trip. The PDF has 20 pages but
+only page one was embedded. These reference measurements are **not** results for the
+new all-page retrieval. Semantic ranks/recall and VLM answers have not yet been evaluated.
+
 ## Supply the reviewed source bundle
 
 From the committed Windows checkout, create a minimal archive:
 
 ```powershell
 New-Item -ItemType Directory -Force .local/colab | Out-Null
-git archive --format=zip --output=.local/colab/pixelrag-colab-source.zip HEAD -- services/ai/src/pixelrag_ai services/ai/requirements-build.lock notebooks/colab_t4.py notebooks/deps
+git archive --format=zip --output=.local/colab/pixelrag-colab-retrieval-source.zip HEAD -- services/ai/src/pixelrag_ai services/ai/requirements-build.lock notebooks/colab_t4.py notebooks/colab_retrieval.py notebooks/deps
 ```
 
 Upload that ZIP when the source cell asks. The source upload validates archive size,
@@ -25,6 +31,15 @@ member paths, allowed directories, symlinks and the model revision before using 
 Do not upload the whole working tree, `.env`, uploaded documents or model weights
 in this archive. The notebook and all its outputs should remain private when used
 with private notes. The notebook is committed with empty outputs.
+
+Use the **new** source ZIP with the updated notebook. Source extracts into
+`/content/pixelrag-colab-retrieval-src` so the earlier source directory is preserved.
+You may reuse the current verified free T4 session: the setup checks every isolated
+dependency version before reuse and still verifies upstream/native imports. The
+unchanged model cache is checksum-verified again instead of being downloaded again.
+Do not keep another model loaded concurrently. If the new source directory already
+exists, skip its upload cell after a successful setup or use a fresh free session;
+do not overwrite an earlier run's evidence.
 
 The dedicated dependency profile in [deps](deps/README.md) is installed with hashes
 into `/content/pixelrag-colab-deps`; fresh subprocesses put that directory and the
@@ -62,7 +77,7 @@ zero, non-unit or incorrectly dimensioned outputs fail rather than being reporte
 as successful embeddings. BF16-trained weights can expose FP16 numerical issues;
 the real test must determine whether this source/input combination works.
 
-## Real input, measurements and evidence
+## Optional original one-page smoke
 
 Upload one permitted PNG/JPEG or PDF. For PDF select its real one-based diagram page;
 the existing renderer runs in a 120-second subprocess with the same 100-page,
@@ -86,6 +101,50 @@ Do not publish these FP16 experimental vectors into production BF16 indexes. Sto
 downloaded reports/vectors privately; do not commit them. The existing full
 [AVL evaluation](../evaluation/README.md) remains a separate milestone.
 
+## Run all 20 Advanced Trees pages
+
+1. Select the same free T4 runtime and upload the updated notebook/source ZIP.
+   Run setup, preflight and snapshot verification; upload the original **20-page PDF**.
+   The single-page smoke cells are now optional and can be skipped.
+2. In **All-page retrieval**, keep the exact LL question plus the RR/LR/RL/balance
+   inspection queries. The query file permits only `id` and `query`; it rejects
+   relevant-page labels and expected answers. Independently annotate any additional
+   supporting pages from the original PDF before viewing rankings if scoring them.
+3. Run the indexing/search cell. It requires all 20 pages, renders at the existing
+   200-DPI/resource limits, embeds one actual page image at a time with the existing
+   FP16 PixelRAG image method, and loads the model once. Each checked 2048-dimensional
+   vector has an explicit zero-based FAISS row and one-based original PDF page.
+   Incomplete vectors/pages fail; there is no seeded hit or text/OCR fallback.
+4. The same production `checked_vectors` normalization and exact `IndexFlatIP` policy
+   produce cosine similarities. The index is written/reloaded before search; all
+   actual rows are searched and ties use original page number. Top-five results show
+   real pages/scores, indexing time, per-query embedding/search latency and GPU memory.
+   See [FAISS's normalized inner-product guidance](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances).
+5. Run previews. The default displays the actual LL top five, verifying each PNG's
+   page path and checksum. Add other query IDs to `PREVIEW_QUERY_IDS` if desired.
+6. Run the separate evaluation cell. `LABELS["ll"] = [7]` is the user-supplied expected
+   diagram page; it is never passed to embedding, index construction or FAISS search.
+   Confirm the report's PDF SHA belongs to the same Advanced Trees file. Evaluate
+   Hit@1/3/5, Recall@1/3/5 and reciprocal rank@5 from the saved raw ranking. A miss is
+   reported honestly. Other rotation queries remain pending/null until independently
+   labelled; aggregate means exclude them rather than treating them as failures.
+7. Optionally download `retrieval.json`, `evaluation.json` and the results ZIP. The ZIP
+   contains relative-path page PNGs, real vectors and FAISS, but not the original PDF.
+   Keep these document-derived artifacts private and out of Git.
+
+`retrieval.json` is saved before labels are read and never overwritten by evaluation.
+`evaluation.json` binds the raw report SHA and PDF SHA to the labels/metrics. All page
+paths are relative so the JSON and optional ZIP are portable. Timing fields separate
+rendering, model loading, all image embeddings, FAISS build/persistence, query embedding
+and search; total indexing is reported both including and excluding model load.
+GPU counters include per-page/query memory and PyTorch allocator peaks, plus sampled
+driver-free memory. These are measured wall times, not fabricated benchmark values.
+
+No additional crop tiles are introduced: the current application adapter implements
+whole-page PDF retrieval. Its one-row/one-page mapping is preserved. Adding a separate
+crop policy would need its own implementation/profile/evidence. There is no VLM call,
+paid service, production deployment or change to authentication, architecture or locks.
+
 ## Validation and limits
 
 Run offline from the repository root:
@@ -93,13 +152,17 @@ Run offline from the repository root:
 ```powershell
 services/ai/.venv/Scripts/python.exe scripts/validate-colab-notebook.py
 services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_colab_notebook.py -q
+services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_colab_retrieval.py -q
 ```
 
 Offline checks compile notebook cells, require empty outputs and model pins, and
 exercise fake-interface memory/dtype/version guards, malicious archive rejection and
 actual CPU PDF page rendering. The dependency profile was resolved for Python 3.13
 Linux wheels. None of these checks claims a T4 run, embedding latency or GPU memory
-measurement. Run the notebook on the actual free runtime to obtain that evidence.
+measurement for the new 20-page run. Tests additionally exercise actual 20-page CPU
+rendering, real FAISS with explicitly synthetic mechanics vectors, strict page mappings,
+label separation and post-search metric/JSON behavior. Run the notebook on the actual
+free runtime to obtain new semantic retrieval and T4 measurements.
 
 If `torch_or_torchvision_import_failed`, `colab_torchvision_profile_mismatch` or
 `transformers_or_faiss_import_failed` occurs, stop and inspect the runtime's package

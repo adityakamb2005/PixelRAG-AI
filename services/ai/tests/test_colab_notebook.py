@@ -1,5 +1,6 @@
 """Offline experiment safety tests. Fake CUDA interfaces never prove inference."""
 import importlib.util
+import importlib.metadata
 import io
 import json
 from pathlib import Path
@@ -108,10 +109,11 @@ def test_notebook_source_bundle_validates_before_extracting(tmp_path, monkeypatc
     notebook = json.loads((ROOT / "notebooks/pixelrag_colab_t4.ipynb").read_text())
     source = next("".join(cell["source"]) for cell in notebook["cells"]
                   if cell["cell_type"] == "code" and "with zipfile.ZipFile" in "".join(cell["source"]))
-    source = source.replace('Path("/content/pixelrag-colab-src")', 'Path(SOURCE_DIR)')
+    source = source.replace('Path("/content/pixelrag-colab-retrieval-src")', 'Path(SOURCE_DIR)')
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("notebooks/colab_t4.py", "# trusted source fixture, never executed")
+        archive.writestr("notebooks/colab_retrieval.py", "# trusted retrieval fixture, never executed")
         archive.writestr("notebooks/deps/colab-t4-py313.lock", "# fixture")
         archive.writestr("services/ai/requirements-build.lock", "# fixture")
         archive.writestr("services/ai/src/pixelrag_ai/model-pin.json", json.dumps(probe.model_pin()))
@@ -168,3 +170,32 @@ def test_isolated_profile_cannot_replace_cuda_or_drift_from_reviewed_versions(tm
     target.write_text(raw)
     with pytest.raises(AssertionError):
         module.validate_profile(tmp_path)
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_notebook_reuses_only_matching_isolated_dependencies_without_pip(tmp_path, monkeypatch, mismatch):
+    import re
+    notebook = json.loads((ROOT / "notebooks/pixelrag_colab_t4.ipynb").read_text())
+    source = next("".join(cell["source"]) for cell in notebook["cells"]
+                  if cell["cell_type"] == "code" and "from importlib.metadata import distributions" in "".join(cell["source"]))
+    source = source.replace('Path("/content/pixelrag-colab-deps")', 'Path(DEPS_DIR)')
+    versions = {}
+    for relative in ("notebooks/deps/colab-t4-py313.lock", "services/ai/requirements-build.lock"):
+        versions.update(re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", (ROOT / relative).read_text()))
+    if mismatch:
+        versions["numpy"] = "wrong"
+    distributions = [SimpleNamespace(metadata={"Name": name}, version=value) for name, value in versions.items()]
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda **_: distributions)
+    calls = []
+    monkeypatch.setattr(probe.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    directory = tmp_path / "existing-deps"
+    directory.mkdir()
+    namespace = {"Path": Path, "ROOT": ROOT, "sys": sys, "DEPS_DIR": str(directory)}
+    if mismatch:
+        with pytest.raises(RuntimeError, match="dependencies differ"):
+            exec(compile(source, "notebook-dependency-reuse", "exec"), namespace)
+        assert calls == []
+    else:
+        exec(compile(source, "notebook-dependency-reuse", "exec"), namespace)
+        assert len(calls) == 1 and calls[0][-1] == "--preflight"
+        assert not any("pip" in command for command in calls)
