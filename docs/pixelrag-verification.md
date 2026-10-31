@@ -1,5 +1,12 @@
 # Official PixelRAG verification
 
+Latest runtime evidence (2026-11-01): the user completed real FP16 Qwen retrieval on
+free Colab T4 for all 20 Advanced Trees pages. LL page 7 ranked first (0.412353).
+The downloaded reports passed local SHA-reference, metadata, mapping and metric
+consistency checks. See [measurements and application handoff](../evaluation/colab-results.md).
+This supersedes earlier no-inference status for that Colab experiment only. Production
+BF16 ingestion, hosted VLM answers and clickable application citations remain untested.
+
 Inspected on **2026-10-28**. Official repository: [StarTrail-org/PixelRAG](https://github.com/StarTrail-org/PixelRAG). Source checkout: **`cf91bd4fc6891a3530627a5304a3ca566e3160c2`**, committed 2026-10-27. This is the integration baseline, not a claim that an installed PyPI release matches this source.
 
 ## Evidence and runtime baseline

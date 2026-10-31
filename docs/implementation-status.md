@@ -1,9 +1,12 @@
 # PixelRAG integration evidence
 
-Date: 2026-10-29 (Asia/Calcutta). **Live Supabase and authenticated API integration
-are verified. Real visual inference and the complete PDF-to-citation milestone are
-still blocked. No public deployment was performed.** Existing architecture, UI,
+Latest evidence update: 2026-11-01 (Asia/Calcutta). **Live Supabase/API and real free
+T4 visual retrieval are verified. Hosted VLM answers and the complete application
+PDF-to-citation milestone remain untested. No public deployment was performed.** Existing architecture, UI,
 migrations, dependency versions and earlier commits were preserved.
+
+The dated sections below retain earlier checkpoints. The latest retrieval evidence
+and current handoff are recorded at the end and in [Colab results](../evaluation/colab-results.md).
 
 ## Confirmed integration fixes
 
@@ -264,3 +267,70 @@ tests. Actual CPU rendering of all 20 generated parser-fixture pages and actual 
 mechanics ran; GPU/model doubles and synthetic vectors in tests remain explicitly
 separate from semantic evidence. Notebook schema validation and all 12 code cells
 passed with empty outputs. Production source/locks/configuration stayed unchanged.
+
+## Real all-page retrieval evidence imported, 2026-11-01
+
+Resumed at `7e19729` with a clean working tree. The requested private directory initially
+had no JSON reports. Located the user's actual downloads and imported one matching pair
+to ignored `.local/evaluation/colab/`. All four evaluation downloads were byte-identical.
+The reusable `scripts/import-colab-results.py` preserves original bytes and verifies
+raw-report/PDF SHA references, pinned revisions, all 20 page mappings, 2048-dimensional
+IndexFlatIP metadata, sorted actual rankings, timing/memory aggregates and exact
+recomputed evaluation output. It rejects duplicate JSON keys, nonfinite scores,
+altered metrics, unsafe mappings and different existing destination reports.
+
+The user-executed T4 FP16 run retrieved LL page 7 at rank 1 with similarity
+0.412353128; remaining top-five pages are 8, 6, 3, 2. Hit/Recall@1/3/5 and reciprocal
+rank@5 are 1.0 for **one labelled LL question**. Four other measured queries remain
+unlabelled/null. Actual page embedding time is 17.303438 s; indexing including model
+load is 43.454356 s; LL embedding + search is 0.311732 s; peak allocated memory is
+4.2256 GiB. See [full redacted measurements](../evaluation/colab-results.md).
+
+This work validates the reports locally; it does not claim a new GPU run. Report hashes
+prove consistency, not independent provenance or availability of referenced artifact
+bytes. The matching original PDF, index.faiss, embeddings.npz and 20 page PNGs are not
+available in the checked private locations. A checked academic PDF candidate did not
+match the report hash and was not substituted. No document, embedding, weight or raw
+evaluation report was added to Git.
+
+The normal application ingestion and answer paths already exist and were reviewed:
+authenticated upload → durable claim → private AI build → immutable scoped artifacts
+→ lease-fenced publication → scoped retrieval → authorized image-only VLM → validated
+citations. UUID5 page identity, one-based original page number and index version survive
+the handoff. The new local planning helper can validate prospective canonical Page and
+BuildRequest mappings; it always records publication/job scope as unverified. It makes
+no network/SQL writes and invents no production fingerprint or ready state.
+
+Colab FP16/Python 3.13 vectors must not be relabelled as production BF16/Python 3.12
+indexes. The production fingerprint currently omits explicit dtype/framework versions;
+any later FP16 adoption needs deliberate profile identity and compatible live query
+embedding validation first. Production model, contracts, auth, locks, UI and deployment
+configuration were preserved. No additional production-path defect was confirmed by
+the review, and no paid resource, worker, tunnel or persistent listener was started.
+
+Remaining external gates: recover exact private source/artifact bytes; execute the
+intended ingestion path on a compliant available GPU service; configure a genuinely
+free compatible hosted VLM with approved private-note handling; manually assess the
+image-grounded answer and actual browser citation navigation. The existing API evaluator
+and detailed commands are in [the handoff procedure](../evaluation/colab-results.md).
+The full Colab export is needed for replaying that run; normal ingestion can rebuild
+images/vectors from the original PDF and does not require adopting Colab artifacts.
+
+### Offline validation for this checkpoint
+
+| Check | Result and scope |
+| --- | --- |
+| Root npm ci + npm run validate | Installation and OpenAPI lint passed; 27 foundation/integration and 3 evaluator tests passed. |
+| AI suite | 161 passed, including 42 evidence-import tests; two existing third-party deprecation warnings. Synthetic report/vector fixtures are not semantic evidence. |
+| API suite | 41 passed, including JWT, ownership, source and citation failures. |
+| SQL runtime | 4 passed; actual repository/worker SQL with explicit Auth/Storage/AI doubles and serialized connections. |
+| Python dependency compatibility | API 33 and AI 26 installed CPU packages passed uv pip check. No CUDA installation claim. |
+| Notebook | nbformat schema valid; 24 cells, 12 compiled code cells, empty outputs; 31 isolated non-CUDA package pins retained. |
+| Web | Node 24 npm ci, API type generation, TypeScript, ESLint, 26 unit tests and production build passed using non-secret public build fixtures. |
+| Browser fixtures | 3 passed (40.1 s): desktop/mobile citation navigation, signed-source refresh and keyboard auth against explicit fixtures. Temporary listeners stopped; no real document/VLM claim. |
+| Private evidence / Git | Canonical reports reverified idempotently; .local report/receipt/plan paths ignored; no tracked PDF, FAISS, NPZ, safetensors, .env or .local files. Whitespace checks passed. |
+| Environment inspection | Expected exit 1: application embedding configuration and hosted VLM configuration remain missing/invalid. A locally cached snapshot is not configured GPU inference. |
+| npm security audit | Root install: zero findings. Web audit: 17 moderate findings, zero high/critical, in development-tool dependency chains through minimatch (GHSA-g3hv-75wg-m249). Existing ESLint peer warnings remain. No automatic fix/downgrade or lockfile change was applied. Security dependency review remains open. |
+
+These checks do not rerun live Supabase/security probes, GPU inference, VLM calls or
+real PDF navigation. Earlier live verification remains separately recorded above.

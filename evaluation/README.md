@@ -1,7 +1,10 @@
 # Handwritten AVL milestone
 
-Status: **not run**. No handwritten PDF, page ground truth, GPU or hosted VLM credentials
-have been supplied. There are no benchmark scores or retrieval results in this repository.
+Status: **real 20-page retrieval verified; full application answer/citation gate pending**.
+The free Colab T4 run retrieved LL page 7 at rank 1 (0.412353), with Hit@1/3/5 = 1.0
+for one labelled question. Four queries remain unevaluated. Downloaded private reports
+passed local consistency/hash/metric checks; see [results and ingestion handoff](colab-results.md).
+No hosted VLM answer or actual clickable application citation has been verified.
 
 First real workflow: upload PDF -> render pages -> official PixelRAG visual embeddings
 using Qwen3-VL-Embedding-2B -> isolated FAISS retrieval -> image-grounded explanation ->

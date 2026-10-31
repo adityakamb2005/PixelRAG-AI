@@ -84,7 +84,9 @@ UI, API, durable worker, private AI adapters, CPU locks, container definitions a
 CI configuration are implemented. Live Supabase schema/RLS, real JWT/API access and
 private Storage security probes now pass; temporary users/objects were cleaned up
 and SQL authorization fixtures were rolled back. These checks did not process a PDF.
-GPU Qwen embeddings, hosted VLM, multi-connection job races, Docker image builds and
+Real Qwen embeddings and 20-page LL retrieval now have user-executed free T4 evidence
+with locally verified private reports; see [results](../evaluation/colab-results.md).
+Production GPU ingestion, hosted VLM, multi-connection job races, Docker image builds and
 deployed smoke checks remain unverified. CPU image builds were attempted after starting Docker Desktop, but failed
 on its internal storage I/O/read-only filesystem; a disposable PostgreSQL image pull
 failed too. The first real handwritten AVL milestone remains pending. See

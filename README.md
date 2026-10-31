@@ -3,12 +3,14 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: live Supabase/API and Colab T4 FP16 smoke verified; semantic retrieval pending.** The Next.js workspace,
+**Status: live Supabase/API and real 20-page Colab T4 retrieval verified; VLM/citation milestone pending.** The Next.js workspace,
 FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
 configuration are implemented. Live PostgreSQL/schema/RLS, private Storage, real JWTs
 and authenticated API requests have passed checks. The user has verified real pinned
-Qwen image/query embeddings on a free T4 for one page. Full-document semantic retrieval,
-hosted VLM calls and the handwritten AVL milestone remain unrun. See [implementation evidence](docs/implementation-status.md).
+Qwen visual retrieval on a free T4: 20 pages, 2048 dimensions, LL page 7 at rank 1
+(0.412353 similarity). One LL question is labelled; four other queries remain unevaluated.
+Hosted VLM answers and application citations remain untested. See
+[verified retrieval evidence](evaluation/colab-results.md) and [implementation evidence](docs/implementation-status.md).
 
 ## Repository
 
@@ -94,15 +96,16 @@ Use an actual PDF containing handwritten AVL tree diagrams:
 
 `Upload -> Render -> Qwen visual embeddings -> FAISS rotation retrieval -> image-grounded answer -> clicked PDF citation`
 
-The private PDF and page-level expected answers have not been supplied. Follow
-[evaluation instructions](evaluation/README.md); record real evidence and report this
-milestone pending until the entire workflow runs. Fixture/UI tests cannot substitute.
+The permitted Advanced Trees PDF was evaluated in Colab. The matching source PDF and
+complete image/vector export are still needed locally for artifact checks. Follow
+[evaluation instructions](evaluation/README.md); the complete application milestone
+remains pending until the entire workflow runs. Fixture/UI tests cannot substitute.
 
 For the confirmed free Colab T4 environment, the [FP16 notebook](notebooks/README.md)
-now extends the successful one-page smoke to all 20 Advanced Trees pages, actual
-top-five FAISS retrieval, previews and separate page-7 LL evaluation. It preserves
-production locks and does not deploy API/worker or call a VLM. The new all-page
-semantic retrieval remains unrun until the updated notebook is executed there.
+has successfully processed all 20 Advanced Trees pages with real top-five FAISS
+retrieval and separate LL evaluation. The downloaded reports were locally verified
+and remain ignored. It preserves production locks and does not deploy API/worker or
+call a VLM. Colab FP16 artifacts must not be relabelled as production BF16 indexes.
 
 ## Before deployment
 

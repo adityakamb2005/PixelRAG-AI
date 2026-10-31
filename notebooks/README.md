@@ -14,8 +14,11 @@ profile stops instead of silently installing another Torch/CUDA build.
 The previous one-page smoke has now succeeded on the user's free T4: model load
 19.65 seconds, image embedding 3.87 seconds, query embedding 0.68 seconds, 2048-dimensional
 vectors, verified snapshot checksums and FAISS round trip. The PDF has 20 pages but
-only page one was embedded. These reference measurements are **not** results for the
-new all-page retrieval. Semantic ranks/recall and VLM answers have not yet been evaluated.
+only page one was embedded in that earlier smoke. The subsequent all-page run succeeded:
+20 pages, LL page 7 at rank 1 (0.412353), 17.303 s page embedding time, 43.454 s total
+indexing and 4.2256 GiB peak allocated memory. Only the LL query is labelled; the other
+four queries and all VLM answers remain unevaluated. See the [locally verified reports
+and next steps](../evaluation/colab-results.md); the notebook itself retains empty outputs.
 
 ## Supply the reviewed source bundle
 
