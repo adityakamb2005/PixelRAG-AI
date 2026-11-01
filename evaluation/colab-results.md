@@ -1,5 +1,9 @@
 # Verified free T4 retrieval evidence
 
+The later [isolated VLM experiment](colab-vlm-results.md) now has a locally verified
+generation report and assistant visual review. The retrieval-only measurements below
+are unchanged; application GPU/hosted inference and real clickable citations are pending.
+
 Local report verification: 2026-11-01. The user executed the real experiment on free
 Colab; this checkout validated the downloaded evidence, not a new GPU run. The raw
 reports remain in ignored `.local/evaluation/colab/`. Four downloaded evaluation

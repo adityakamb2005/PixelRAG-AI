@@ -1,0 +1,194 @@
+"""Verify and preserve private Colab generation evidence; never publish application state."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "notebooks"), str(ROOT / "services/ai/src")]
+import colab_vlm as experiment
+from pixelrag_ai.vlm import SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_V1, SYSTEM_PROMPT_VERSION
+
+evidence = experiment.evidence_module()
+EvidenceError = evidence.EvidenceError
+require = evidence.require
+MEMORY_KEYS = {"free_gib", "total_gib", "allocated_gib", "reserved_gib",
+               "peak_allocated_gib", "peak_reserved_gib"}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def finite(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def memory(value: dict) -> None:
+    require(isinstance(value, dict) and set(value) == MEMORY_KEYS, "invalid_gpu_memory_fields")
+    require(all(finite(number) for number in value.values()), "invalid_gpu_memory_number")
+    require(value["total_gib"] > 0 and value["free_gib"] <= value["total_gib"]
+            and value["allocated_gib"] <= value["reserved_gib"] <= value["total_gib"]
+            and value["allocated_gib"] <= value["peak_allocated_gib"] <= value["peak_reserved_gib"]
+            and value["reserved_gib"] <= value["peak_reserved_gib"] <= value["total_gib"],
+            "inconsistent_gpu_memory")
+    require(value["free_gib"] + value["reserved_gib"] <= value["total_gib"] + 0.001,
+            "inconsistent_gpu_memory")
+
+
+def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
+    report = evidence.parse(data)
+    _, source = experiment.select_source(inputs, pages)
+    pdf_bytes = evidence.read_bounded(pdf, 52_428_800)
+    require(pdf_bytes.startswith(b"%PDF-") and sha(pdf_bytes) == source["pdf_sha256"], "source_pdf_checksum_mismatch")
+    try:
+        require(type(report["schema_version"]) is int and report["schema_version"] == 1,
+                "generation_schema_mismatch")
+        require(report["profile"] == experiment.PROFILE and report["completed"] is True
+                and report["output_contract_valid"] is True, "incomplete_generation")
+        for flag in ("production_pipeline_verified", "hosted_vlm_verified", "clickable_citations_verified",
+                     "production_configuration_changed"):
+            require(report[flag] is False, "invalid_experiment_scope")
+        require(report["human_grounding_review"] == "pending", "raw_review_status_changed")
+        require(evidence.canonical(report["source"]) == evidence.canonical(source), "generation_source_mismatch")
+        model = experiment.pin()
+        require(report["model_id"] == model["model_id"] and report["model_revision"] == model["revision"]
+                and report["snapshot"]["revision"] == model["revision"]
+                and type(report["snapshot"]["verified_files"]) is int
+                and report["snapshot"]["verified_files"] == len(model["files"]), "generation_model_pin_mismatch")
+        # The first export hashed CRLF bytes on Windows. Check exact LF/CRLF byte
+        # representations of the same reviewed manifest, never arbitrary reformatted JSON.
+        manifest = (ROOT / "notebooks/vlm-model-pin.json").read_bytes().replace(b"\r\n", b"\n")
+        variants = {sha(manifest): "LF", sha(manifest.replace(b"\n", b"\r\n")): "CRLF"}
+        require(report["model_pin_sha256"] in variants, "generation_manifest_hash_mismatch")
+        require(report["selected_dtype"] == "float16" and report["attention"] == "sdpa", "generation_precision_mismatch")
+        runtime = report["runtime"]
+        require(runtime["profile"] == "colab-t4-fp16-v1"
+                and re.fullmatch(r"3\.13\.\d+", runtime["python"]) is not None
+                and runtime["torch"] == "2.11.0+cu130" and runtime["torchvision"] == "0.26.0+cu130"
+                and runtime["cuda"] == "13.0" and runtime["gpu"] in ("Tesla T4", "NVIDIA Tesla T4")
+                and runtime["compute_capability"] == [7, 5] and runtime["selected_dtype"] == "float16"
+                and runtime["native_bf16_tensor_cores"] is False
+                and runtime["production_python_312_profile_validated"] is False,
+                "generation_runtime_mismatch")
+        require(type(runtime["minimum_free_gib"]) in (int, float)
+                and runtime["minimum_free_gib"] == 10.0, "generation_memory_preflight_mismatch")
+        lock = (ROOT / "notebooks/deps/colab-t4-py313.lock").read_text()
+        versions = {name.lower(): version for name, version in re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", lock)}
+        require(report["packages"] == {name: versions[name.lower()] for name in
+                ("transformers", "huggingface-hub", "safetensors", "Pillow")}, "generation_packages_mismatch")
+        memory(runtime["memory"])
+        require(runtime["memory"]["free_gib"] >= runtime["minimum_free_gib"], "generation_memory_preflight_failed")
+        for name in ("model_load", "generation"):
+            stage = report[name]
+            require(finite(stage["wall_seconds"]) and stage["wall_seconds"] > 0, "invalid_generation_timing")
+            for point in ("memory_before", "memory_after"):
+                memory(stage[point])
+                require(stage[point]["total_gib"] == runtime["memory"]["total_gib"], "gpu_device_memory_changed")
+        require(report["model_load"]["memory_before"]["free_gib"] >= runtime["minimum_free_gib"],
+                "generation_memory_preflight_failed")
+        tokens = report["token_usage"]
+        require(type(tokens["input_tokens"]) is int and 0 < tokens["input_tokens"] <= 4096
+                and type(tokens["generated_tokens"]) is int
+                and 0 < tokens["generated_tokens"] <= tokens["max_new_tokens"]
+                and type(tokens["max_new_tokens"]) is int and tokens["max_new_tokens"] == experiment.MAX_NEW_TOKENS
+                and tokens["eos_reached"] is True, "invalid_generation_tokens_or_stop")
+        grid = tokens["image_grid_thw"]
+        require(isinstance(grid, list) and len(grid) == 3
+                and all(type(value) is int and value > 0 for value in grid)
+                and grid[0] == 1 and grid[1] % 2 == grid[2] % 2 == 0, "invalid_generation_image_grid")
+        area = math.prod(grid) * 16 * 16
+        require(type(tokens["processed_image_pixels"]) is int and tokens["processed_image_pixels"] == area
+                and type(tokens["max_image_pixels"]) is int
+                and tokens["max_image_pixels"] == experiment.MAX_PIXELS and area <= experiment.MAX_PIXELS,
+                "invalid_generation_image_budget")
+        require(isinstance(report["raw_output"], str) and len(report["raw_output"]) <= 16000,
+                "invalid_generation_output")
+        answer = experiment.validate_answer(report["raw_output"], source, True)
+        require(evidence.canonical(answer.model_dump(mode="json")) == evidence.canonical(report["answer"]),
+                "generation_answer_changed")
+        old_sha = sha(SYSTEM_PROMPT_V1.encode())
+        if "prompt" in report:
+            prompt = report["prompt"]
+            require(prompt in ({"version": "visual-grounding-v1", "sha256": old_sha},
+                               {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256}),
+                    "generation_prompt_mismatch")
+            attribution = {**prompt, "basis": "recorded_in_report"}
+        else:
+            attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
+                           "basis": "inferred_from_451338c_not_recorded_in_report"}
+    except EvidenceError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, experiment.ProbeError):
+        raise EvidenceError("invalid_generation_report_structure") from None
+    return {
+        "generation_report_sha256": sha(data), "generation_report_consistent": True,
+        "source_pdf_and_image_verified_locally": True,
+        "execution_provenance": "user-confirmed Colab execution; local report consistency and source checks",
+        "inference_executed_by_importer": False, "snapshot_bytes_verified_locally": False,
+        "model_manifest_byte_variant": variants[report["model_pin_sha256"]], "prompt_attribution": attribution,
+        "production_pipeline_verified": False, "hosted_vlm_verified": False,
+        "clickable_citations_verified": False, "human_grounding_review": "pending",
+        "summary": {"model_id": report["model_id"], "model_revision": report["model_revision"],
+                    "precision": report["selected_dtype"], "page_number": source["page_number"],
+                    "row": source["row"], "citation_scope": source["citation_scope"],
+                    "answer_contract_valid": True, "model_load_seconds": report["model_load"]["wall_seconds"],
+                    "generation_seconds": report["generation"]["wall_seconds"],
+                    "generated_tokens": tokens["generated_tokens"],
+                    "peak_allocated_gpu_gib": max(report[name]["memory_after"]["peak_allocated_gib"]
+                                                   for name in ("model_load", "generation")),
+                    "peak_reserved_gpu_gib": max(report[name]["memory_after"]["peak_reserved_gib"]
+                                                  for name in ("model_load", "generation"))},
+    }
+
+
+def import_report(path: Path, inputs: Path, pages: Path, pdf: Path, destination: Path) -> dict:
+    private = (ROOT / ".local/evaluation").resolve()
+    require(destination.resolve().is_relative_to(private), "destination_must_be_private_local_evaluation")
+    data = evidence.read_bounded(path, 5_000_000)
+    receipt = verify(data, inputs, pages, pdf)
+    target = destination / receipt["generation_report_sha256"]
+    require(not target.is_symlink() and target.resolve().is_relative_to(private), "unsafe_generation_destination")
+    payloads = {"generation.json": data,
+                "verification.json": (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode()}
+    for name, value in payloads.items():
+        output = target / name
+        require(not output.is_symlink(), "unsafe_generation_destination")
+        require(not output.exists() or evidence.read_bounded(output, 5_000_000) == value,
+                "refusing_to_overwrite_generation_evidence")
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name, value in payloads.items():
+        output = target / name
+        if not output.exists():
+            with output.open("xb") as stream:
+                stream.write(value)
+    return {**receipt, "private_directory": str(target.resolve())}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    base = ROOT / ".local/evaluation/colab"
+    parser.add_argument("--generation", type=Path, required=True)
+    parser.add_argument("--inputs", type=Path, default=base)
+    parser.add_argument("--pages", type=Path, default=base / "pdf-preflight/pages")
+    parser.add_argument("--pdf", type=Path, default=ROOT.with_name(ROOT.name + ".local") / "evaluation/colab/advanced-trees.pdf")
+    parser.add_argument("--destination", type=Path, default=base / "vlm")
+    args = parser.parse_args()
+    try:
+        receipt = import_report(args.generation, args.inputs, args.pages, args.pdf, args.destination)
+    except (EvidenceError, OSError, experiment.ProbeError) as exc:
+        code = str(exc) if isinstance(exc, (EvidenceError, experiment.ProbeError)) else "generation_file_io_failed"
+        print(json.dumps({"verified": False, "code": code, "inference_executed_by_importer": False}))
+        raise SystemExit(1) from None
+    print(json.dumps({"verified": True, "summary": receipt["summary"],
+                      "private_directory": receipt["private_directory"],
+                      "human_grounding_review": "pending", "production_pipeline_verified": False}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

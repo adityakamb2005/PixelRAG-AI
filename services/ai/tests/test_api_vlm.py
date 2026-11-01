@@ -1,7 +1,8 @@
 from dataclasses import replace
 import base64
+import hashlib
 import json
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi.testclient import TestClient
 import httpx
@@ -12,7 +13,7 @@ from pixelrag_ai.config import Settings
 from pixelrag_ai.errors import EngineError
 from pixelrag_ai.main import create_app
 from pixelrag_ai.models import AnswerRequest, RetrieveRequest, StorageRef
-from pixelrag_ai.vlm import HostedVLM
+from pixelrag_ai.vlm import HostedVLM, SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_V1, SYSTEM_PROMPT_VERSION
 from test_engine import OWNER, setup_engine
 
 
@@ -74,6 +75,96 @@ def test_mock_provider_receives_actual_rendered_image_and_validates_citation(set
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"content": "Fixture provider response, not live inference.", "answer_status": "grounded", "citation_ids": [str(request.sources[0].id)]})}}]})
     answer = HostedVLM(settings, engine, httpx.MockTransport(provider)).answer(request)
     assert answer.citation_ids == [request.sources[0].id]
+
+
+def test_prompt_preserves_authentic_v1_evidence_and_versions_new_grounding_instructions():
+    assert hashlib.sha256(SYSTEM_PROMPT_V1.encode("utf-8")).hexdigest() == "a41305e4c9ab0ebb6161e529e70bcc04e24a8f44a6ecf1251b2b2a96b7821e65"
+    assert SYSTEM_PROMPT_VERSION == "visual-grounding-v2"
+    assert SYSTEM_PROMPT != SYSTEM_PROMPT_V1
+    assert SYSTEM_PROMPT_SHA256 == hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("citation", [uuid4(), uuid5(NAMESPACE_URL, "fixture-live-authorized-source")])
+def test_mock_qwen_openai_response_uses_live_allowed_source_regardless_of_uuid_version(setup_engine, citation):
+    """Protocol fixture only: no Qwen server or generation is executed."""
+    engine, request, settings = answer_fixture(setup_engine)
+    request = request.model_copy(update={"sources": [request.sources[0].model_copy(update={"id": citation})]})
+    settings = replace(settings, vlm_model="Qwen/Qwen3-VL-2B-Instruct")
+    def provider(http_request):
+        payload = json.loads(http_request.content)
+        assert payload["model"] == "Qwen/Qwen3-VL-2B-Instruct"
+        assert payload["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+        assert payload["temperature"] == 0 and payload["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json={
+            "id": "chatcmpl-protocol-fixture", "object": "chat.completion", "created": 0,
+            "model": payload["model"], "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps({"content": "Protocol fixture; no model inference.",
+                "answer_status": "grounded", "citation_ids": [str(citation)]}), "refusal": None}}],
+            "usage": {"prompt_tokens": 32, "completion_tokens": 24, "total_tokens": 56},
+        })
+    answer = HostedVLM(settings, engine, httpx.MockTransport(provider)).answer(request)
+    assert answer.model == settings.vlm_model and answer.citation_ids == [citation]
+
+
+def test_mock_experiment_citation_is_rejected_when_absent_from_live_sources(setup_engine):
+    engine, request, settings = answer_fixture(setup_engine)
+    experiment_id = uuid5(NAMESPACE_URL, "pixelrag:colab-evaluation:fixture-pdf:page:1")
+    assert experiment_id not in {source.id for source in request.sources}
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [{
+        "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({
+            "content": "Protocol fixture; no model inference.", "answer_status": "grounded",
+            "citation_ids": [str(experiment_id)]})}}]}))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+
+
+@pytest.mark.parametrize("field", ["content", "answer_status", "citation_ids"])
+def test_mock_provider_duplicate_answer_keys_are_rejected(setup_engine, field):
+    engine, request, settings = answer_fixture(setup_engine)
+    fields = {"content": "PRIVATE fixture", "answer_status": "grounded", "citation_ids": [str(request.sources[0].id)]}
+    content = "{" + ",".join(json.dumps(key) + ":" + json.dumps(value) for key, value in fields.items())
+    content += "," + json.dumps(field) + ":" + json.dumps(fields[field]) + "}"
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response" and "PRIVATE" not in str(error.value)
+
+
+def test_mock_provider_duplicate_envelope_keys_are_rejected(setup_engine):
+    engine, request, settings = answer_fixture(setup_engine)
+    choices = [{"message": {"content": json.dumps({"content": "Fixture only.", "answer_status": "grounded",
+                                                 "citation_ids": [str(request.sources[0].id)]})}}]
+    envelope = '{"choices":[],"choices":' + json.dumps(choices) + "}"
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, content=envelope))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+
+
+@pytest.mark.parametrize("content", [" ", "\t\r\n", "\u2003"])
+@pytest.mark.parametrize("status", ["grounded", "insufficient_evidence"])
+def test_mock_provider_whitespace_answers_are_rejected(setup_engine, content, status):
+    engine, request, settings = answer_fixture(setup_engine)
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+        "content": content, "answer_status": status,
+        "citation_ids": [str(request.sources[0].id)] if status == "grounded" else []})}}]}))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_mock_provider_nonstandard_json_constants_are_rejected(setup_engine, constant):
+    engine, request, settings = answer_fixture(setup_engine)
+    # Even otherwise ignored envelope metadata must be valid JSON.
+    envelope = json.dumps({"choices": [{"message": {"content": json.dumps({"content": "Fixture only.",
+        "answer_status": "grounded", "citation_ids": [str(request.sources[0].id)]})}}]})
+    envelope = envelope[:-1] + ',"unused":' + constant + "}"
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, content=envelope))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
 
 
 @pytest.mark.parametrize("base", [

@@ -1,6 +1,8 @@
 # Free interactive VLM experiment
 
-Prepared 2026-11-01. **Generation has not run.** The recommended next experiment is
+Updated 2026-11-01. **The first genuine generation report is locally verified**;
+see [measurements and assistant grounding review](../evaluation/colab-vlm-results.md).
+The revised grounding prompt remains untested on GPU. The repeat experiment uses
 Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, consuming
 the actual LL rank-one retrieved image. This is separate development evidence. The
 pinned embedding model, production hosted-VLM interface, private deployment, queue,
@@ -48,7 +50,8 @@ access. Download private evidence before the ephemeral VM disappears.
   FP16 parameters alone are approximately 3.96 GiB, not the total runtime requirement.
   Allow 12 GiB free disk, normal Colab host RAM and at least 10 GiB free GPU memory
   immediately before loading. This is a conservative preparation threshold;
-  generation fit, peak memory and latency remain unmeasured.
+  the first real run recorded 4.403 GiB peak allocated memory and 11.051244 seconds
+  for generation. Keep the threshold; revised-prompt behavior is unmeasured.
 - Reuse the existing 31-package hash-pinned Python 3.13 experiment profile, system
   Torch 2.11.0+cu130 and torchvision 0.26.0+cu130. Changed runtime versions fail
   closed. Production Python 3.12/cu129 locks are untouched.
@@ -105,6 +108,8 @@ no keys, account purchases or hosted-provider configuration are required.
 The private report records PDF/report/PNG hashes, selected rank/row/page, an
 experiment-only citation UUID, both model revisions, runtime, pin hash, FP16/SDPA,
 load/generation wall times, GPU counters, processed image grid, tokens and raw output.
+New reports record grounding prompt version/SHA-256; these fields are not added
+retroactively to the unchanged first report.
 It reuses the production grounding prompt and `AnswerResponse` schema. Unknown or
 duplicate citations, invalid citation/status combinations, duplicate JSON keys,
 fenced prose, missing EOS/truncation and nonfinite logits fail closed. Raw output is

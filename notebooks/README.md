@@ -3,8 +3,9 @@
 For the next, separate grounded-generation experiment, use
 [pixelrag_colab_vlm.ipynb](pixelrag_colab_vlm.ipynb) and the
 [free VLM runbook](../docs/free-vlm-experiment.md). It consumes the verified LL
-rank-one page image with a pinned open-weight VLM inside interactive Colab. Generation
-is still unrun; the production embedding model and hosted-VLM interface are unchanged.
+rank-one page image with a pinned open-weight VLM inside interactive Colab. The first
+real generation report is [locally verified](../evaluation/colab-vlm-results.md);
+the revised grounding prompt remains untested on GPU. Production interfaces are unchanged.
 
 Open [pixelrag_colab_t4.ipynb](pixelrag_colab_t4.ipynb) in Google Colab using
 **File → Upload notebook**, select **Runtime → Change runtime type → T4 GPU**,

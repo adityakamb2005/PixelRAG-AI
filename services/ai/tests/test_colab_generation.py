@@ -1,0 +1,172 @@
+"""CPU evidence-import tests; all generated answers/measurements here are synthetic."""
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from test_colab_vlm import inputs, load_script
+
+generation = load_script("import-colab-generation")
+experiment = generation.experiment
+
+
+def encoded(value):
+    return (json.dumps(value, indent=2) + "\n").encode()
+
+
+@pytest.fixture
+def example(inputs, tmp_path):
+    _, source = experiment.select_source(inputs)
+    pdf = tmp_path / "original.pdf"
+    pdf.write_bytes(b"%PDF-synthetic identity only")
+    current = {"free_gib": 10.0, "total_gib": 14.5, "allocated_gib": 4.0,
+               "reserved_gib": 4.2, "peak_allocated_gib": 4.1, "peak_reserved_gib": 4.2}
+    stage = {"wall_seconds": 1.0, "memory_before": dict(current), "memory_after": dict(current)}
+    raw = json.dumps({"content": "Synthetic evidence-parser fixture, never a model answer.",
+                      "answer_status": "grounded", "citation_ids": [source["citation_id"]]})
+    report = {
+        "schema_version": 1, "profile": experiment.PROFILE, "completed": True,
+        "production_pipeline_verified": False, "hosted_vlm_verified": False,
+        "clickable_citations_verified": False, "production_configuration_changed": False,
+        "human_grounding_review": "pending", "source": source,
+        "model_id": experiment.pin()["model_id"], "model_revision": experiment.pin()["revision"],
+        "snapshot": {"revision": experiment.pin()["revision"], "verified_files": 11},
+        "model_pin_sha256": experiment.digest(experiment.ROOT / "notebooks/vlm-model-pin.json"),
+        "selected_dtype": "float16", "attention": "sdpa",
+        "packages": {"transformers": "4.57.1", "huggingface-hub": "0.36.2",
+                     "safetensors": "0.8.0", "Pillow": "11.2.1"},
+        "runtime": {"profile": "colab-t4-fp16-v1", "python": "3.13.16", "torch": "2.11.0+cu130",
+                    "torchvision": "0.26.0+cu130", "cuda": "13.0", "gpu": "Tesla T4",
+                    "compute_capability": [7, 5], "selected_dtype": "float16",
+                    "native_bf16_tensor_cores": False, "production_python_312_profile_validated": False,
+                    "minimum_free_gib": 10.0, "memory": dict(current)},
+        "model_load": copy.deepcopy(stage), "generation": copy.deepcopy(stage),
+        "token_usage": {"input_tokens": 900, "generated_tokens": 100, "max_new_tokens": 512,
+                        "eos_reached": True, "image_grid_thw": [1, 32, 32],
+                        "processed_image_pixels": 262144, "max_image_pixels": 1048576},
+        "raw_output": raw,
+        "answer": experiment.validate_answer(raw, source, True).model_dump(mode="json"),
+        "output_contract_valid": True,
+    }
+    return report, pdf
+
+
+def verify(report, pdf, inputs):
+    return generation.verify(encoded(report), inputs, inputs / "pages", pdf)
+
+
+def test_consistent_report_is_bound_to_actual_ranking_and_does_not_upgrade_scope(inputs, example):
+    report, pdf = example
+    receipt = verify(report, pdf, inputs)
+    assert receipt["summary"]["page_number"] == 12  # Source fixture's real top-one; not LL label 7.
+    assert receipt["summary"]["answer_contract_valid"] is True
+    assert receipt["source_pdf_and_image_verified_locally"] is True
+    assert receipt["snapshot_bytes_verified_locally"] is False
+    assert receipt["production_pipeline_verified"] is False
+    assert receipt["inference_executed_by_importer"] is False
+    assert receipt["human_grounding_review"] == "pending"
+    assert receipt["prompt_attribution"]["basis"].startswith("inferred_from_451338c")
+
+
+@pytest.mark.parametrize("case", [
+    "model", "snapshot", "manifest", "embedding", "pdf", "image", "page", "row", "rank", "score",
+    "citation_scope", "citation_id", "answer", "raw_unknown_citation", "production", "hosted", "clicked",
+    "configuration", "human_review", "timing_negative", "timing_boolean", "memory_negative", "memory_peak",
+    "memory_total", "low_memory", "dtype", "torch", "python", "packages", "tokens_boolean", "tokens_limit",
+    "tokens_zero", "truncation", "grid_boolean", "grid_video", "grid_odd", "grid_area", "image_limit", "prompt",
+])
+def test_tampered_metadata_or_answer_fails_without_import(inputs, example, case):
+    report, pdf = example
+    if case == "model": report["model_revision"] = "0" * 40
+    elif case == "snapshot": report["snapshot"]["verified_files"] = True
+    elif case == "manifest": report["model_pin_sha256"] = "0" * 64
+    elif case == "embedding": report["source"]["embedding_model_revision"] = "0" * 40
+    elif case == "pdf": report["source"]["pdf_sha256"] = "0" * 64
+    elif case == "image": report["source"]["image"]["sha256"] = "0" * 64
+    elif case in ("page", "row", "rank", "score"):
+        key = {"page": "page_number", "row": "row", "rank": "rank", "score": "score"}[case]
+        report["source"][key] = 7
+    elif case in ("citation_scope", "citation_id"): report["source"][case] = "invented-experiment-authority"
+    elif case == "answer": report["answer"]["content"] = "manually replaced answer"
+    elif case == "raw_unknown_citation":
+        value = json.loads(report["raw_output"])
+        value["citation_ids"] = ["11111111-1111-4111-8111-111111111111"]
+        report["raw_output"] = json.dumps(value)
+    elif case in ("production", "hosted", "clicked", "configuration"):
+        key = {"production": "production_pipeline_verified", "hosted": "hosted_vlm_verified",
+               "clicked": "clickable_citations_verified", "configuration": "production_configuration_changed"}[case]
+        report[key] = True
+    elif case == "human_review": report["human_grounding_review"] = "passed"
+    elif case == "timing_negative": report["generation"]["wall_seconds"] = -1
+    elif case == "timing_boolean": report["generation"]["wall_seconds"] = True
+    elif case == "memory_negative": report["generation"]["memory_after"]["free_gib"] = -1
+    elif case == "memory_peak": report["generation"]["memory_after"]["peak_allocated_gib"] = 2
+    elif case == "memory_total": report["generation"]["memory_after"]["total_gib"] = 16
+    elif case == "low_memory": report["model_load"]["memory_before"]["free_gib"] = 9
+    elif case == "dtype": report["selected_dtype"] = "bfloat16"
+    elif case in ("torch", "python"): report["runtime"][case] = "changed"
+    elif case == "packages": report["packages"]["transformers"] = "unreviewed"
+    elif case == "tokens_boolean": report["token_usage"]["generated_tokens"] = True
+    elif case == "tokens_limit": report["token_usage"]["generated_tokens"] = 513
+    elif case == "tokens_zero": report["token_usage"]["generated_tokens"] = 0
+    elif case == "truncation": report["token_usage"]["eos_reached"] = False
+    elif case == "grid_boolean": report["token_usage"]["image_grid_thw"][0] = True
+    elif case == "grid_video": report["token_usage"]["image_grid_thw"][0] = 2
+    elif case == "grid_odd": report["token_usage"]["image_grid_thw"][1] = 31
+    elif case == "grid_area": report["token_usage"]["processed_image_pixels"] += 1
+    elif case == "image_limit": report["token_usage"]["max_image_pixels"] *= 2
+    elif case == "prompt": report["prompt"] = {"version": "unreviewed", "sha256": "0" * 64}
+    with pytest.raises(generation.EvidenceError):
+        verify(report, pdf, inputs)
+
+
+def test_pdf_bytes_must_match_before_any_private_import(inputs, example):
+    report, pdf = example
+    pdf.write_bytes(b"%PDF-different content")
+    with pytest.raises(generation.EvidenceError, match="source_pdf_checksum_mismatch"):
+        verify(report, pdf, inputs)
+
+
+def test_prompt_metadata_and_line_endings_preserve_historical_manifest_identity(inputs, example):
+    report, pdf = example
+    report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
+    manifest = (generation.ROOT / "notebooks/vlm-model-pin.json").read_bytes().replace(b"\r\n", b"\n")
+    for data, variant in [(manifest, "LF"), (manifest.replace(b"\n", b"\r\n"), "CRLF")]:
+        report["model_pin_sha256"] = generation.sha(data)
+        receipt = verify(report, pdf, inputs)
+        assert receipt["model_manifest_byte_variant"] == variant
+        assert receipt["prompt_attribution"]["basis"] == "recorded_in_report"
+
+
+def test_import_preserves_bytes_and_refuses_overwrites_or_public_destinations(inputs, example, tmp_path, monkeypatch):
+    report, pdf = example
+    source = tmp_path / "download.json"
+    data = encoded(report)
+    source.write_bytes(data)
+    # Only the output policy root changes in this test, never source/model-pin verification.
+    fake_root = tmp_path / "checkout"
+    monkeypatch.setattr(generation, "ROOT", fake_root)
+    monkeypatch.setattr(generation, "verify", lambda *args: {"generation_report_sha256": generation.sha(data)})
+    with pytest.raises(generation.EvidenceError, match="private_local_evaluation"):
+        generation.import_report(source, inputs, inputs / "pages", pdf, tmp_path / "public")
+    destination = fake_root / ".local/evaluation/vlm"
+    receipt = generation.import_report(source, inputs, inputs / "pages", pdf, destination)
+    saved = Path(receipt["private_directory"]) / "generation.json"
+    assert saved.read_bytes() == data
+    assert generation.import_report(source, inputs, inputs / "pages", pdf, destination) == receipt
+    saved.write_bytes(b"different prior evidence")
+    with pytest.raises(generation.EvidenceError, match="refusing_to_overwrite"):
+        generation.import_report(source, inputs, inputs / "pages", pdf, destination)
+    assert saved.read_bytes() == b"different prior evidence"
+
+
+def test_bad_private_report_cli_has_safe_errors_and_no_content_leak(tmp_path):
+    path = tmp_path / "generation.json"
+    path.write_text('{"PRIVATE ANSWER": NaN}')
+    result = subprocess.run([sys.executable, str(generation.ROOT / "scripts/import-colab-generation.py"),
+                             "--generation", str(path)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and "PRIVATE ANSWER" not in result.stdout + result.stderr
+    assert json.loads(result.stdout)["verified"] is False

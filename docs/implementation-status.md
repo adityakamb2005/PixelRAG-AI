@@ -1,14 +1,54 @@
 # PixelRAG integration evidence
 
 Latest evidence update: 2026-11-01 (Asia/Calcutta). **Live Supabase/API and real free
-T4 visual retrieval are verified. Hosted VLM answers and the complete application
+T4 visual retrieval and isolated VLM generation are verified. Hosted application answers and the complete application
 PDF-to-citation milestone remain untested. No public deployment was performed.** Existing architecture, UI,
 migrations, dependency versions and earlier commits were preserved.
 
 The dated sections below retain earlier checkpoints. The latest retrieval evidence
 and current handoff are recorded at the end and in [Colab results](../evaluation/colab-results.md).
 
-## Separate free VLM experiment preparation (2026-11-01)
+## Genuine VLM report and grounding review (2026-11-01)
+
+The [first real VLM report](../evaluation/colab-vlm-results.md) was recovered from
+Downloads, verified and preserved byte-for-byte in ignored local evidence. Its model
+revision, manifest hash, original PDF/PNG hashes, actual retrieved page/row, structured
+answer, experimental citation, timings, token limits and GPU memory fields passed
+local consistency checks. A new bounded CPU render again matched all 20 source pages.
+No local GPU inference or hosted provider request was executed.
+
+The user-confirmed free T4 run loaded Qwen3-VL-2B-Instruct FP16 in 8.036826 seconds
+and generated 143 tokens in 11.051244 seconds; peak allocation was 4.403 GiB. Assistant
+visual review found a generally consistent but incomplete LL explanation: it omits
+the visible node labels, explicit right-rotation direction and before/after links.
+The raw model's grounded status remains distinct from independent human review,
+which is pending. The private raw report is unchanged.
+
+The original prompt is preserved; a versioned grounding revision asks for readable
+identifiers, relevant-figure isolation and explicit uncertainty without supplying
+expected node values or an answer. New experiment reports record prompt version/hash.
+The revised prompt has not run on GPU. Hosted compatibility tests use explicit
+OpenAI-protocol fixtures for the validated model name; no endpoint/revision entitlement
+is inferred. Stricter JSON parsing rejects ambiguous keys/constants and blank answers.
+Citation regressions verify that live source membership and authenticated database
+scope, not UUID format, control persistence/signing. No architecture, HTTP contract,
+embedding pin, production lock or deployment configuration changed.
+
+### Validation for the generation report and citation boundaries
+
+| Check | Current result and scope |
+| --- | --- |
+| Root install/validate | `npm ci` and `npm run validate` passed: OpenAPI, 28 foundation/integration checks, 3 evaluator tests. |
+| API | 83 tests passed, including experimental UUID replay/source-signing denial and legitimate live UUIDv5 acceptance. |
+| AI | 279 tests passed, including 44 generation-evidence parser/import checks and Qwen-shaped protocol/strict JSON regressions. The targeted 28 notebook safety tests also passed after adding prompt-receipt coverage. Two existing third-party deprecation warnings remain. |
+| SQL runtime | 5 passed with the original private PDF, real isolated repository/worker SQL and explicit Auth/Storage/AI fixtures. No live model output or publication. |
+| Frontend | Strict types, ESLint, 31 unit tests, 3 temporary loopback browser fixture tests and production build passed. Fixture navigation is not a real application citation evaluation. |
+| Notebook/packages | Existing/new notebooks validate with empty outputs; new notebook schema passed. API 33 and AI 26 installed CPU packages pass `uv pip check`. |
+| Dependency audit | Zero runtime findings; 7 existing moderate development-tool findings, no high/critical findings. No dependency changes or major upgrades. |
+| Actual PDF/evidence | Original PDF and all 20 fresh rendered PNGs match earlier hashes; unchanged generation bytes/source mappings/answer contract verified locally. |
+| External readiness | Offline configuration inspection still identifies missing production embedding runtime/snapshot and hosted VLM configuration. V2 GPU generation, human review, private production GPU service, hosted inference and genuine clicked citations are pending. |
+
+## Separate free VLM experiment preparation (checkpoint 451338c, 2026-11-01)
 
 The next private-notes experiment is ready in
 [pixelrag_colab_vlm.ipynb](../notebooks/pixelrag_colab_vlm.ipynb), with the

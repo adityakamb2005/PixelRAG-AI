@@ -1,7 +1,7 @@
 import copy
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -236,6 +236,115 @@ async def test_unknown_citations_are_rejected_before_any_database_write():
             [],
         )
     repo.pool.acquire.assert_not_called()
+
+
+def citation_boundary_fixture():
+    """Synthetic identifiers only; neither PDF content nor an actual inference report."""
+    owner, document, version = uuid4(), uuid4(), uuid4()
+    page = uuid5(document, "page:7")
+    live_citation = uuid5(version, "live-query-source:7")
+    experimental_citation = uuid5(
+        NAMESPACE_URL, f"pixelrag:colab-evaluation:{'f' * 64}:page:7"
+    )
+    hit = {
+        "id": str(live_citation),
+        "document_id": str(document),
+        "page_id": str(page),
+        "index_version": str(version),
+        "rank": 1,
+        "page_number": 7,
+        "image": {"bucket": "page-images", "key": f"{owner}/{document}/{page}.png"},
+        "score": 0.4,
+    }
+    return owner, document, version, experimental_citation, hit
+
+
+async def test_experimental_uuid5_answer_cannot_replay_as_live_application_citation():
+    owner, _, _, experimental, hit = citation_boundary_fixture()
+    assert experimental.version == UUID(hit["id"]).version == 5
+    repo = Repository(AsyncMock())
+    with pytest.raises(ValueError, match="Invalid answer citations"):
+        await repo.complete_turn(
+            owner, uuid4(), uuid4(), uuid4(), uuid4(),
+            {"content": "Synthetic replay fixture, not a model answer.",
+             "citation_ids": [str(experimental)], "answer_status": "grounded", "model": "fixture"},
+            [hit],
+        )
+    repo.pool.acquire.assert_not_called()
+    repo.pool.execute.assert_not_called()
+
+
+async def test_authorized_live_uuid5_citation_remains_accepted():
+    owner, _, _, _, hit = citation_boundary_fixture()
+    connection, pool = MagicMock(), MagicMock()
+    connection.fetchval = AsyncMock(return_value=uuid4())
+    connection.execute = AsyncMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=connection)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    connection.transaction.return_value.__aenter__ = AsyncMock()
+    connection.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    repo = Repository(pool)
+    repo.locked_scope = AsyncMock()
+    repo.message = AsyncMock(return_value={"synthetic": True})
+    repo.finish = AsyncMock()
+    conversation, user, assistant, key = uuid4(), uuid4(), uuid4(), uuid4()
+    await repo.complete_turn(
+        owner, conversation, user, assistant, key,
+        {"content": "Synthetic live-source fixture, not a model answer.",
+         "citation_ids": [hit["id"]], "answer_status": "grounded", "model": "fixture"},
+        [hit],
+    )
+    repo.locked_scope.assert_awaited_once_with(connection, owner, conversation)
+    inserted = connection.execute.await_args.args
+    assert "insert into public.citations" in inserted[0]
+    assert inserted[1:7] == (
+        UUID(hit["id"]), assistant, conversation, owner,
+        UUID(hit["document_id"]), UUID(hit["page_id"]),
+    )
+
+
+async def test_experimental_page_uuid_requires_an_actual_owned_database_page():
+    owner, document, version, experimental, hit = citation_boundary_fixture()
+    hit["page_id"] = str(experimental)
+    hit["image"]["key"] = f"{owner}/{document}/{experimental}.png"
+    pool = AsyncMock()
+    pool.fetchrow.return_value = None
+    repo = Repository(pool)
+    with pytest.raises(ValueError, match="Source page mismatch"):
+        await repo.validate_hits(
+            owner, [{"document_id": document, "index_version": version}], [hit], 5
+        )
+    query = pool.fetchrow.await_args.args
+    assert "owner_id=$1 and document_id=$2 and id=$3" in query[0]
+    assert query[1:] == (owner, document, experimental)
+    pool.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("owned_document", [False, True])
+async def test_experimental_page_uuid_cannot_mint_a_signed_source(owned_document):
+    owner, document, _, experimental, _ = citation_boundary_fixture()
+    connection, pool, storage = MagicMock(), MagicMock(), AsyncMock()
+    connection.fetchrow = AsyncMock(side_effect=[
+        {"status": "ready", "storage_path": f"{owner}/{document}/original.pdf"}
+        if owned_document else None,
+        None,
+    ])
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=connection)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    connection.transaction.return_value.__aenter__ = AsyncMock()
+    connection.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    repo = Repository(pool)
+    with pytest.raises(APIError) as error:
+        await repo.sign_asset(owner, document, experimental, storage)
+    assert error.value.status == 404
+    storage.sign.assert_not_awaited()
+    first_query = connection.fetchrow.await_args_list[0].args
+    assert "owner_id=$1 and id=$2" in first_query[0]
+    assert first_query[1:] == (owner, document)
+    if owned_document:
+        page_query = connection.fetchrow.await_args_list[1].args
+        assert "owner_id=$1 and document_id=$2 and id=$3" in page_query[0]
+        assert page_query[1:] == (owner, document, experimental)
 
 
 async def test_retrieval_cannot_cross_owner_document_or_index():

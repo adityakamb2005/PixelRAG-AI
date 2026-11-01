@@ -170,6 +170,7 @@ def test_invalid_generation_receipt_is_private_incomplete_and_not_production(inp
     assert result["completed"] is False and result["output_contract_valid"] is False
     assert result["production_pipeline_verified"] is False and result["hosted_vlm_verified"] is False
     assert result["human_grounding_review"] == "pending" and "raw_output" in result
+    assert result["prompt"] == {"version": vlm.SYSTEM_PROMPT_VERSION, "sha256": vlm.SYSTEM_PROMPT_SHA256}
 
 
 def generation_interfaces(grid=(1, 32, 32), score=0.0):

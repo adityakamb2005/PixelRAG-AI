@@ -16,7 +16,7 @@ from PIL import Image
 from colab_t4 import ProbeError, load_fp16, measured, memory, preflight, runtime_modules
 from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file
 from pixelrag_ai.models import AnswerResponse
-from pixelrag_ai.vlm import SYSTEM_PROMPT
+from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = "colab-t4-fp16-single-page-vlm-v1"
@@ -194,6 +194,7 @@ def run(inputs: Path, snapshot: Path, output: Path) -> dict:
         "model_id": pin()["model_id"], "model_revision": pin()["revision"],
         "model_pin_sha256": digest(ROOT / "notebooks/vlm-model-pin.json"),
         "selected_dtype": "float16", "attention": "sdpa", "production_configuration_changed": False,
+        "prompt": {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256},
         "packages": {name: importlib.metadata.version(name) for name in
                      ("transformers", "huggingface-hub", "safetensors", "Pillow")},
     }

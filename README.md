@@ -3,14 +3,17 @@
 An AI visual document assistant: upload PDFs, search actual rendered page images,
 ask questions, and open cited pages with their diagrams and handwriting intact.
 
-**Status: live Supabase/API and real 20-page Colab T4 retrieval verified; VLM/citation milestone pending.** The Next.js workspace,
+**Status: live Supabase/API, real 20-page T4 retrieval and isolated T4 VLM generation verified; application citation milestone pending.** The Next.js workspace,
 FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deployment
 configuration are implemented. Live PostgreSQL/schema/RLS, private Storage, real JWTs
 and authenticated API requests have passed checks. The user has verified real pinned
 Qwen visual retrieval on a free T4: 20 pages, 2048 dimensions, LL page 7 at rank 1
 (0.412353 similarity). One LL question is labelled; four other queries remain unevaluated.
-Hosted VLM answers and application citations remain untested. See
-[verified retrieval evidence](evaluation/colab-results.md) and [implementation evidence](docs/implementation-status.md).
+The separate Qwen VLM experiment produced a valid answer/citation contract, with an
+incomplete diagram explanation in assistant visual review; independent human review
+is pending. Hosted application answers and clickable citations remain untested. See
+[retrieval evidence](evaluation/colab-results.md), [VLM evidence](evaluation/colab-vlm-results.md)
+and [implementation evidence](docs/implementation-status.md).
 
 ## Repository
 
