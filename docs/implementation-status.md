@@ -403,3 +403,69 @@ result or live VLM response was created. The next milestone remains the exact pe
 PDF through real authenticated ingestion, compatible private Qwen inference, a genuinely
 free authorized hosted VLM and manually verified original-page citations; follow
 [the application procedure](application-e2e.md).
+
+## Exact source PDF recovered and verified, 2026-11-01
+
+Starting from clean commit `dc09bbf`, hashed 31 PDF candidates in the project,
+external private sibling location and Downloads. One exact match was found under
+ignored local storage with a doubled `advanced-trees.pdf.pdf` suffix. Its SHA-256
+matches both the user-supplied fingerprint and the validated Colab source identity.
+Preserved that file and copied it without overwriting to:
+
+`A:\PixelRAG-AI.local\evaluation\colab\advanced-trees.pdf`
+
+The source is 15,297,138 bytes. Actual bounded CPU preflight passed for all 20 pages
+at 200 DPI: sequential original-page/FAISS-row mapping, dimensions and each PNG hash
+match the genuine Colab report. The external-default-path run passed independently
+with a fresh ignored output directory. The private verification receipt now confirms
+source-PDF and page-image bytes. No new inference, live upload or VLM call occurred.
+No matching original Colab FAISS/NPZ bytes/result archive was found, so local replay
+of that specific real vector index is still unverified.
+
+Fixed the offline helper's path mismatch: its PDF default now prefers the requested
+external sibling directory while retaining the earlier internal ignored canonical
+path when the external source is absent. An invalid external source fails rather
+than being masked by a legacy copy. Added four path-selection regressions. The prior
+missing-PDF CLI test also depended on the production default output being absent;
+it now selects its own unused private output path and leaves real receipts intact.
+
+Added an opt-in SQL-runtime probe for the actual private PDF. It uses the existing
+ASGI API/repository/worker code and real isolated PostgreSQL SQL to verify uploaded
+hash/size/owner path, missing-session and foreign-owner denials, durable enqueue/claim,
+and unavailable-AI retry/backoff without publishing pages or marking ready. The AI
+boundary deliberately fails and generates no embedding, index, retrieval or answer.
+Test cleanup removes its own isolated records/in-memory objects. Auth/Storage remain
+explicit test doubles, so this does not claim live Supabase/JWT/Storage validation.
+
+Ordinary SQL tests explicitly skip this private-input probe; opting in requires both
+a local PDF path and SHA-256 from verified evidence. A wrong-hash invocation was
+executed separately and failed with the expected private_pdf_checksum_mismatch code
+before upload, rather than being counted as a passing ingestion test. See the
+[runtime instructions](../tests/integration/README.md) and
+[current application procedure](application-e2e.md).
+
+The private PDF and generated images/receipts remain outside Git. Qwen/FAISS, API
+contracts, production GPU configuration, architecture and dependency locks are unchanged.
+No production ingestion job/service, public tunnel, paid resource or hosted answer
+was created. Production GPU inference and a configured permitted free VLM endpoint
+remain the next external requirements.
+
+### Validation of the recovered-input checkpoint
+
+| Check | Result and scope |
+| --- | --- |
+| Real source/preflight | SHA-256 matches user and Colab evidence; all 20 actual page PNG hashes/dimensions/mappings verified at 200 DPI. Original source preserved; verified copy outside Git. |
+| Root validation | npm ci and npm run validate passed: OpenAPI lint, 27 foundation/integration checks and 3 evaluator tests. |
+| API suite | 46 passed. |
+| AI suite | 174 passed, including nine PDF preflight/path/isolation tests; two existing third-party warnings. |
+| Ordinary SQL runtime | 4 passed, 1 private-PDF probe explicitly skipped. |
+| Opt-in real-PDF SQL runtime | 5 passed, including actual private PDF upload/ownership/queue/failure/backoff/cleanup. Auth/Storage are isolated doubles and AI only fails; no inference success claimed. |
+| Wrong-hash opt-in | Expected failed probe with private_pdf_checksum_mismatch, checked separately before upload. |
+| Frontend | API generation, TypeScript, ESLint, 31 unit tests, 3 browser fixture checks and production build passed. No UI/dependency source changes were required. |
+| Notebook/dependencies | Notebook schema/12 code-cell checks passed with empty outputs; API 33 and AI 26 installed CPU packages compatible. Production CUDA not tested. |
+| Security/configuration | Production-only web audit: zero findings. Existing legacy development-tool findings remain as previously recorded; locks unchanged. Environment inspector still reports missing/invalid embedding-service and hosted-VLM configuration. |
+
+Root npm ci passed. These checks add real PDF integrity, rendering and isolated
+ingestion/failure evidence; they do not rerun live Supabase, genuine embeddings,
+hosted answers or real browser citations. The complete application milestone remains
+pending until compatible GPU runtime and authorized free provider access are available.

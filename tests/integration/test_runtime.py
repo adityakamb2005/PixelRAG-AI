@@ -6,6 +6,8 @@ No mock embedding/provider output is real retrieval or AVL milestone evidence.
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid5
 
@@ -215,3 +217,97 @@ async def test_actual_sql_bounded_retries_and_explicit_retry_new_job(system):
     retried = await client.post(f"/v1/documents/{doc}/retry")
     assert retried.status_code == 202 and retried.json()["job"]["id"] != str(job["id"])
     assert retried.json()["job"]["attempt"] == 0
+
+
+def private_pdf_input() -> tuple[bytes, str]:
+    """Explicit opt-in only; never emit paths, raw parser errors or PDF bytes."""
+    filename = os.environ.get("PIXELRAG_RUNTIME_REAL_PDF", "")
+    expected = os.environ.get("PIXELRAG_RUNTIME_REAL_PDF_SHA256", "")
+    if not filename or re.fullmatch(r"[a-f0-9]{64}", expected) is None:
+        pytest.fail("private_pdf_configuration_invalid", pytrace=False)
+    source = Path(filename)
+    try:
+        if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 52_428_800:
+            pytest.fail("private_pdf_input_unavailable", pytrace=False)
+        with source.open("rb") as stream:
+            data = stream.read(52_428_801)
+    except OSError:
+        pytest.fail("private_pdf_input_unavailable", pytrace=False)
+    if len(data) > 52_428_800 or not data.startswith(b"%PDF-"):
+        pytest.fail("private_pdf_input_invalid", pytrace=False)
+    if hashlib.sha256(data).hexdigest() != expected:
+        pytest.fail("private_pdf_checksum_mismatch", pytrace=False)
+    return data, expected
+
+
+@pytest.mark.skipif(
+    not any(name in os.environ for name in ("PIXELRAG_RUNTIME_REAL_PDF", "PIXELRAG_RUNTIME_REAL_PDF_SHA256")),
+    reason="Private PDF runtime probe is opt-in; ordinary SQL tests are not real-PDF or inference evidence.",
+)
+async def test_real_private_pdf_owned_upload_and_unavailable_ai_retries_without_publication(system):
+    """Actual private PDF and repository SQL; Auth/Storage doubles, deliberately NO AI output."""
+    pdf, checksum = private_pdf_input()
+    pool, owner, foreign, repo, storage, mock_ai, queue, client = system
+    key = str(uuid4())
+    files = {"file": ("private-runtime-probe.pdf", pdf, "application/pdf")}
+    unauthenticated = await client.post("/v1/documents", files=files,
+        headers={"Idempotency-Key": key, "Authorization": ""})
+    assert unauthenticated.status_code == 401
+    assert storage.uploads == 0
+
+    accepted = await client.post("/v1/documents", files=files, headers={"Idempotency-Key": key})
+    assert accepted.status_code == 202
+    doc = UUID(accepted.json()["document"]["id"])
+    row = await pool.fetchrow("SELECT * FROM public.documents WHERE id=$1", doc)
+    assert row["owner_id"] == owner and row["sha256"] == checksum and row["byte_size"] == len(pdf)
+    assert row["storage_path"] == f"{owner}/{doc}/original.pdf" and row["status"] == "queued"
+    assert storage.uploads == 1 and len(storage.objects) == 1
+    stored = storage.objects[("documents", row["storage_path"])]
+    # Comparing hashes/lengths prevents assertion failures from dumping private PDF bytes.
+    assert len(stored) == len(pdf) and hashlib.sha256(stored).hexdigest() == checksum
+    for route in (f"/v1/documents/{doc}", f"/v1/documents/{doc}/content",
+                  f"/v1/documents/{doc}/jobs/latest", f"/v1/documents/{doc}/pages"):
+        assert (await client.get(route, headers={"Authorization": f"Bearer {foreign}"})).status_code == 404
+    assert (await client.post(f"/v1/documents/{doc}/retry",
+        headers={"Authorization": f"Bearer {foreign}"})).status_code == 404
+
+    job = await queue.claim()
+    assert job["owner_id"] == owner and job["document_id"] == doc and job["attempt"] == 1
+    assert job["storage_path"] == row["storage_path"] and job["sha256"] == checksum
+    assert (await client.get(f"/v1/documents/{doc}")).json()["status"] == "processing"
+
+    class UnavailableAI:
+        """A fail-closed transport boundary, not an embedding or answer simulator."""
+        def __init__(self):
+            self.calls = []
+
+        async def call(self, route, payload, timeout=90):
+            self.calls.append((route, payload))
+            raise APIError(503, "ai_unavailable", "Real GPU service is unavailable for this CPU probe.", True)
+
+    unavailable = UnavailableAI()
+    await Worker(queue, unavailable, storage).process(job)
+    assert len(unavailable.calls) == 1 and mock_ai.calls == []
+    route, payload = unavailable.calls[0]
+    assert route == "/internal/v1/indexes/build"
+    assert payload["owner_id"] == owner and payload["document_id"] == doc
+    assert payload["source"] == {"bucket": "documents", "key": row["storage_path"]}
+    assert payload["sha256"] == checksum
+    failed = await pool.fetchrow("SELECT * FROM public.documents WHERE id=$1", doc)
+    assert failed["status"] == "queued" and failed["error_code"] == "PROCESSING_FAILED"
+    assert failed["index_version"] is None and failed["pipeline_fingerprint"] is None and failed["page_count"] is None
+    pending = await pool.fetchrow("SELECT *,available_at>now() AS backed_off FROM public.processing_jobs WHERE id=$1", job["id"])
+    assert pending["status"] == "queued" and pending["attempt"] == 1 and pending["backed_off"]
+    assert pending["lease_token"] is None and pending["lease_expires_at"] is None
+    assert await queue.claim() is None
+    assert await pool.fetchval("SELECT count(*) FROM public.document_pages WHERE document_id=$1", doc) == 0
+    assert len(storage.objects) == 1 and all(bucket == "documents" for bucket, _ in storage.objects)
+    assert (await client.post("/v1/conversations", json={"document_ids": [str(doc)]})).status_code == 409
+    assert mock_ai.calls == []  # No retrieval or VLM transport was invoked.
+
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    cleanup = await queue.claim()
+    assert cleanup["kind"] == "delete"
+    await Worker(queue, unavailable, storage).process(cleanup)
+    assert len(unavailable.calls) == 1 and not storage.objects
+    assert (await client.get(f"/v1/documents/{doc}")).status_code == 404

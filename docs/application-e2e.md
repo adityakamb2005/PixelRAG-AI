@@ -6,20 +6,24 @@ architecture and production GPU configuration remain unchanged.
 
 ## Input and CPU preflight
 
-The exact permitted 20-page Advanced Trees PDF is still missing from the checked
-project/private working directories. The relevant local academic PDF candidate does
-not match the recorded source hash. Restore the original file at:
+The exact permitted 20-page Advanced Trees PDF has been recovered by SHA-256, not by
+its filename. The source had a doubled `.pdf.pdf` suffix in ignored local storage.
+It was preserved and copied to the requested external private location:
 
-`A:\PixelRAG-AI\.local\evaluation\colab\advanced-trees.pdf`
+`A:\PixelRAG-AI.local\evaluation\colab\advanced-trees.pdf`
 
-The existing `retrieval.json` and `evaluation.json` in that directory identify the
-required SHA-256 privately. Their consistency was reverified; a similarly named PDF
-is not a substitute. No original-PDF hash/render result is claimed while it is missing.
+The existing `retrieval.json` and `evaluation.json` remain in the checkout's ignored
+`.local/evaluation/colab/` directory. The PDF matches both their source hash and the
+user-supplied fingerprint. Actual bounded CPU rendering now verifies all 20 original
+page mappings, PNG dimensions and hashes against that Colab evidence. No inference ran.
+The helper prefers the external PDF location, retaining the earlier internal ignored
+path as a fallback only when the external source is absent. An invalid existing
+external source is rejected rather than silently replaced with a different copy.
 
 From the repository root with the existing locked AI CPU environment installed:
 
 ```powershell
-services/ai/.venv/Scripts/python.exe scripts/import-colab-results.py --retrieval .local/evaluation/colab/retrieval.json --evaluation .local/evaluation/colab/evaluation.json --pdf .local/evaluation/colab/advanced-trees.pdf
+services/ai/.venv/Scripts/python.exe scripts/import-colab-results.py --retrieval .local/evaluation/colab/retrieval.json --evaluation .local/evaluation/colab/evaluation.json --pdf A:/PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf
 services/ai/.venv/Scripts/python.exe scripts/verify-evaluation-pdf.py
 ```
 
@@ -31,10 +35,12 @@ loads no embedding model and cannot mark a document ready. A hash, parser or ren
 image mismatch fails; do not edit evidence to make it pass. Pin/platform differences
 in renderer output need investigation, even when the original PDF hash matches.
 
-Output must be a fresh directory under ignored `.local/evaluation/`. For a repeat:
+Output must be a fresh directory under ignored `.local/evaluation/`. Successful
+outputs are already retained locally; the helper never overwrites them. For a repeat
+choose a new directory name (the first and external-default runs already passed):
 
 ```powershell
-services/ai/.venv/Scripts/python.exe scripts/verify-evaluation-pdf.py --output .local/evaluation/colab/pdf-preflight-2
+services/ai/.venv/Scripts/python.exe scripts/verify-evaluation-pdf.py --output .local/evaluation/colab/pdf-preflight-repeat-1
 ```
 
 Keep all PDF/PNG/FAISS/NPZ/answer reports private. Full Colab artifacts are optional
@@ -107,7 +113,7 @@ account, key, entitlement or answer was created/verified during this preparation
    SQL writes as a replacement for durable jobs.
 4. Create ignored `.local/evaluation/manifest.json` using the
    [existing schema](../evaluation/avl-manifest.schema.json). Set `pdf_path` to
-   `colab/advanced-trees.pdf` and SHA-256 from the verified private report. Confirm
+   `A:/PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf` and SHA-256 from the verified private report. Confirm
    actual permission/handwriting. The known LL query is
    `Explain LL rotation using the diagram in my notes.` with human label `[7]`.
    Add human-checked expected concepts and an actually unsupported question with
@@ -155,8 +161,10 @@ account, key, entitlement or answer was created/verified during this preparation
 
 ## What is still unverified
 
-Real-PDF CPU preflight is blocked by the missing source file. Production GPU readiness,
-actual upload/worker publication with Qwen, live hosted VLM responses, answer accuracy,
+Real-PDF CPU hash/render preflight has passed for every original page. The opt-in
+[real-PDF SQL runtime probe](../tests/integration/README.md) checks owned ingestion
+and unavailable-AI retry behavior without generating artifacts or answers. Production
+GPU readiness, actual live upload/worker publication with Qwen, hosted VLM responses, answer accuracy,
 restart retrieval and actual PDF citation navigation remain pending. Ordinary service,
 SQL-runtime and browser-fixture tests exercise implementation/failure behavior; their
 test doubles do not count as real inference or end-to-end milestone evidence.

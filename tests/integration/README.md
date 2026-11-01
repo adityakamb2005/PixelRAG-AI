@@ -13,6 +13,31 @@ plus stale-lease/retry behavior. Both numbered migrations run. Single serialized
 connection and test-only immediate pool termination are wire-emulation limitations;
 real multi-connection lock/restart behavior needs real PostgreSQL integration.
 
+## Opt-in real private PDF upload/failure probe
+
+The runtime harness can additionally upload actual permitted PDF bytes through the
+ASGI API and real repository/queue SQL, checking the stored hash/size/owner path,
+missing-session/foreign-owner denials, durable job claiming, unavailable-AI backoff,
+absence of published pages/indexes, and cleanup. Its Auth and Storage boundaries remain
+explicit test doubles; the AI boundary only fails and never produces embeddings or
+answers. This is CPU ingestion/failure evidence, not live Supabase, GPU or VLM evidence.
+
+Set both values in the invoking process, using the exact SHA from already-verified
+private evaluation evidence. Do not put private content or credentials in commands:
+
+```powershell
+$env:PIXELRAG_RUNTIME_REAL_PDF='A:\PixelRAG-AI.local\evaluation\colab\advanced-trees.pdf'
+$env:PIXELRAG_RUNTIME_REAL_PDF_SHA256=(Get-Content .local/evaluation/colab/retrieval.json -Raw | ConvertFrom-Json).pdf.sha256
+npm.cmd run test:runtime
+```
+
+Neither value is a credential. The source file is read-only; PDF bytes stay in the
+local test process/temporary upload spool and in-memory Storage double. Tests compare
+hashes/lengths rather than printing byte assertions. No PDF or report is committed.
+Without these variables the additional probe is explicitly skipped. Partial, invalid,
+missing-file or mismatched-hash opt-in configuration fails instead of silently skipping.
+Remove the variables from the invoking process after the controlled run.
+
 `deployment.test.mjs` checks private ingress, privilege/resource configuration and
 locked builds. Compose syntax can be checked without a running Docker daemon.
 

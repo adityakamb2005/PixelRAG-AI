@@ -15,11 +15,14 @@ entire evaluated report to match, including unchanged raw rankings and metadata.
 Labels are never supplied to embedding or search. A failed retrieval is valid evidence;
 the importer does not require any expected page to win.
 
-These checks establish report consistency, not independent execution attestation or
-artifact integrity. `snapshot_checksums_verified` records the experiment's successful
-snapshot check; importing JSON does not rerun it. The matching original PDF, FAISS,
-NPZ and 20 PNGs were not available in the checked private locations. Their referenced
-hashes cannot yet be checked against actual bytes. No previews were re-inspected locally.
+These checks establish report consistency, not independent execution attestation.
+`snapshot_checksums_verified` records the experiment's successful snapshot check;
+importing JSON does not rerun it. The matching original PDF has since been recovered
+and copied to `A:\PixelRAG-AI.local\evaluation\colab\advanced-trees.pdf`. Its SHA and all
+20 freshly rendered PNG hashes/dimensions/mappings match the report. This is actual CPU
+input/render integrity evidence. Original Colab FAISS/NPZ bytes remain unavailable;
+their referenced hashes and real search replay are still unverified locally. No
+private page content/previews were published or added to Git.
 
 ## Actual measurements
 
@@ -80,7 +83,7 @@ publication remains blocked. Neither file represents a completed application job
 When the original PDF and extracted notebook results ZIP are available:
 
 ```powershell
-services/ai/.venv/Scripts/python.exe scripts/import-colab-results.py --retrieval .local/evaluation/colab/retrieval.json --evaluation .local/evaluation/colab/evaluation.json --artifacts .local/evaluation/colab/artifacts --pdf .local/evaluation/colab/advanced-trees.pdf
+services/ai/.venv/Scripts/python.exe scripts/import-colab-results.py --retrieval .local/evaluation/colab/retrieval.json --evaluation .local/evaluation/colab/evaluation.json --artifacts .local/evaluation/colab/artifacts --pdf A:/PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf
 ```
 
 Keep `index.faiss`, `embeddings.npz` and `pages/page-1.png` through `page-20.png` at the
@@ -91,9 +94,9 @@ The ZIP contains document-derived private images/vectors, not the original PDF.
 
 ## Next application milestone
 
-1. Recover the matching source PDF and complete private export from the interactive
-   notebook if still available. If the session has expired, rerun the unchanged notebook
-   when free compute is available and preserve each run separately.
+1. Use the recovered source PDF at the external path above. Recover the complete private
+   Colab export if still available. If the session has expired, rerun the unchanged notebook
+   when free compute is available and preserve each run separately when a replay is needed.
    The full export is needed to replay or audit that specific Colab run. Normal
    application ingestion can regenerate images/indexes from the exact original PDF;
    it does not require importing experimental vectors.

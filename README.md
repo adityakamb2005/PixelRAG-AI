@@ -96,8 +96,9 @@ Use an actual PDF containing handwritten AVL tree diagrams:
 
 `Upload -> Render -> Qwen visual embeddings -> FAISS rotation retrieval -> image-grounded answer -> clicked PDF citation`
 
-The permitted Advanced Trees PDF was evaluated in Colab. The matching source PDF and
-complete image/vector export are still needed locally for artifact checks. Follow
+The permitted Advanced Trees PDF was evaluated in Colab. Its exact source is now
+recovered and CPU hash/render verification passed for all 20 pages. The original
+FAISS/vector export is still unavailable for local replay of that experiment. Follow
 [evaluation instructions](evaluation/README.md); the complete application milestone
 remains pending until the entire workflow runs. Fixture/UI tests cannot substitute.
 The [application runbook](docs/application-e2e.md) gives the required private PDF

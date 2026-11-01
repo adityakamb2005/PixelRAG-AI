@@ -16,6 +16,17 @@ from colab_retrieval import render_pages
 from colab_t4 import ProbeError
 
 
+def default_pdf_path(root: Path) -> Path:
+    """Prefer the private sibling directory; retain the earlier ignored checkout path."""
+    external = root.with_name(root.name + ".local") / "evaluation/colab/advanced-trees.pdf"
+    legacy = root / ".local/evaluation/colab/advanced-trees.pdf"
+    for candidate in (external, legacy):
+        # An existing invalid canonical source must fail validation, not fall back.
+        if candidate.exists() or candidate.is_symlink():
+            return candidate
+    return external
+
+
 def preflight(pdf: Path, retrieval: Path, evaluation: Path, output: Path) -> dict:
     """Check exact input, then render with the existing application renderer in a subprocess."""
     private = (ROOT / ".local/evaluation").resolve()
@@ -44,7 +55,7 @@ def preflight(pdf: Path, retrieval: Path, evaluation: Path, output: Path) -> dic
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     base = ROOT / ".local/evaluation/colab"
-    parser.add_argument("--pdf", type=Path, default=base / "advanced-trees.pdf")
+    parser.add_argument("--pdf", type=Path, default=default_pdf_path(ROOT))
     parser.add_argument("--retrieval", type=Path, default=base / "retrieval.json")
     parser.add_argument("--evaluation", type=Path, default=base / "evaluation.json")
     parser.add_argument("--output", type=Path, default=base / "pdf-preflight")

@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -14,6 +15,39 @@ ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("pdf_evidence_preflight", ROOT / "scripts/verify-evaluation-pdf.py")
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
+
+
+def test_external_private_pdf_is_selected_before_legacy_copy(tmp_path):
+    root = tmp_path / "PixelRAG-AI"
+    external = tmp_path / "PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf"
+    legacy = root / ".local/evaluation/colab/advanced-trees.pdf"
+    for path in (external, legacy):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"path-selection fixture, not PDF evidence")
+    assert probe.default_pdf_path(root) == external
+
+
+def test_legacy_private_pdf_remains_supported(tmp_path):
+    root = tmp_path / "PixelRAG-AI"
+    legacy = root / ".local/evaluation/colab/advanced-trees.pdf"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"legacy path-selection fixture")
+    assert probe.default_pdf_path(root) == legacy
+
+
+def test_missing_pdf_default_reports_the_requested_external_location(tmp_path):
+    root = tmp_path / "PixelRAG-AI"
+    assert probe.default_pdf_path(root) == tmp_path / "PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf"
+
+
+def test_invalid_existing_external_source_cannot_be_masked_by_legacy_copy(tmp_path):
+    root = tmp_path / "PixelRAG-AI"
+    external = tmp_path / "PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf"
+    external.mkdir(parents=True)  # Invalid directory: caller must fail, never silently switch sources.
+    legacy = root / ".local/evaluation/colab/advanced-trees.pdf"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"legacy source")
+    assert probe.default_pdf_path(root) == external
 
 
 def prepared(tmp_path, monkeypatch):
@@ -81,9 +115,11 @@ def test_missing_permitted_pdf_cli_is_safe_and_fails(tmp_path):
     retrieval, evaluation = tmp_path / "retrieval.json", tmp_path / "evaluation.json"
     retrieval.write_bytes(raw)
     evaluation.write_bytes(evaluated)
+    output = ROOT / ".local/evaluation/preflight-test-missing" / str(uuid4())
     result = subprocess.run([sys.executable, str(ROOT / "scripts/verify-evaluation-pdf.py"),
         "--pdf", str(tmp_path / "PRIVATE-MISSING.pdf"), "--retrieval", str(retrieval),
-        "--evaluation", str(evaluation)], capture_output=True, text=True, timeout=30)
+        "--evaluation", str(evaluation), "--output", str(output)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and '"code": "original_pdf_missing"' in result.stdout
     assert "PRIVATE-MISSING" not in result.stdout + result.stderr
     assert "Traceback" not in result.stderr
+    assert not output.exists()
