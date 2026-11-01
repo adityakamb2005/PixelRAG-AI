@@ -1,12 +1,54 @@
+import asyncio
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 from .config import Settings
 from .errors import APIError
+
+
+def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("Ambiguous upstream JSON")
+        value[key] = item
+    return value
+
+
+async def bounded_json(
+    client: httpx.AsyncClient, method: str, url: str, *, maximum: int,
+    timeout: float = 30, headers: dict[str, str] | None = None, **kwargs: Any,
+) -> Any:
+    """Bound bytes while receiving, not after buffering; enforce a total deadline."""
+    async with asyncio.timeout(timeout):
+        async with client.stream(
+            method, url, headers={**(headers or {}), "Accept-Encoding": "identity"},
+            timeout=timeout, follow_redirects=False, **kwargs,
+        ) as response:
+            response.raise_for_status()
+            declared = response.headers.get("content-length")
+            if declared is not None and (not declared.isdecimal() or int(declared) > maximum):
+                raise ValueError("Upstream response exceeds size limit")
+            # The request explicitly asks for identity. Reject unexpected compression
+            # before a decoder could inflate a small malicious chunk without a bound.
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise ValueError("Unexpected upstream response encoding")
+            data = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if len(data) + len(chunk) > maximum:
+                    raise ValueError("Upstream response exceeds size limit")
+                data.extend(chunk)
+    try:
+        def invalid_constant(value: str) -> None:
+            raise ValueError("Nonfinite upstream JSON")
+        return json.loads(data, object_pairs_hook=_json_object, parse_constant=invalid_constant)
+    except (RecursionError, UnicodeError):
+        raise ValueError("Invalid upstream JSON") from None
 
 
 def scoped_key(key: str, owner: str, document: str) -> str:
@@ -37,58 +79,55 @@ class Storage:
             while data := stream.read(1024 * 1024):
                 yield data
 
-        response = await self.client.post(
-            self.base + "/object/documents/" + quote(key, safe="/"),
-            headers={
-                **self.headers,
-                "Content-Type": "application/pdf",
-                "x-upsert": "false",
-            },
-            content=chunks(),
-            timeout=120,
-        )
-        response.raise_for_status()
+        async with asyncio.timeout(120):
+            async with self.client.stream(
+                "POST", self.base + "/object/documents/" + quote(key, safe="/"),
+                headers={**self.headers, "Content-Type": "application/pdf", "x-upsert": "false"},
+                content=chunks(), timeout=120, follow_redirects=False,
+            ) as response:
+                response.raise_for_status()
 
     async def read_json(self, bucket: str, key: str) -> dict:
-        response = await self.client.get(
+        value = await bounded_json(
+            self.client, "GET",
             self.base + "/object/authenticated/" + bucket + "/" + quote(key, safe="/"),
-            headers=self.headers,
-            timeout=30,
+            headers=self.headers, timeout=30, maximum=4 * 1024 * 1024,
         )
-        response.raise_for_status()
-        if len(response.content) > 4 * 1024 * 1024:
-            raise ValueError("Manifest too large")
-        return response.json()
+        if not isinstance(value, dict):
+            raise ValueError("Invalid manifest object")
+        return value
 
     async def verify_object(
         self, bucket: str, key: str, expected_hash: str, maximum: int
     ) -> None:
         digest = hashlib.sha256()
         size = 0
-        async with self.client.stream(
-            "GET",
-            self.base + "/object/authenticated/" + bucket + "/" + quote(key, safe="/"),
-            headers=self.headers,
-            timeout=120,
-        ) as response:
-            response.raise_for_status()
-            async for data in response.aiter_bytes():
-                size += len(data)
-                if size > maximum:
-                    raise ValueError("Artifact exceeds size limit")
-                digest.update(data)
+        async with asyncio.timeout(120):
+            async with self.client.stream(
+                "GET", self.base + "/object/authenticated/" + bucket + "/" + quote(key, safe="/"),
+                headers={**self.headers, "Accept-Encoding": "identity"}, timeout=120, follow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ValueError("Unexpected artifact encoding")
+                async for data in response.aiter_bytes(chunk_size=65536):
+                    size += len(data)
+                    if size > maximum:
+                        raise ValueError("Artifact exceeds size limit")
+                    digest.update(data)
         if size == 0 or digest.hexdigest() != expected_hash:
             raise ValueError("Artifact checksum mismatch")
 
     async def sign(self, bucket: str, key: str, content_type: str) -> dict:
         ttl = self.settings.signed_url_ttl_seconds
-        response = await self.client.post(
+        value = await bounded_json(
+            self.client, "POST",
             self.base + "/object/sign/" + bucket + "/" + quote(key, safe="/"),
-            headers=self.headers,
-            json={"expiresIn": ttl},
+            headers=self.headers, json={"expiresIn": ttl}, maximum=65536,
         )
-        response.raise_for_status()
-        signed = response.json().get("signedURL", response.json().get("signedUrl"))
+        if not isinstance(value, dict):
+            raise ValueError("Invalid signing response")
+        signed = value.get("signedURL", value.get("signedUrl"))
         if (
             not isinstance(signed, str)
             or not signed.startswith("/")
@@ -104,14 +143,12 @@ class Storage:
     async def delete_keys(self, bucket: str, keys: list[str]) -> None:
         if not keys:
             return
-        response = await self.client.request(
-            "DELETE",
-            self.base + "/object/" + bucket,
-            headers=self.headers,
-            json={"prefixes": keys},
-            timeout=60,
-        )
-        response.raise_for_status()
+        async with asyncio.timeout(60):
+            async with self.client.stream(
+                "DELETE", self.base + "/object/" + bucket, headers=self.headers,
+                json={"prefixes": keys}, timeout=60, follow_redirects=False,
+            ) as response:
+                response.raise_for_status()
 
     async def purge(self, owner: str, document: str) -> None:
         prefix = f"{owner}/{document}"
@@ -121,14 +158,15 @@ class Storage:
                 path = pending.pop()
                 # Delete each page before listing again at offset zero; avoids skipped objects.
                 while True:
-                    response = await self.client.post(
+                    entries = await bounded_json(
+                        self.client, "POST",
                         self.base + "/object/list/" + bucket,
                         headers=self.headers,
                         json={"prefix": path, "limit": 100, "offset": 0},
-                        timeout=30,
+                        timeout=30, maximum=4 * 1024 * 1024,
                     )
-                    response.raise_for_status()
-                    entries = response.json()
+                    if not isinstance(entries, list) or len(entries) > 100:
+                        raise ValueError("Invalid storage listing")
                     if not entries:
                         break
                     files = []
@@ -145,13 +183,15 @@ class Storage:
     async def _purge_folder(
         self, bucket: str, prefix: str, owner: str, document: str
     ) -> None:
-        response = await self.client.post(
+        entries = await bounded_json(
+            self.client, "POST",
             self.base + "/object/list/" + bucket,
             headers=self.headers,
             json={"prefix": prefix, "limit": 1000, "offset": 0},
+            maximum=4 * 1024 * 1024,
         )
-        response.raise_for_status()
-        entries = response.json()
+        if not isinstance(entries, list) or len(entries) > 1000:
+            raise ValueError("Invalid storage listing")
         for entry in entries:
             key = scoped_key(prefix + "/" + entry["name"], owner, document)
             if entry.get("id") is None:
@@ -168,7 +208,8 @@ class AI:
 
     async def call(self, path: str, payload: dict, timeout: float = 90) -> dict:
         try:
-            response = await self.client.post(
+            value = await bounded_json(
+                self.client, "POST",
                 self.settings.ai_service_url.rstrip("/") + path,
                 headers={
                     "Authorization": "Bearer "
@@ -176,12 +217,12 @@ class AI:
                     "Content-Type": "application/json",
                 },
                 content=json.dumps(payload, default=str),
-                timeout=timeout,
-                follow_redirects=False,
+                timeout=timeout, maximum=4 * 1024 * 1024,
             )
-            response.raise_for_status()
-            return response.json()
-        except httpx.TimeoutException:
+            if not isinstance(value, dict):
+                raise ValueError("Invalid AI response object")
+            return value
+        except (httpx.TimeoutException, TimeoutError):
             raise APIError(
                 504, "ai_timeout", "The AI request timed out.", True
             ) from None

@@ -65,13 +65,22 @@ class RuntimeCORSMiddleware(CORSMiddleware):
 class BodyLimit:
     """Count bytes before multipart/JSON parsing, including chunked requests."""
 
-    def __init__(self, app, limit: int):
+    def __init__(self, app, limit: int | Callable[[], int]):
         self.app, self.limit = app, limit
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        maximum = self.limit + 65536 if scope["path"] == "/v1/documents" else 131072
+        is_upload = scope["path"] == "/v1/documents" and scope["method"] == "POST"
+        limit = self.limit() if is_upload and callable(self.limit) else self.limit
+        maximum = limit + 65536 if is_upload else 131072
+        declared = next((value.decode("latin-1") for key, value in scope["headers"]
+                         if key.lower() == b"content-length"), None)
+        if declared is not None and declared.isdecimal() and (
+            len(declared) > 20 or int(declared) > maximum
+        ):
+            error = APIError(413, "upload_too_large", "Request exceeds the size limit.")
+            return await JSONResponse(error.body(), status_code=413)(scope, receive, send)
         total = 0
         exceeded = False
         replaced = False
@@ -119,10 +128,12 @@ class OwnerRateLimit:
 
     def check(self, owner: UUID):
         now = time.monotonic()
-        if len(self.windows) > 10000:
+        if owner not in self.windows and len(self.windows) >= 10000:
             self.windows = {
                 key: entry for key, entry in self.windows.items() if now - entry[0] < 60
             }
+            if len(self.windows) >= 10000:
+                raise APIError(429, "rate_limited", "Request limit reached; retry shortly.", True)
         stamp, count = self.windows.get(owner, (now, 0))
         if now - stamp >= 60:
             stamp, count = now, 0
@@ -166,16 +177,15 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
     api = FastAPI(title="PixelRAG AI", version="0.2.0", lifespan=lifespan)
     # Config is loaded during startup to fail closed without contacting dependencies at import.
     api.add_middleware(
+        BodyLimit, limit=lambda: api.state.resources["config"].max_upload_bytes
+    )
+    api.add_middleware(
         RuntimeCORSMiddleware,
         settings=lambda: api.state.resources["config"],
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
         expose_headers=["Retry-After"],
     )
-    api.add_middleware(
-        BodyLimit, limit=settings.max_upload_bytes if settings else 52428800
-    )
-
     @api.exception_handler(APIError)
     async def api_error(request, error):
         headers = {"Retry-After": "60"} if error.status in {429, 503} else {}
@@ -422,7 +432,7 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
         r = request.app.state.resources
         try:
             return await r["repo"].sign_asset(owner, document, page, r["storage"])
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, TimeoutError):
             raise APIError(
                 502, "storage_unavailable", "Source storage is unavailable.", True
             ) from None

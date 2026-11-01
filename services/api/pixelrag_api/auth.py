@@ -7,6 +7,7 @@ import jwt
 
 from .config import Settings
 from .errors import APIError
+from .gateways import bounded_json
 
 
 class JWTVerifier:
@@ -15,7 +16,7 @@ class JWTVerifier:
     def __init__(self, settings: Settings, client: httpx.AsyncClient):
         self.settings, self.client = settings, client
         self.keys: dict[str, dict] = {}
-        self.refreshed = 0.0
+        self.refreshed: float | None = None
         self.lock = asyncio.Lock()
 
     async def verify(self, token: str) -> UUID:
@@ -25,26 +26,27 @@ class JWTVerifier:
             if algorithm not in {"RS256", "ES256"} or not isinstance(kid, str):
                 raise ValueError("Unsupported JWT")
             async with self.lock:
-                age = time.monotonic() - self.refreshed
+                age = float("inf") if self.refreshed is None else time.monotonic() - self.refreshed
                 if age > 600 or (kid not in self.keys and age > 30):
-                    response = await self.client.get(
-                        self.settings.supabase_jwks_url, timeout=10
+                    value = await bounded_json(
+                        self.client, "GET", self.settings.supabase_jwks_url,
+                        timeout=10, maximum=131072,
                     )
-                    response.raise_for_status()
-                    if len(response.content) > 131072:
-                        raise ValueError("Invalid JWKS size")
-                    keys = response.json()["keys"]
+                    keys = value["keys"]
                     if (
                         not isinstance(keys, list)
                         or len(keys) > 100
                         or any(not isinstance(key, dict) for key in keys)
                     ):
                         raise ValueError("Invalid JWKS")
+                    candidates = [key for key in keys if key.get("kty") in {"RSA", "EC"}
+                                  and key.get("use", "sig") == "sig"]
+                    if (any(not isinstance(key.get("kid"), str) for key in candidates)
+                            or len({key["kid"] for key in candidates}) != len(candidates)):
+                        raise ValueError("Ambiguous JWKS key identifiers")
                     self.keys = {
                         key["kid"]: key
-                        for key in keys
-                        if key.get("kty") in {"RSA", "EC"}
-                        and key.get("use", "sig") == "sig"
+                        for key in candidates
                     }
                     self.refreshed = time.monotonic()
                 key_data = self.keys[kid]
@@ -62,7 +64,7 @@ class JWTVerifier:
             if claims.get("role") != "authenticated":
                 raise ValueError("Not a user session")
             return UUID(claims["sub"])
-        except (ValueError, KeyError, TypeError, jwt.PyJWTError, httpx.HTTPError):
+        except (ValueError, KeyError, TypeError, OverflowError, jwt.PyJWTError, httpx.HTTPError, TimeoutError):
             raise APIError(
                 401, "unauthenticated", "A valid user session is required."
             ) from None

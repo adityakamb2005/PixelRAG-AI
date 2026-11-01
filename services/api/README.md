@@ -62,6 +62,11 @@ participate in a PostgreSQL transaction: compensate failed database commits and
 sweep orphan objects. Never enqueue an incomplete upload. Rendering enforces the
 100-page limit in an isolated worker with resource/time limits.
 
+The upload body cap uses validated startup configuration before multipart parsing,
+including chunked bodies. Oversized responses retain CORS error headers. Durable
+upload publication locks and rechecks its original reservation: a request delayed
+past stale-upload reconciliation cannot recreate a document pointing to a purged PDF.
+
 Upload and message requests require UUID `Idempotency-Key`; the database reserves
 the key and canonical request digest before expensive work. Same completed key and
 digest returns original IDs/result; different digest or an active attempt returns
@@ -78,15 +83,27 @@ The same durable queue handles job kinds `ingest` and `delete`; deletion first
 fences active ingestion and queues cleanup atomically. Cleanup never changes a
 document from deleting back to ready.
 
-Deletion immediately denies new sources. If an ingest build was active, cleanup
+Deletion immediately denies new sources. If an ingest build was recently attempted, cleanup
 is delayed `AI_BUILD_TIMEOUT_SECONDS + 60` (default 61 minutes), and the AI must share
-the configured deadline for initiating artifact writes. In-flight remote uploads can
+the configured deadline for initiating artifact writes. This includes requeued or
+failed attempts: a transport failure does not prove remote inference stopped.
+Repeated DELETE preserves an active cleanup job's lease and grace; after terminal
+cleanup failure it can enqueue a fresh capped cleanup job. In-flight remote uploads can
 finish after the grace period; repeated orphan reconciliation is still required before
 claiming complete physical erasure. Cleanup exhaustion retains a deleting tombstone
-for operator reconciliation. Prior signed URLs can remain usable until expiry.
+until explicit retry or operator reconciliation. Prior signed URLs can remain usable until expiry.
 Sources are signed under a database read lock and use `Cache-Control: no-store`.
 The worker uses conservative stages: rendering while the synchronous AI build runs,
 then indexing while completed artifacts are verified. It does not invent progress.
+Worker logs include safe stage, duration and job ID, never parser/provider exceptions.
+
+JSON responses from AI and Storage are bounded while streaming (4 MiB; signing
+responses 64 KiB), as are JWKS responses (128 KiB), with total request deadlines.
+These calls request identity encoding and reject unexpected compression before
+decoding, ambiguous JSON keys/nonfinite constants, and redirects. Artifact hashes
+are checked using bounded streams. These offline-validated safeguards still need
+target-host transport verification. The owner limiter retains at most 10,000 active
+owner windows; shared ingress/IP limits remain required for public deployment.
 
 Tests exercise real RSA signatures/claim rejection and mocked HTTP/AI/storage
 boundaries; the root asyncpg/PostgreSQL harness exercises actual repository/worker

@@ -219,6 +219,166 @@ async def test_actual_sql_bounded_retries_and_explicit_retry_new_job(system):
     assert retried.json()["job"]["attempt"] == 0
 
 
+async def test_actual_sql_failed_cleanup_can_retry_without_duplicate_or_replaced_lease(system):
+    """Real queue/repository SQL; object storage remains the explicit fixture."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    doc = UUID(accepted.json()["document"]["id"])
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    for attempt in range(1, 4):
+        job = await queue.claim()
+        assert job["kind"] == "delete" and job["attempt"] == attempt
+        await queue.fail(job, "TEST_CLEANUP_UNAVAILABLE")
+        if attempt < 3:
+            assert await queue.claim() is None
+            await pool.execute("UPDATE processing_jobs SET available_at=now()-interval '1 second' WHERE id=$1", job["id"])
+    failed = (await client.get(f"/v1/documents/{doc}")).json()
+    assert failed["status"] == "deleting" and failed["error_code"] == "TEST_CLEANUP_UNAVAILABLE"
+    assert await queue.claim() is None and storage.objects
+    assert (await client.get(f"/v1/documents/{doc}/content")).status_code == 404
+    assert (await client.delete(f"/v1/documents/{doc}", headers={"Authorization": f"Bearer {foreign}"})).status_code == 404
+
+    retry = await client.delete(f"/v1/documents/{doc}")
+    assert retry.status_code == 202 and retry.json()["error_code"] is None
+    pending = await pool.fetchrow("SELECT * FROM processing_jobs WHERE owner_id=$1 AND document_id=$2 AND kind='delete' AND status='queued'", owner, doc)
+    assert pending["id"] != job["id"] and pending["attempt"] == 0 and pending["max_attempts"] == 3
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    assert await pool.fetchval("SELECT count(*) FROM processing_jobs WHERE owner_id=$1 AND document_id=$2 AND kind='delete' AND status='queued'", owner, doc) == 1
+    repeated = await pool.fetchrow("SELECT * FROM processing_jobs WHERE id=$1", pending["id"])
+    assert repeated["available_at"] == pending["available_at"]
+
+    claimed = await queue.claim()
+    assert claimed["id"] == pending["id"] and claimed["attempt"] == 1
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    live = await pool.fetchrow("SELECT * FROM processing_jobs WHERE id=$1", claimed["id"])
+    assert live["lease_token"] == claimed["lease_token"] and live["attempt"] == 1 and live["status"] == "indexing"
+    await Worker(queue, ai, storage).process(claimed)
+    assert not storage.objects and ai.calls == []
+    assert (await client.get(f"/v1/documents/{doc}")).status_code == 404
+
+
+async def test_actual_sql_partial_artifacts_stay_unpublished_and_are_purged_on_delete(system):
+    """Artifact bytes below are named fixtures, not images, embeddings or real FAISS."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    doc = UUID(accepted.json()["document"]["id"])
+    job = await queue.claim()
+
+    class PartialFixtureBuild:
+        async def call(self, route, payload, timeout=90):
+            result = await ai.call(route, payload, timeout)
+            vector_key = f"{owner}/{doc}/{payload['index_version']}/index.faiss"
+            del storage.objects[("retrieval-artifacts", vector_key)]
+            return result
+
+    await Worker(queue, PartialFixtureBuild(), storage).process(job)
+    row = await pool.fetchrow("SELECT * FROM documents WHERE owner_id=$1 AND id=$2", owner, doc)
+    assert row["status"] == "queued" and row["error_code"] == "PROCESSING_FAILED"
+    assert row["index_version"] is None and row["page_count"] is None and row["pipeline_fingerprint"] is None
+    assert await pool.fetchval("SELECT count(*) FROM document_pages WHERE owner_id=$1 AND document_id=$2", owner, doc) == 0
+    assert any(bucket == "page-images" for bucket, key in storage.objects)
+    assert any(bucket == "retrieval-artifacts" for bucket, key in storage.objects)
+    assert (await client.get(f"/v1/documents/{doc}/content")).status_code == 409
+    assert (await client.get(f"/v1/documents/{doc}/pages")).status_code == 409
+    assert (await client.post("/v1/conversations", json={"document_ids": [str(doc)]})).status_code == 409
+
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    # The fixture build has already returned and cannot write late artifacts. Only
+    # this isolated test database advances the conservative production grace period.
+    await pool.execute("UPDATE processing_jobs SET available_at=now()-interval '1 second' WHERE document_id=$1 AND kind='delete'", doc)
+    cleanup = await queue.claim()
+    assert cleanup["kind"] == "delete"
+    await Worker(queue, ai, storage).process(cleanup)
+    assert not storage.objects and len(ai.calls) == 1
+    assert (await client.get(f"/v1/documents/{doc}")).status_code == 404
+
+
+async def test_actual_sql_upload_reservation_fences_late_publication_after_reconciliation(system):
+    """Simulated delayed request; recovery and rejection execute actual repository SQL."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    document, key = uuid4(), uuid4()
+    body = b"%PDF-mock-upload-reservation-only"
+    request_hash = digest({"synthetic": "stale-upload"})
+    object_key = f"{owner}/{document}/original.pdf"
+    storage.objects[("documents", object_key)] = body
+    # INSERT an already-aged crash checkpoint; production touch triggers remain enabled.
+    await pool.execute("""INSERT INTO idempotency_requests
+        (owner_id,operation,key,request_sha256,resource_ids,created_at,updated_at)
+        VALUES($1,'upload_document',$2,$3,$4::jsonb,now()-interval '11 minutes',now()-interval '11 minutes')""",
+        owner, key, request_hash, json.dumps({"document_id": str(document)}))
+    await queue.reconcile_uploads(storage)
+    assert not storage.objects
+    reservation = await pool.fetchrow("SELECT * FROM idempotency_requests WHERE owner_id=$1 AND key=$2", owner, key)
+    assert reservation["status"] == "failed" and reservation["response_status"] == 502
+    with pytest.raises(APIError) as error:
+        await repo.create_document(owner, document, "Synthetic delayed upload", "fixture.pdf",
+                                   len(body), hashlib.sha256(body).hexdigest(), key, 1073741824)
+    assert error.value.code == "storage_unavailable" and error.value.status == 502
+    assert await pool.fetchval("SELECT count(*) FROM documents WHERE owner_id=$1 AND id=$2", owner, document) == 0
+    assert await pool.fetchval("SELECT count(*) FROM processing_jobs WHERE owner_id=$1 AND document_id=$2", owner, document) == 0
+    with pytest.raises(APIError) as replay:
+        await repo.reserve(owner, "upload_document", key, request_hash, {"document_id": str(document)})
+    assert replay.value.status == 502
+
+
+async def test_actual_sql_crash_recovery_fails_stale_turns_without_failing_fresh_requests(system):
+    """Seed crash checkpoints with aged INSERTs; do not change production clock/triggers."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    doc = accepted.json()["document"]["id"]
+    await Worker(queue, ai, storage).process(await queue.claim())
+    checkpoints = []
+    question = Question(content="Synthetic interrupted request checkpoint")
+    for stale in (True, False):
+        conversation = UUID((await client.post("/v1/conversations", json={"document_ids": [doc]})).json()["id"])
+        user, assistant, key = uuid4(), uuid4(), uuid4()
+        stamp = datetime.now(timezone.utc) - timedelta(minutes=6 if stale else 0)
+        await pool.execute("""INSERT INTO messages
+            (id,owner_id,conversation_id,role,status,content,created_at,updated_at)
+            VALUES($1,$2,$3,'user','completed',$4,$5,$5),($6,$2,$3,'assistant','pending','',$5,$5)""",
+            user, owner, conversation, question.content, stamp, assistant)
+        await pool.execute("""INSERT INTO idempotency_requests
+            (owner_id,operation,key,request_sha256,resource_ids,created_at,updated_at)
+            VALUES($1,'create_message',$2,$3,$4::jsonb,$5,$5)""",
+            owner, key, digest({"conversation_id": conversation, **question.model_dump()}),
+            json.dumps({"user_id": str(user), "assistant_id": str(assistant), "conversation_id": str(conversation)}), stamp)
+        checkpoints.append((stale, conversation, assistant, key))
+    await queue.recover_messages()
+    for stale, conversation, assistant, key in checkpoints:
+        message = await pool.fetchrow("SELECT * FROM messages WHERE owner_id=$1 AND id=$2", owner, assistant)
+        reservation = await pool.fetchrow("SELECT * FROM idempotency_requests WHERE owner_id=$1 AND key=$2", owner, key)
+        assert message["status"] == ("failed" if stale else "pending")
+        assert message["error_code"] == ("API_RESTART" if stale else None)
+        assert message["content"] == ""
+        assert reservation["status"] == ("failed" if stale else "in_progress")
+        replay = await client.post(f"/v1/conversations/{conversation}/messages", json=question.model_dump(),
+                                   headers={"Idempotency-Key": str(key)})
+        assert replay.status_code == (502 if stale else 409)
+        assert await pool.fetchval("SELECT count(*) FROM citations WHERE owner_id=$1 AND message_id=$2", owner, assistant) == 0
+    assert ai.calls == ["/internal/v1/indexes/build"]
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_actual_sql_recent_requeued_or_failed_ingest_keeps_cleanup_grace(system, terminal):
+    """A transport failure does not prove the remote AI build stopped writing."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    doc = UUID(accepted.json()["document"]["id"])
+    if terminal:
+        await pool.execute("UPDATE processing_jobs SET max_attempts=1 WHERE owner_id=$1 AND document_id=$2", owner, doc)
+    job = await queue.claim()
+    await queue.fail(job, "TEST_TRANSPORT_INTERRUPTED")
+    assert (await client.get(f"/v1/documents/{doc}")).json()["status"] == ("failed" if terminal else "queued")
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    cleanup = await pool.fetchrow("SELECT * FROM processing_jobs WHERE owner_id=$1 AND document_id=$2 AND kind='delete'", owner, doc)
+    assert cleanup["available_at"] > datetime.now(timezone.utc) + timedelta(minutes=59)
+    assert (await client.get(f"/v1/documents/{doc}/content")).status_code == 404
+    assert await queue.claim() is None and ai.calls == []
+    assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    repeated = await pool.fetchrow("SELECT * FROM processing_jobs WHERE id=$1", cleanup["id"])
+    assert repeated["available_at"] == cleanup["available_at"]
+
+
 def private_pdf_input() -> tuple[bytes, str]:
     """Explicit opt-in only; never emit paths, raw parser errors or PDF bytes."""
     filename = os.environ.get("PIXELRAG_RUNTIME_REAL_PDF", "")
@@ -306,6 +466,9 @@ async def test_real_private_pdf_owned_upload_and_unavailable_ai_retries_without_
     assert mock_ai.calls == []  # No retrieval or VLM transport was invoked.
 
     assert (await client.delete(f"/v1/documents/{doc}")).status_code == 202
+    # This deliberately fail-only AI never started a remote build. Advance only the
+    # isolated SQL fixture's conservative grace to exercise eventual deletion now.
+    await pool.execute("UPDATE processing_jobs SET available_at=now()-interval '1 second' WHERE document_id=$1 AND kind='delete'", doc)
     cleanup = await queue.claim()
     assert cleanup["kind"] == "delete"
     await Worker(queue, unavailable, storage).process(cleanup)

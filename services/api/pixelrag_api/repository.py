@@ -201,6 +201,18 @@ class Repository:
         quota: int,
     ) -> dict:
         async with self.pool.acquire() as conn, conn.transaction():
+            reservation = await conn.fetchrow(
+                """select status,resource_ids from public.idempotency_requests
+                where owner_id=$1 and operation='upload_document' and key=$2 for update""",
+                owner,
+                key,
+            )
+            if (not reservation or reservation["status"] != "in_progress"
+                    or json.loads(reservation["resource_ids"]).get("document_id") != str(identity)):
+                # Reconciliation owns this same row while purging a stale upload.
+                # A late request cannot publish a document after its reservation lost authority.
+                raise APIError(502, "storage_unavailable",
+                               "The upload was interrupted. Submit a new request.", True)
             # Serialize quota checks for the same owner, including concurrent uploads.
             await conn.execute(
                 "select pg_advisory_xact_lock(hashtextextended($1,0))", str(owner)
@@ -256,12 +268,15 @@ class Repository:
     async def delete_document(self, owner: UUID, identity: UUID) -> Document:
         async with self.pool.acquire() as conn, conn.transaction():
             doc = await self.get(owner, "documents", identity, conn, True)
+            delay = 0
             if doc["status"] != "deleting":
                 running = await conn.fetchval(
                     """select exists(select 1 from public.processing_jobs
-                    where owner_id=$1 and document_id=$2 and kind='ingest' and status in ('rendering','embedding','indexing'))""",
+                    where owner_id=$1 and document_id=$2 and kind='ingest' and attempt>0
+                    and status<>'completed' and updated_at>now()-make_interval(secs=>$3))""",
                     owner,
                     identity,
+                    self.build_timeout + 60,
                 )
                 await conn.execute(
                     """update public.processing_jobs set status='failed',finished_at=now(),
@@ -271,18 +286,38 @@ class Repository:
                     identity,
                 )
                 await conn.execute(
-                    "update public.documents set status='deleting' where owner_id=$1 and id=$2",
+                    "update public.documents set status='deleting',error_code=null where owner_id=$1 and id=$2",
                     owner,
                     identity,
                 )
+                # A cancelled/timed-out call can leave remote work running even
+                # after its job requeued or failed. Recent attempts retain grace.
+                delay = self.build_timeout + 60 if running else 0
+            elif await conn.fetchval(
+                """select exists(select 1 from public.processing_jobs
+                where owner_id=$1 and document_id=$2 and kind='delete'
+                and status in ('queued','rendering','embedding','indexing'))""",
+                owner,
+                identity,
+            ):
+                # Repeated deletion must not replace an active lease or its grace period.
+                return Document.model_validate(dict(doc))
+            else:
+                # A terminal cleanup failure must remain recoverable through the
+                # existing DELETE operation, without direct database intervention.
                 await conn.execute(
-                    """insert into public.processing_jobs(owner_id,document_id,kind,available_at,max_attempts)
-                    values($1,$2,'delete',now()+make_interval(secs=>$3),$4)""",
+                    "update public.documents set error_code=null where owner_id=$1 and id=$2",
                     owner,
                     identity,
-                    self.build_timeout + 60 if running else 0,
-                    self.max_attempts,
                 )
+            await conn.execute(
+                """insert into public.processing_jobs(owner_id,document_id,kind,available_at,max_attempts)
+                values($1,$2,'delete',now()+make_interval(secs=>$3),$4)""",
+                owner,
+                identity,
+                delay,
+                self.max_attempts,
+            )
         return await self.document(owner, identity)
 
     async def enqueue(

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from uuid import UUID, uuid4, uuid5
 
 import asyncpg
@@ -31,18 +32,21 @@ def valid_manifest(result: dict, manifest: dict, job: dict) -> list[dict]:
     if (
         str(index["document_id"]) != document
         or str(index["index_version"]) != version
-        or not index["pipeline_fingerprint"]
+        or not isinstance(index["pipeline_fingerprint"], str)
+        or not index["pipeline_fingerprint"].strip()
     ):
         raise ValueError("Index identity mismatch")
     if (
         manifest["index"] != index
         or manifest["source_sha256"] != job["sha256"]
         or manifest["owner_id"] != owner
+        or type(manifest["schema_version"]) is not int
         or manifest["schema_version"] != 1
     ):
         raise ValueError("Manifest source mismatch")
     pages = manifest["pages"]
-    if not 1 <= len(pages) <= 100 or len(pages) != len(result["pages"]):
+    if (not isinstance(pages, list) or not isinstance(result["pages"], list)
+            or not 1 <= len(pages) <= 100 or len(pages) != len(result["pages"])):
         raise ValueError("Manifest page count")
     for number, (page, response_page) in enumerate(
         zip(pages, result["pages"], strict=True), 1
@@ -51,11 +55,14 @@ def valid_manifest(result: dict, manifest: dict, job: dict) -> list[dict]:
         if (
             str(page["id"]) != identity
             or str(page["document_id"]) != document
+            or type(page["page_number"]) is not int
             or page["page_number"] != number
         ):
             raise ValueError("Manifest page identity")
         if (
-            page["width"] <= 0
+            type(page["width"]) is not int
+            or type(page["height"]) is not int
+            or page["width"] <= 0
             or page["height"] <= 0
             or page["width"] * page["height"] > 40000000
         ):
@@ -71,12 +78,15 @@ def valid_manifest(result: dict, manifest: dict, job: dict) -> list[dict]:
         for key in ("id", "document_id", "page_number", "width", "height", "image"):
             if page[key] != response_page[key]:
                 raise ValueError("Build response mismatch")
+        if any(type(response_page[key]) is not int for key in ("page_number", "width", "height")):
+            raise ValueError("Build response integer metadata")
     vectors = manifest["vectors"]
     if (
         # The current whole-page adapter has exactly one mapped row per page.
         # Publishing extra rows would produce an index the AI loader rejects.
         type(vectors["count"]) is not int
         or vectors["count"] != len(pages)
+        or type(vectors["dimension"]) is not int
         or vectors["dimension"] != 2048
         or vectors["key"] != f"{owner}/{document}/{version}/index.faiss"
         or not re.fullmatch("[a-f0-9]{64}", vectors["sha256"])
@@ -362,12 +372,17 @@ class Worker:
             await self.queue.heartbeat(job)
 
     async def process(self, job: dict) -> None:
+        started = time.monotonic()
+        stage = "starting"
         async def work():
+            nonlocal stage
             await self.queue.heartbeat(job)
             if job["kind"] == "delete":
+                stage = "deleting"
                 await self.storage.purge(str(job["owner_id"]), str(job["document_id"]))
                 await self.queue.delete(job)
                 return
+            stage = "building"
             result = await self.ai.call(
                 "/internal/v1/indexes/build",
                 {
@@ -379,6 +394,7 @@ class Worker:
                 },
                 timeout=self.queue.settings.ai_build_timeout_seconds,
             )
+            stage = "manifest"
             manifest_ref = result["manifest"]
             expected = f"{job['owner_id']}/{job['document_id']}/{job['index_version']}/manifest.json"
             if manifest_ref != {"bucket": "retrieval-artifacts", "key": expected}:
@@ -386,12 +402,14 @@ class Worker:
             manifest = await self.storage.read_json("retrieval-artifacts", expected)
             pages = valid_manifest(result, manifest, job)
             await self.queue.stage(job, "indexing")
+            stage = "verifying_index"
             await self.storage.verify_object(
                 "retrieval-artifacts",
                 manifest["vectors"]["key"],
                 manifest["vectors"]["sha256"],
                 256 * 1024 * 1024,
             )
+            stage = "verifying_pages"
             for page in pages:
                 await self.storage.verify_object(
                     "page-images",
@@ -399,6 +417,7 @@ class Worker:
                     page["image_sha256"],
                     20 * 1024 * 1024,
                 )
+            stage = "publishing"
             await self.queue.publish(job, result, pages)
 
         task = asyncio.create_task(work())
@@ -407,10 +426,20 @@ class Worker:
             done, _ = await asyncio.wait(
                 {task, heartbeat}, return_when=asyncio.FIRST_COMPLETED
             )
-            for completed in done:
-                await completed
+            # A successful fenced publication can clear the lease just as a final
+            # heartbeat fires. If both finished, the work result is authoritative.
+            if task in done:
+                await task
+            else:
+                await heartbeat
+                # A heartbeat loop is never expected to finish normally. Its exit
+                # alone cannot be reported as successful document processing.
+                raise LostLease()
+            log.info("job_completed", extra={"job_id": str(job["id"]), "stage": stage,
+                      "duration_seconds": round(time.monotonic() - started, 6)})
         except LostLease:
-            log.warning("job_lease_lost", extra={"job_id": str(job["id"])})
+            log.warning("job_lease_lost", extra={"job_id": str(job["id"]), "stage": stage,
+                        "duration_seconds": round(time.monotonic() - started, 6)})
         except Exception:
             try:
                 await self.queue.fail(job, "PROCESSING_FAILED")
@@ -418,7 +447,8 @@ class Worker:
                 pass
             log.warning(
                 "job_failed",
-                extra={"job_id": str(job["id"]), "safe_code": "PROCESSING_FAILED"},
+                extra={"job_id": str(job["id"]), "safe_code": "PROCESSING_FAILED", "stage": stage,
+                       "duration_seconds": round(time.monotonic() - started, 6)},
             )
         finally:
             task.cancel()
