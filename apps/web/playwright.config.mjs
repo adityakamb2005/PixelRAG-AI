@@ -8,6 +8,7 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:3101",
     headless: true,
+    channel: "chromium",
     trace: "retain-on-failure",
   },
   webServer: [
@@ -18,7 +19,7 @@ export default defineConfig({
       timeout: 30_000,
     },
     {
-      command: "node node_modules/next/dist/bin/next dev --port 3101",
+      command: "node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3101",
       url: "http://127.0.0.1:3101",
       reuseExistingServer: false,
       timeout: 90_000,

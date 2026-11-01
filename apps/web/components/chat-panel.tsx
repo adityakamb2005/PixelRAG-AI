@@ -36,6 +36,7 @@ export function ChatPanel({
   const [messages, setMessages] = useState<Message[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [historyReady, setHistoryReady] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -51,11 +52,23 @@ export function ChatPanel({
   const alive = useRef(true);
   const requestLock = useRef(false);
   const shouldFollow = useRef(true);
-  const refresh = useCallback(async () => {
-    const result = await api.messages(conversation.id);
-    if (alive.current) {
-      setMessages(result.items);
-      setCursor(result.next_cursor);
+  const loadedPages = useRef(1);
+  const historyVersion = useRef(0);
+  const refresh = useCallback(async (shouldApply: () => boolean = () => true) => {
+    const version = ++historyVersion.current;
+    const items: Message[] = [];
+    let next: string | null = null;
+    const pageCount = loadedPages.current;
+    for (let page = 0; page < pageCount; page++) {
+      const result = await api.messages(conversation.id, next ?? undefined);
+      items.push(...result.items);
+      next = result.next_cursor;
+      if (!next) break;
+    }
+    if (alive.current && version === historyVersion.current && shouldApply()) {
+      setMessages(items);
+      setCursor(next);
+      setHistoryReady(true);
     }
   }, [api, conversation.id]);
   useEffect(() => {
@@ -77,22 +90,28 @@ export function ChatPanel({
   }, [messages, pending]);
   const hasPending = messages.some((message) => message.status === "pending");
   useEffect(() => {
-    if (!hasPending || pending) return;
+    if (!hasPending || pending || loading) return;
     let stopped = false;
-    const timer = setInterval(() => {
-      if (!stopped)
-        void refresh().catch((err) => {
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        await refresh(() => !stopped);
+      } catch (err) {
           if (!stopped && !isAbort(err)) setError(errorMessage(err));
-        });
-    }, 3500);
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 3500);
+      }
+    }
+    timer = setTimeout(poll, 3500);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [hasPending, pending, refresh]);
+  }, [hasPending, pending, loading, refresh]);
   async function send(content: string, key = crypto.randomUUID()) {
-    if (requestLock.current || !scopeAvailable || !content.trim()) return;
+    if (requestLock.current || !scopeAvailable || hasPending || loading || !historyReady || !content.trim()) return;
     requestLock.current = true;
+    historyVersion.current++;
     setPending(true);
     setError("");
     setSubmitted(content);
@@ -153,10 +172,12 @@ export function ChatPanel({
   }
   async function loadMore() {
     if (!cursor) return;
+    const version = ++historyVersion.current;
     setLoading(true);
     try {
       const result = await api.messages(conversation.id, cursor);
-      if (alive.current) {
+      if (alive.current && version === historyVersion.current) {
+        loadedPages.current++;
         setMessages((items) => [
           ...items,
           ...result.items.filter(
@@ -167,6 +188,17 @@ export function ChatPanel({
       }
     } catch (err) {
       if (!isAbort(err) && alive.current) setError(errorMessage(err));
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }
+  async function reloadHistory() {
+    setLoading(true);
+    setError("");
+    try {
+      await refresh();
+    } catch (err) {
+      if (alive.current && !isAbort(err)) setError(errorMessage(err));
     } finally {
       if (alive.current) setLoading(false);
     }
@@ -379,8 +411,7 @@ export function ChatPanel({
               >
                 Sign in again
               </Button>
-            ) : (
-              attempt && (
+            ) : attempt ? (
                 <Button
                   variant="outline"
                   size="sm"
@@ -398,7 +429,10 @@ export function ChatPanel({
                     ? "Recover request outcome"
                     : "Try a new attempt"}
                 </Button>
-              )
+            ) : (
+              <Button variant="outline" size="sm" className="mt-2" disabled={loading} onClick={reloadHistory}>
+                <RefreshCw /> Reload conversation
+              </Button>
             )}
           </div>
         )}
@@ -419,7 +453,7 @@ export function ChatPanel({
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             disabled={
-              pending || hasPending || !scopeAvailable || !!attempt?.uncertain
+              !historyReady || loading || pending || hasPending || !scopeAvailable || !!attempt?.uncertain
             }
             placeholder="Ask about your documents…"
             className="max-h-40 min-h-16 w-full resize-y bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:opacity-50"
@@ -446,6 +480,8 @@ export function ChatPanel({
               aria-label="Send question"
               disabled={
                 !draft.trim() ||
+                !historyReady ||
+                loading ||
                 pending ||
                 hasPending ||
                 !scopeAvailable ||

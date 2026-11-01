@@ -114,6 +114,25 @@ be rerun with `npm audit`; no all-clear or production inference claim is made he
 
 ## Verification scope
 
+Conversation selection is recoverable through a UUID-only `conversation` query
+parameter. Restoration uses the authorized API, including conversations beyond the
+first library page; unavailable/foreign identifiers cannot restore cached content.
+Changing accounts or signing out clears that selection while retaining unrelated
+URL parameters. No messages, tokens, source URLs or private documents are stored in
+browser local storage. Newer authentication events take precedence over an older
+initial session lookup.
+
+Pending-answer refresh preserves the history pages the reader has already loaded.
+Polling is sequential, stale refreshes cannot replace a newer request, and a failed
+initial history load offers an explicit reload before another question can be sent.
+Changing conversation scope clears an unrelated source selection; returning from a
+mobile/tablet source focuses the question composer.
+
+The viewer rejects page zero/fractional/out-of-range references. PDF downloads are
+bounded while streaming, remote HTTP/credential-bearing source URLs and redirects
+are rejected, and an expired/denied signed source is reauthorized only once. Clearing
+the source cancels its in-flight canvas render and destroys the PDF resource.
+
 Vitest tests isolate transport/auth failures, account-state reset, input boundaries,
 upload state, fixed conversation scope, idempotent retry semantics, Markdown safety,
 citation-page mapping and PDF source refresh. Their auth/API/PDF fixtures are unit
@@ -126,13 +145,16 @@ is deferred. Desktop panes use fixed library/flexible chat/viewer widths; intera
 pane resizing is also deferred. See tests/browser/ for isolated browser fixture checks.
 
 ```powershell
-npx playwright install --only-shell chromium
+npx playwright install --no-shell chromium
 npm run test:browser
 ```
 
 These browser checks start loopback-only fixture Auth/API services and an independently
 configured Next.js development server. They capture ignored .local/browser-evidence
 screenshots. Test sessions and fixture answers never enter the application bundle.
+They use Playwright's bundled full Chromium in headless mode (`channel: "chromium"`).
+This mode passed all four cases after the separate Windows headless-shell binary
+intermittently stalled during page creation, before application assertions.
 
 Sources: [Supabase SSR client guide](https://supabase.com/docs/guides/auth/server-side/creating-a-client?queryGroups=framework&framework=nextjs),
 [Supabase SSR cookie design](https://github.com/supabase/ssr/blob/main/docs/design.md),

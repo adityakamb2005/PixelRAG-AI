@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { ChatPanel } from "@/components/chat-panel";
@@ -212,3 +212,46 @@ it.each([
     expect(methods.ask).toHaveBeenCalledTimes(1);
   },
 );
+
+it("reloads failed persisted history before allowing another question", async () => {
+  const { methods, api } = fixture();
+  methods.messages.mockRejectedValueOnce(new ApiError(503, "unavailable", "Temporary outage"));
+  render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={vi.fn()} onUnauthorized={vi.fn()} />);
+  await screen.findByRole("button", { name: "Reload conversation" });
+  expect(screen.getByLabelText("Ask about your documents")).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Reload conversation" }));
+  await screen.findByText("Start with a question.");
+  expect(methods.messages).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Ask about your documents")).toBeEnabled();
+});
+
+it("preserves loaded history pages and polls a pending message beyond the first page", async () => {
+  vi.useFakeTimers();
+  try {
+    const { methods, api } = fixture();
+    const first = message("user", { content: "First history page" });
+    const pending = message("assistant", { id: "later-page-answer", status: "pending", content: null });
+    const completed = { ...pending, status: "completed", content: "Later page answer completed" };
+    methods.messages
+      .mockResolvedValueOnce({ items: [first], next_cursor: "later" })
+      .mockResolvedValueOnce({ items: [pending], next_cursor: null })
+      .mockResolvedValueOnce({ items: [first], next_cursor: "later" })
+      .mockResolvedValueOnce({ items: [completed], next_cursor: null });
+    await act(async () => {
+      render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={vi.fn()} onUnauthorized={vi.fn()} />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more messages" }));
+    });
+    expect(screen.getByText("Preparing your answer…")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+    expect(screen.getByText("First history page")).toBeInTheDocument();
+    expect(screen.getByText("Later page answer completed")).toBeInTheDocument();
+    expect(screen.queryByText("Preparing your answer…")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more messages" })).not.toBeInTheDocument();
+    expect(methods.messages.mock.calls.filter(([, cursor]) => cursor === "later")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

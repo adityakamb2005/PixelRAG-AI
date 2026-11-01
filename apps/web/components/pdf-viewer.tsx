@@ -26,6 +26,42 @@ import {
   type SignedAsset,
 } from "@/lib/api/client";
 import type { SourceTarget } from "@/components/workspace";
+
+const PDF_BYTE_LIMIT = 52_428_800;
+
+async function readPdf(response: Response): Promise<Uint8Array> {
+  const length = response.headers.get("content-length");
+  if (length && Number(length) > PDF_BYTE_LIMIT) {
+    await response.body?.cancel();
+    throw new Error("Source exceeds PDF limit");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Source body is unavailable");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > PDF_BYTE_LIMIT) {
+        await reader.cancel();
+        throw new Error("Source exceeds PDF limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return data;
+}
+
 export function PdfViewer({
   api,
   target,
@@ -51,7 +87,7 @@ export function PdfViewer({
   const container = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const selectedId = target?.documentId;
-  const page = target?.page || 1;
+  const page = target?.page ?? 1;
   const citedPageId = target?.pageId;
   const citedPageNumber = citedPageId ? page : undefined;
   const unavailable = record && record.status !== "ready";
@@ -93,26 +129,39 @@ export function PdfViewer({
         )
           throw new Error("Citation source is unavailable");
       }
-      const signed = await api.asset(selectedId!);
-      if (
-        signed.content_type !== "application/pdf" ||
-        !Number.isFinite(Date.parse(signed.expires_at)) ||
-        Date.parse(signed.expires_at) <= Date.now()
-      )
-        throw new Error("Invalid or expired source");
-      const url = new URL(signed.url);
-      if (!["https:", "http:"].includes(url.protocol))
-        throw new Error("Invalid source URL");
-      const response = await fetch(signed.url, {
-        cache: "no-store",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
-      });
-      if (!response.ok) throw new Error("Source could not be downloaded");
-      const data = new Uint8Array(await response.arrayBuffer());
-      if (data.byteLength > 52_428_800)
-        throw new Error("Source exceeds PDF limit");
+      let signed: SignedAsset | undefined;
+      let data: Uint8Array | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        signed = await api.asset(selectedId!);
+        const expiry = Date.parse(signed.expires_at);
+        if (signed.content_type !== "application/pdf" || !Number.isFinite(expiry))
+          throw new Error("Invalid source");
+        if (expiry <= Date.now()) {
+          if (attempt === 0) continue;
+          throw new Error("Expired source");
+        }
+        const url = new URL(signed.url);
+        if (
+          url.username || url.password ||
+          (url.protocol !== "https:" && !(url.protocol === "http:" &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+        ) throw new Error("Invalid source URL");
+        const response = await fetch(signed.url, {
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+          referrerPolicy: "no-referrer",
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          if (attempt === 0 && [401, 403].includes(response.status)) continue;
+          throw new Error("Source could not be downloaded");
+        }
+        data = await readPdf(response);
+        break;
+      }
+      if (!signed || !data) throw new Error("Source is unavailable");
       const pdfjs = await import("pdfjs-dist");
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
       // PDF JavaScript and active content are never executed by the canvas viewer.

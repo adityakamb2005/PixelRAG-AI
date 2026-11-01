@@ -74,7 +74,34 @@ describe("authorized transport", () => {
     const api = new ApiClient("https://api.example.com", async () => "token");
     api.cancel();
     await expect(api.documents()).rejects.toMatchObject({ name: "AbortError" });
-    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("keeps the original cancellation generation while authentication resolves", async () => {
+    let resolveToken!: (token: string) => void;
+    const token = new Promise<string>((resolve) => { resolveToken = resolve; });
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const api = new ApiClient("https://api.example.com", () => token);
+    const pending = api.documents();
+    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    api.cancel();
+    api.activate();
+    resolveToken("fixture-token");
+    await rejected;
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("does not relabel an aborted fetch as a network failure after client reactivation", async () => {
+    const fetcher = vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")), { once: true });
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    const api = new ApiClient("https://api.example.com", async () => "fixture-token");
+    const pending = api.documents();
+    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    api.cancel();
+    api.activate();
+    await rejected;
   });
 });
 describe("configuration and input boundaries", () => {

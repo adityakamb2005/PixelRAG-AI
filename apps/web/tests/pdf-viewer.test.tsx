@@ -124,3 +124,84 @@ it("rejects a cited page absent from the original PDF instead of clamping to a d
   expect(mocks.getPage).not.toHaveBeenCalled();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });
+
+it.each([0, -1, 1.5])("rejects invalid original page %s without replacing it with page one", async (page) => {
+  const { api } = fixture();
+  render(<PdfViewer api={api} target={{ documentId: "doc", page }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole("alert");
+  expect(mocks.getPage).not.toHaveBeenCalled();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+});
+
+it("re-authorizes an expired source once and keeps the original selected page", async () => {
+  const { methods, api } = fixture();
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("expired", { status: 403 }));
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 3, pageId: "page3" }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await waitFor(() => expect(mocks.getPage).toHaveBeenCalledWith(3));
+  expect(methods.asset).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+    redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
+  }));
+});
+
+it("stops after a repeated signed-source denial", async () => {
+  const { methods, api } = fixture();
+  vi.mocked(fetch).mockImplementation(async () => new Response("denied", { status: 403 }));
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 3 }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole("alert");
+  expect(methods.asset).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.getDocument).not.toHaveBeenCalled();
+});
+
+it("rejects an oversized declared PDF before reading it into PDF.js", async () => {
+  const { api } = fixture();
+  vi.mocked(fetch).mockResolvedValue(new Response(new Uint8Array([37, 80, 68, 70]), {
+    headers: { "Content-Length": "52428801" },
+  }));
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 1 }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole("alert");
+  expect(mocks.getDocument).not.toHaveBeenCalled();
+});
+
+it("cancels an oversized chunked response at the byte limit", async () => {
+  const { api } = fixture();
+  const cancel = vi.fn();
+  let chunk = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(chunk++ === 0 ? 52_428_800 : 1));
+    },
+    cancel,
+  });
+  vi.mocked(fetch).mockResolvedValue(new Response(body));
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 1 }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole("alert");
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(mocks.getDocument).not.toHaveBeenCalled();
+});
+
+it.each(["http://storage.example.com/private.pdf", "https://user:password@storage.example.com/private.pdf"])(
+  "rejects an unsafe signed source URL before fetching", async (url) => {
+    const { methods, api } = fixture();
+    methods.asset.mockResolvedValue({ url, expires_at: new Date(Date.now() + 300_000).toISOString(), content_type: "application/pdf" });
+    render(<PdfViewer api={api} target={{ documentId: "doc", page: 1 }} onPage={vi.fn()} onBack={vi.fn()} />);
+    await screen.findByRole("alert");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.getDocument).not.toHaveBeenCalled();
+  },
+);
+
+it("cancels an in-flight canvas render and destroys the PDF when its source is cleared", async () => {
+  const { api } = fixture();
+  const cancel = vi.fn();
+  mocks.render.mockReturnValue({ promise: new Promise(() => {}), cancel });
+  const props = { api, onPage: vi.fn(), onBack: vi.fn() };
+  const view = render(<PdfViewer {...props} target={{ documentId: "doc", page: 1 }} />);
+  await waitFor(() => expect(mocks.render).toHaveBeenCalled());
+  view.rerender(<PdfViewer {...props} target={null} />);
+  await waitFor(() => expect(cancel).toHaveBeenCalled());
+  expect(mocks.destroy).toHaveBeenCalled();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+});

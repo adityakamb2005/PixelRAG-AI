@@ -61,7 +61,9 @@ export class ApiClient {
     init: RequestInit = {},
     deadline = 120_000,
   ): Promise<T> {
+    const cancellation = this.controller.signal;
     const token = await this.token();
+    if (cancellation.aborted) throw new DOMException("Cancelled", "AbortError");
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
     if (init.body && !(init.body instanceof FormData))
@@ -75,12 +77,12 @@ export class ApiClient {
         credentials: "omit",
         redirect: "error",
         signal: AbortSignal.any([
-          this.controller.signal,
+          cancellation,
           AbortSignal.timeout(deadline),
         ]),
       });
     } catch {
-      if (this.controller.signal.aborted)
+      if (cancellation.aborted)
         throw new DOMException("Cancelled", "AbortError");
       throw new ApiError(
         0,

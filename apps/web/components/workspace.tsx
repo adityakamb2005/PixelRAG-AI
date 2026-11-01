@@ -42,6 +42,7 @@ import {
 } from "@/lib/api/client";
 import type { PublicConfig } from "@/lib/config";
 import { cn } from "@/lib/utils";
+import { rememberConversation, rememberedConversation } from "@/lib/conversation-location";
 import { ChatPanel } from "@/components/chat-panel";
 import { PdfViewer } from "@/components/pdf-viewer";
 type Pane = "library" | "chat" | "sources";
@@ -119,6 +120,9 @@ export function Workspace({
     documentsRef.current = documents;
   }, [documents]);
   const mounted = useRef(true);
+  const activeRef = useRef(active);
+  const selectionVersion = useRef(0);
+  useEffect(() => { activeRef.current = active; }, [active]);
   const selectedDocument = documents.find(
     (doc) => doc.id === target?.documentId,
   );
@@ -137,25 +141,47 @@ export function Workspace({
     localStorage.setItem("pixelrag-theme", next);
     document.documentElement.classList.toggle("dark", next === "dark");
   }
+  const resolveConversation = useCallback(async (items: Conversation[], id: string | null) => {
+    if (!id) return null;
+    const listed = items.find((item) => item.id === id);
+    if (listed) return listed;
+    try {
+      return await api.conversation(id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  }, [api]);
   const refresh = useCallback(async () => {
+    const version = selectionVersion.current;
+    const requested = activeRef.current?.id ?? rememberedConversation();
     const [docs, chats] = await Promise.all([
       api.documents(),
       api.conversations(),
     ]);
+    const current = await resolveConversation(chats.items, requested);
     if (!mounted.current) return;
     setDocuments(docs.items);
     setDocCursor(docs.next_cursor);
-    setConversations(chats.items);
+    const retained = version === selectionVersion.current ? current : activeRef.current;
+    setConversations(retained && !chats.items.some((item) => item.id === retained.id)
+      ? [retained, ...chats.items] : chats.items);
     setConvCursor(chats.next_cursor);
-    setActive((old) =>
-      old ? (chats.items.find((item) => item.id === old.id) ?? old) : null,
-    );
+    if (version === selectionVersion.current) {
+      activeRef.current = current;
+      setActive(current);
+      if (requested) {
+        rememberConversation(current?.id ?? null);
+        if (!current) setError("This conversation is unavailable. Choose another conversation.");
+        setTarget((old) => current?.scope_available && old && current.document_ids.includes(old.documentId) ? old : null);
+      }
+    }
     setSelectedIds((ids) =>
       ids.filter((id) =>
         docs.items.some((doc) => doc.id === id && doc.status === "ready"),
       ),
     );
-  }, [api]);
+  }, [api, resolveConversation]);
   useEffect(() => {
     mounted.current = true;
     api.activate();
@@ -209,14 +235,20 @@ export function Workspace({
           }),
         );
         if (!stopped && pending.length) {
+          const version = selectionVersion.current;
+          const requested = activeRef.current?.id ?? null;
           const chats = await api.conversations();
+          const current = await resolveConversation(chats.items, requested);
           if (!stopped) {
-            setConversations(chats.items);
-            setActive((old) =>
-              old
-                ? (chats.items.find((item) => item.id === old.id) ?? old)
-                : null,
-            );
+            const retained = version === selectionVersion.current ? current : activeRef.current;
+            setConversations(retained && !chats.items.some((item) => item.id === retained.id)
+              ? [retained, ...chats.items] : chats.items);
+            if (version === selectionVersion.current) {
+              activeRef.current = current;
+              setActive(current);
+              if (requested && !current) rememberConversation(null);
+              if (requested && !current?.scope_available) setTarget(null);
+            }
           }
         }
       } catch (err) {
@@ -229,7 +261,15 @@ export function Workspace({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [api]);
+  }, [api, resolveConversation]);
+  function selectConversation(chat: Conversation | null) {
+    selectionVersion.current++;
+    activeRef.current = chat;
+    setActive(chat);
+    rememberConversation(chat?.id ?? null);
+    setTarget((old) => chat?.scope_available && old && chat.document_ids.includes(old.documentId) ? old : null);
+    setPane("chat");
+  }
   async function action(label: string, task: () => Promise<void>) {
     if (busy) return;
     setBusy(label);
@@ -281,8 +321,7 @@ export function Workspace({
       const chat = await api.createConversation(selectedIds);
       if (!mounted.current) return;
       setConversations((items) => [chat, ...items]);
-      setActive(chat);
-      setPane("chat");
+      selectConversation(chat);
     });
   }
   function openSource(citation: Citation) {
@@ -339,7 +378,7 @@ export function Workspace({
         setConversations((items) =>
           items.filter((item) => item.id !== edit.id),
         );
-        if (active?.id === edit.id) setActive(null);
+        if (active?.id === edit.id) selectConversation(null);
       }
       setEdit(null);
     });
@@ -349,11 +388,13 @@ export function Workspace({
       const result = await auth.auth.signOut();
       if (result.error) throw result.error;
       api.cancel();
+      rememberConversation(null);
       onSignedOut();
     });
   }
   function reauthenticate() {
     api.cancel();
+    rememberConversation(null);
     void auth.auth.signOut({ scope: "local" }).finally(onSignedOut);
   }
   const filteredDocuments = documents.filter((doc) =>
@@ -432,6 +473,9 @@ export function Workspace({
           role="alert"
         >
           <span className="flex-1">{error}</span>
+          {error.includes("session expired") && (
+            <Button variant="outline" size="sm" onClick={reauthenticate}>Sign in again</Button>
+          )}
           {uploadFailure && (
             <Button
               variant="outline"
@@ -733,8 +777,7 @@ export function Workspace({
                     <button
                       className="flex w-full min-w-0 items-center gap-2 text-left"
                       onClick={() => {
-                        setActive(chat);
-                        setPane("chat");
+                        selectConversation(chat);
                       }}
                     >
                       <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
@@ -792,7 +835,7 @@ export function Workspace({
                         const result = await api.conversations(convCursor);
                         setConversations((items) => [
                           ...items,
-                          ...result.items,
+                          ...result.items.filter((chat) => !items.some((item) => item.id === chat.id)),
                         ]);
                         setConvCursor(result.next_cursor);
                       })
@@ -938,7 +981,10 @@ export function Workspace({
                   : null,
               )
             }
-            onBack={() => setPane("chat")}
+            onBack={() => {
+              setPane("chat");
+              requestAnimationFrame(() => document.getElementById("question")?.focus());
+            }}
           />
         </section>
       </div>

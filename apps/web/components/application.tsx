@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import {
   ArrowRight,
@@ -16,6 +16,7 @@ import { browserAuth } from "@/lib/supabase/client";
 import type { PublicConfig } from "@/lib/config";
 import { Workspace } from "@/components/workspace";
 import { Brand } from "@/components/brand";
+import { rememberConversation } from "@/lib/conversation-location";
 export function Application({
   settings,
 }: {
@@ -60,8 +61,10 @@ function ConnectedApplication({ config }: { config: PublicConfig }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [recovery, setRecovery] = useState(false);
+  const currentUser = useRef<string | null>(null);
   useEffect(() => {
     let mounted = true;
+    let authVersion = 0;
     // Read browser callback state after the server's initial render has hydrated.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRecovery(
@@ -70,7 +73,8 @@ function ConnectedApplication({ config }: { config: PublicConfig }) {
     auth.auth
       .getSession()
       .then(({ data }) => {
-        if (mounted) {
+        if (mounted && authVersion === 0) {
+          currentUser.current = data.session?.user.id ?? null;
           setSession(data.session);
           setLoading(false);
         }
@@ -80,6 +84,11 @@ function ConnectedApplication({ config }: { config: PublicConfig }) {
       });
     const { data } = auth.auth.onAuthStateChange((event, next) => {
       if (mounted) {
+        authVersion++;
+        const nextUser = next?.user.id ?? null;
+        if (event === "SIGNED_OUT" || (currentUser.current && currentUser.current !== nextUser))
+          rememberConversation(null);
+        currentUser.current = nextUser;
         setSession(next);
         setLoading(false);
         if (event === "PASSWORD_RECOVERY") setRecovery(true);

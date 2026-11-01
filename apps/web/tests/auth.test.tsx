@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi, beforeEach } from "vitest";
@@ -163,4 +163,30 @@ it("shows callback failure safely on the initial sign-in screen", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This sign-in link expired or could not be verified",
   );
+});
+
+it("does not replace a newer auth event with a stale initial session result", async () => {
+  let resolveInitial!: (value: unknown) => void;
+  mocks.getSession.mockReturnValue(new Promise((resolve) => { resolveInitial = resolve; }));
+  render(<Application settings={{ config, missing: [] }} />);
+  await act(async () => { authEvent("SIGNED_IN", { user: { id: "B" }, access_token: "fixture-b" }); });
+  expect(await screen.findByText("Workspace B")).toBeInTheDocument();
+  await act(async () => { resolveInitial({ data: { session: { user: { id: "A" }, access_token: "fixture-a" } } }); });
+  expect(screen.getByText("Workspace B")).toBeInTheDocument();
+  expect(screen.queryByText("Workspace A")).not.toBeInTheDocument();
+});
+
+it("clears conversation location on account switches and logout while preserving other URL state", async () => {
+  const id = "12dd4c1f-5c15-4842-b083-a0183a0fe346";
+  mocks.getSession.mockResolvedValue({ data: { session: { user: { id: "A" }, access_token: "fixture-a" } } });
+  render(<Application settings={{ config, missing: [] }} />);
+  await screen.findByText("Workspace A");
+  window.history.replaceState(null, "", `/?view=notes&conversation=${id}#sources`);
+  await act(async () => { authEvent("SIGNED_IN", { user: { id: "B" }, access_token: "fixture-b" }); });
+  expect(window.location.search).toBe("?view=notes");
+  expect(window.location.hash).toBe("#sources");
+  window.history.replaceState(null, "", `/?conversation=${id}#sources`);
+  await act(async () => { authEvent("SIGNED_OUT", null); });
+  expect(window.location.search).toBe("");
+  expect(window.location.hash).toBe("#sources");
 });

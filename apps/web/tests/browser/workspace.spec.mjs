@@ -58,6 +58,11 @@ test("desktop three panes, keyboard question, cited original page and signed ref
     page.getByRole("img", { name: /Original PDF page 3/ }),
   ).toBeVisible();
   await expect(page.getByLabel("PDF page number")).toHaveValue("3");
+  await expect(page).toHaveURL(/conversation=22222222-2222-4222-8222-222222222222/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Browser fixture conversation" })).toBeVisible();
+  await page.getByRole("button", { name: /Open Browser fixture.*page 3/ }).first().click();
+  await expect(page.getByRole("img", { name: /Original PDF page 3/ })).toBeVisible();
   await page.getByRole("button", { name: "Refresh source" }).click();
   await expect(
     page.getByRole("img", { name: /Original PDF page 3/ }),
@@ -124,6 +129,25 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   });
   await page.getByRole("button", { name: "Back to chat" }).click();
   await expect(page.getByLabel("Ask about your documents")).toBeVisible();
+  await expect(page.getByLabel("Ask about your documents")).toBeFocused();
+});
+test("tablet restores a conversation and its scoped citation without horizontal workspace scrolling", async ({ page, context }) => {
+  await authenticate(context);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/?conversation=22222222-2222-4222-8222-222222222222");
+  await expect(page.getByRole("heading", { name: "Browser fixture conversation" })).toBeVisible();
+  await expect(page.getByLabel("Ask about your documents")).toBeEnabled();
+  const source = page.getByRole("button", { name: /Open Browser fixture.*page 3/ });
+  if (!(await source.count())) {
+    await page.getByLabel("Ask about your documents").fill("Show a tablet fixture source");
+    await page.getByLabel("Ask about your documents").press("Enter");
+  }
+  await expect(source.first()).toBeVisible();
+  await source.first().click();
+  await expect(page.getByRole("img", { name: /Original PDF page 3/ })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await expect(page.getByLabel("Ask about your documents")).toBeFocused();
 });
 test("authentication screens remain keyboard accessible on desktop and mobile", async ({
   page,

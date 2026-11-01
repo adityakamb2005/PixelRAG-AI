@@ -5,15 +5,18 @@ import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { Workspace } from "@/components/workspace";
 import {
   ApiClient,
+  ApiError,
   type DocumentRecord,
   type Conversation,
 } from "@/lib/api/client";
 vi.mock("@/components/pdf-viewer", () => ({
-  PdfViewer: () => <div>Isolated PDF viewer unit fixture</div>,
+  PdfViewer: ({ target }: { target: { documentId: string } | null }) => (
+    <div>{target ? `Isolated source: ${target.documentId}` : "No source selected"}</div>
+  ),
 }));
 vi.mock("@/components/chat-panel", () => ({
   ChatPanel: ({ conversation }: { conversation: Conversation }) => (
-    <div>Conversation scope: {conversation.document_ids.join(",")}</div>
+    <><div>Conversation scope: {conversation.document_ids.join(",")}</div><p>{conversation.scope_available ? "Scope available" : "Scope unavailable"}</p></>
   ),
 }));
 const doc: DocumentRecord = {
@@ -39,6 +42,7 @@ const auth = {
   },
 } as unknown as SupabaseClient;
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
   vi.spyOn(ApiClient.prototype, "documents").mockResolvedValue({
     items: [doc],
@@ -48,6 +52,73 @@ beforeEach(() => {
     items: [],
     next_cursor: null,
   });
+});
+
+const restoredId = "12dd4c1f-5c15-4842-b083-a0183a0fe346";
+const restoredChat: Conversation = {
+  id: restoredId, title: "Restored conversation", document_ids: ["doc"], scope_available: true,
+  created_at: doc.created_at, updated_at: doc.updated_at,
+};
+
+it("restores an authorized conversation outside the first list page after reload", async () => {
+  window.history.replaceState(null, "", `/?view=notes&conversation=${restoredId}#sources`);
+  const get = vi.spyOn(ApiClient.prototype, "conversation").mockResolvedValue(restoredChat);
+  render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
+  await screen.findByText("Conversation scope: doc");
+  expect(get).toHaveBeenCalledWith(restoredId);
+  expect(window.location.search).toContain("view=notes");
+  expect(window.location.search).toContain(`conversation=${restoredId}`);
+  expect(window.location.hash).toBe("#sources");
+});
+
+it("rejects unavailable or foreign conversation restoration without cached content", async () => {
+  window.history.replaceState(null, "", `/?view=notes&conversation=${restoredId}#sources`);
+  vi.spyOn(ApiClient.prototype, "conversation").mockRejectedValue(new ApiError(404, "not_found", "Unavailable"));
+  render(<Workspace auth={auth} config={config} user={{ id: "other-user" } as User} onSignedOut={vi.fn()} />);
+  await screen.findByText("This conversation is unavailable. Choose another conversation.");
+  expect(screen.queryByText("Conversation scope: doc")).not.toBeInTheDocument();
+  expect(window.location.search).toBe("?view=notes");
+  expect(window.location.hash).toBe("#sources");
+});
+
+it("does not send malformed conversation identifiers to the API", async () => {
+  window.history.replaceState(null, "", "/?conversation=malformed&view=notes#sources");
+  const get = vi.spyOn(ApiClient.prototype, "conversation");
+  render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
+  await screen.findByText("Handwritten AVL notes");
+  expect(get).not.toHaveBeenCalled();
+  expect(window.location.search).toBe("?view=notes");
+});
+
+it("refreshes active scope even when that conversation is beyond the first list page", async () => {
+  window.history.replaceState(null, "", `/?conversation=${restoredId}`);
+  const get = vi.spyOn(ApiClient.prototype, "conversation")
+    .mockResolvedValueOnce(restoredChat).mockResolvedValueOnce({ ...restoredChat, scope_available: false });
+  render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
+  await screen.findByText("Scope available");
+  await userEvent.click(screen.getByRole("button", { name: "Refresh library" }));
+  await screen.findByText("Scope unavailable");
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+it("clears a source from another document when selecting a conversation", async () => {
+  vi.spyOn(ApiClient.prototype, "conversations").mockResolvedValue({ items: [{ ...restoredChat, document_ids: ["different"] }], next_cursor: null });
+  render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
+  await userEvent.click(await screen.findByText("Handwritten AVL notes"));
+  await screen.findByText("Isolated source: doc");
+  await userEvent.click(screen.getByRole("button", { name: "Chats" }));
+  await userEvent.click(screen.getByRole("button", { name: "Restored conversation" }));
+  await screen.findByText("No source selected");
+  expect(window.location.search).toContain(`conversation=${restoredId}`);
+});
+
+it("offers local reauthentication after a library session failure", async () => {
+  const signedOut = vi.fn();
+  vi.spyOn(ApiClient.prototype, "documents").mockRejectedValue(new ApiError(401, "unauthenticated", "Your session expired. Sign in again."));
+  render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={signedOut} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Sign in again" }));
+  await waitFor(() => expect(signedOut).toHaveBeenCalled());
+  expect(auth.auth.signOut).toHaveBeenCalledWith({ scope: "local" });
 });
 it("creates conversations only from explicitly selected ready documents", async () => {
   const create = vi
