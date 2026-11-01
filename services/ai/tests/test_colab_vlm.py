@@ -208,7 +208,7 @@ def test_native_processor_messages_pixels_and_generation_contract(inputs):
     assert stats["generated_tokens"] == 2 and stats["processed_image_pixels"] == 262144
 
 
-@pytest.mark.parametrize("grid", [(1, 128, 128), (2, 32, 32)])
+@pytest.mark.parametrize("grid", [(1, 128, 128), (2, 32, 32), (1, -2, -2), (1, 31, 32)])
 def test_actual_processor_grid_budget_is_checked_before_generate(inputs, grid):
     image, source = vlm.select_source(inputs)
     torch, model, processor = generation_interfaces(grid)
@@ -223,6 +223,60 @@ def test_nonfinite_fp16_logits_cannot_produce_an_accepted_answer(inputs, score):
     torch, model, processor = generation_interfaces(score=score)
     with pytest.raises(vlm.ProbeError, match="nonfinite_generation_logits"):
         vlm.generate(torch, model, processor, image, source)
+
+
+@pytest.mark.parametrize("variant,limit", [("full-page-1mp-v3", 1048576), ("full-page-2mp-v3", 2097152)])
+def test_resolution_experiment_preserves_query_source_and_output_budget(inputs, variant, limit):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces()
+    _, stats = vlm.generate(torch, model, processor, image, source, variant)
+    assert processor.apply_chat_template.call_args.kwargs["images_kwargs"]["max_pixels"] == limit
+    assert model.generate.call_args.kwargs["max_new_tokens"] == 512
+    text = processor.apply_chat_template.call_args.args[0][-1]["content"][-1]["text"]
+    assert text == f"Question: {source['query']}\nCitation ID: {source['citation_id']}; page {source['page_number']}."
+    assert stats["image_input"]["mode"] == "full_page"
+    assert stats["image_input"]["input_image_sha256"] == source["image"]["sha256"]
+    assert stats["image_input"]["bbox"] is None and stats["image_input"]["selection"] == "retrieved_page"
+
+
+def test_explicit_crop_preserves_original_page_traceability_and_deterministic_bytes(inputs):
+    image, source = vlm.select_source(inputs)
+    original_source = copy.deepcopy(source)
+    region, metadata = vlm.prepare_image(image, source, "manual-crop-1mp-v3", [0.2, 0.1, 0.8, 0.6])
+    try:
+        assert metadata["pixel_bbox"] == [1, 0, 5, 5]  # floor/ceil on the 6x8 fixture.
+        assert region.size == (4, 5) and metadata["selection"] == "manual_experiment"
+        assert metadata["source_image_sha256"] == source["image"]["sha256"]
+        assert metadata["input_image_sha256"] != metadata["source_image_sha256"]
+        second, repeated = vlm.prepare_image(image, source, "manual-crop-1mp-v3", metadata["bbox"])
+        second.close()
+        assert repeated == metadata and source == original_source
+    finally:
+        region.close()
+
+
+@pytest.mark.parametrize("variant,crop", [
+    ("full-page-1mp-v3", [0, 0, 1, 1]), ("manual-crop-1mp-v3", None),
+    ("manual-crop-1mp-v3", [0.8, 0, 0.2, 1]), ("manual-crop-1mp-v3", [0, -0.1, 1, 1]),
+    ("manual-crop-1mp-v3", [0, 0, float("nan"), 1]), ("manual-crop-1mp-v3", [False, 0, 1, 1]),
+])
+def test_invalid_region_or_profile_stops_before_any_model_call(inputs, variant, crop):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces()
+    with pytest.raises(vlm.ProbeError):
+        vlm.generate(torch, model, processor, image, source, variant, crop)
+    processor.apply_chat_template.assert_not_called()
+    model.generate.assert_not_called()
+
+
+def test_actual_grid_accepts_2mp_only_for_the_controlled_higher_resolution_variant(inputs):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces((1, 64, 96))
+    with pytest.raises(vlm.ProbeError, match="visual_input_budget_exceeded"):
+        vlm.generate(torch, model, processor, image, source)
+    model.generate.assert_not_called()
+    _, stats = vlm.generate(torch, model, processor, image, source, "full-page-2mp-v3")
+    assert stats["processed_image_pixels"] == 1572864 and stats["max_image_pixels"] == 2097152
 
 
 @pytest.mark.parametrize("unsafe_name", ["../escape.py", "inputs/../../escape.png", "inputs/pages/page-12.png:stream"])

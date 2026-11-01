@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "notebooks"), str(ROOT / "services/ai/src")]
 import colab_vlm as experiment
-from pixelrag_ai.vlm import SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_V1, SYSTEM_PROMPT_VERSION
+from pixelrag_ai.vlm import SYSTEM_PROMPT_HISTORY, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_V1, SYSTEM_PROMPT_VERSION
 
 evidence = experiment.evidence_module()
 EvidenceError = evidence.EvidenceError
@@ -67,6 +67,35 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         variants = {sha(manifest): "LF", sha(manifest.replace(b"\n", b"\r\n")): "CRLF"}
         require(report["model_pin_sha256"] in variants, "generation_manifest_hash_mismatch")
         require(report["selected_dtype"] == "float16" and report["attention"] == "sdpa", "generation_precision_mismatch")
+        require(report.get("semantic_correctness_verified", False) is False
+                and report.get("assistant_grounding_review", "pending") == "pending", "invalid_semantic_review_scope")
+        old_sha = sha(SYSTEM_PROMPT_V1.encode())
+        if "prompt" in report:
+            prompt = report["prompt"]
+            require(isinstance(prompt, dict) and set(prompt) == {"version", "sha256"}
+                    and isinstance(prompt["version"], str)
+                    and SYSTEM_PROMPT_HISTORY.get(prompt["version"]) == prompt["sha256"],
+                    "generation_prompt_mismatch")
+            attribution = {**prompt, "basis": "recorded_in_report"}
+        else:
+            attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
+                           "basis": "inferred_from_451338c_not_recorded_in_report"}
+        max_pixels = experiment.MAX_PIXELS
+        image_input = None
+        if attribution["version"] == "visual-grounding-v3":
+            variant = report["generation_variant"]
+            require(variant in experiment.GENERATION_VARIANTS, "generation_variant_mismatch")
+            require(report["semantic_correctness_verified"] is False
+                    and report["assistant_grounding_review"] == "pending", "invalid_semantic_review_scope")
+            image_input = report["image_input"]
+            source_path = pages / Path(source["image"]["path"]).name
+            prepared, expected = experiment.prepare_image(source_path, source, variant, image_input.get("bbox"))
+            prepared.close()
+            require(evidence.canonical(image_input) == evidence.canonical(expected), "generation_image_input_mismatch")
+            max_pixels = experiment.GENERATION_VARIANTS[variant]["max_pixels"]
+        else:
+            require("generation_variant" not in report and "image_input" not in report,
+                    "unexpected_historical_generation_variant")
         runtime = report["runtime"]
         require(runtime["profile"] == "colab-t4-fp16-v1"
                 and re.fullmatch(r"3\.13\.\d+", runtime["python"]) is not None
@@ -105,23 +134,13 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         area = math.prod(grid) * 16 * 16
         require(type(tokens["processed_image_pixels"]) is int and tokens["processed_image_pixels"] == area
                 and type(tokens["max_image_pixels"]) is int
-                and tokens["max_image_pixels"] == experiment.MAX_PIXELS and area <= experiment.MAX_PIXELS,
+                and tokens["max_image_pixels"] == max_pixels and area <= max_pixels,
                 "invalid_generation_image_budget")
         require(isinstance(report["raw_output"], str) and len(report["raw_output"]) <= 16000,
                 "invalid_generation_output")
         answer = experiment.validate_answer(report["raw_output"], source, True)
         require(evidence.canonical(answer.model_dump(mode="json")) == evidence.canonical(report["answer"]),
                 "generation_answer_changed")
-        old_sha = sha(SYSTEM_PROMPT_V1.encode())
-        if "prompt" in report:
-            prompt = report["prompt"]
-            require(prompt in ({"version": "visual-grounding-v1", "sha256": old_sha},
-                               {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256}),
-                    "generation_prompt_mismatch")
-            attribution = {**prompt, "basis": "recorded_in_report"}
-        else:
-            attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
-                           "basis": "inferred_from_451338c_not_recorded_in_report"}
     except EvidenceError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, experiment.ProbeError):
@@ -134,6 +153,8 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         "model_manifest_byte_variant": variants[report["model_pin_sha256"]], "prompt_attribution": attribution,
         "production_pipeline_verified": False, "hosted_vlm_verified": False,
         "clickable_citations_verified": False, "human_grounding_review": "pending",
+        "semantic_correctness_verified": False, "assistant_grounding_review": "requires_independent_review",
+        "image_input": image_input,
         "summary": {"model_id": report["model_id"], "model_revision": report["model_revision"],
                     "precision": report["selected_dtype"], "page_number": source["page_number"],
                     "row": source["row"], "citation_scope": source["citation_scope"],
@@ -154,8 +175,16 @@ def import_report(path: Path, inputs: Path, pages: Path, pdf: Path, destination:
     receipt = verify(data, inputs, pages, pdf)
     target = destination / receipt["generation_report_sha256"]
     require(not target.is_symlink() and target.resolve().is_relative_to(private), "unsafe_generation_destination")
-    payloads = {"generation.json": data,
-                "verification.json": (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode()}
+    receipt_bytes = (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode()
+    receipt_name = "verification.json"
+    previous = target / receipt_name
+    require(not previous.is_symlink(), "unsafe_generation_destination")
+    if previous.exists() and evidence.read_bounded(previous, 5_000_000) != receipt_bytes:
+        # Verifier improvements append a new receipt; raw output and old receipts stay immutable.
+        # Short filename also fits Windows MAX_PATH in ordinary checkout/temp roots.
+        # Existing bytes are still compared in full, so a prefix collision cannot overwrite evidence.
+        receipt_name = f"verification-{sha(receipt_bytes)[:16]}.json"
+    payloads = {"generation.json": data, receipt_name: receipt_bytes}
     for name, value in payloads.items():
         output = target / name
         require(not output.is_symlink(), "unsafe_generation_destination")
@@ -167,7 +196,7 @@ def import_report(path: Path, inputs: Path, pages: Path, pdf: Path, destination:
         if not output.exists():
             with output.open("xb") as stream:
                 stream.write(value)
-    return {**receipt, "private_directory": str(target.resolve())}
+    return {**receipt, "private_directory": str(target.resolve()), "verification_receipt": receipt_name}
 
 
 def main() -> None:
@@ -187,7 +216,8 @@ def main() -> None:
         raise SystemExit(1) from None
     print(json.dumps({"verified": True, "summary": receipt["summary"],
                       "private_directory": receipt["private_directory"],
-                      "human_grounding_review": "pending", "production_pipeline_verified": False}, indent=2))
+                      "human_grounding_review": "pending", "semantic_correctness_verified": False,
+                      "production_pipeline_verified": False}, indent=2))
 
 
 if __name__ == "__main__":

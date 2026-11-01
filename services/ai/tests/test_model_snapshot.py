@@ -6,10 +6,15 @@ import json
 from pathlib import Path
 import re
 import tomllib
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from pixelrag_ai import gpu_readiness, model_snapshot
+from pixelrag_ai.config import Settings, UPSTREAM_REVISION
+from pixelrag_ai.embedding import OfficialPixelRAGEmbedder
+from pixelrag_ai.errors import EngineError
 
 
 @pytest.fixture
@@ -38,6 +43,51 @@ def test_model_pin_is_immutable_and_has_all_runtime_artifacts():
         assert re.fullmatch(r"[a-zA-Z0-9_.]+", item["path"])
         assert re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
         assert item["size"] > 0
+
+
+def test_runtime_loader_rejects_mutated_snapshot_before_upstream_or_gpu_import(snapshot, monkeypatch):
+    path, _, pin = snapshot
+    (path / "config.json").write_bytes(b"modified private path fixture")
+    monkeypatch.setattr("pixelrag_ai.embedding.importlib.metadata.distribution",
+                        lambda *_: pytest.fail("Invalid snapshot must not reach upstream loading"))
+    adapter = OfficialPixelRAGEmbedder(Settings(model_path=str(path), model_revision=pin["revision"]))
+    with pytest.raises(EngineError) as error:
+        adapter._load()
+    assert error.value.code == "model_snapshot_invalid" and error.value.status == 503
+    assert str(path) not in str(error.value) and adapter._engine is None
+
+
+def test_runtime_loader_rejects_unreviewed_revision_even_when_directory_name_matches(tmp_path):
+    path = tmp_path / ("b" * 40)
+    path.mkdir()
+    adapter = OfficialPixelRAGEmbedder(Settings(model_path=str(path), model_revision=path.name))
+    with pytest.raises(EngineError) as error:
+        adapter._load()
+    assert error.value.code == "embedding_not_configured"
+
+
+def test_runtime_loader_verifies_snapshot_once_before_first_fake_upstream_load(snapshot, monkeypatch):
+    """A tiny loader-order fixture; neither real weights nor GPU inference are used."""
+    path, _, pin = snapshot
+    stages = []
+    real_verify = model_snapshot.verify_snapshot
+    def verify(value):
+        result = real_verify(value)
+        stages.append("snapshot_verified")
+        return result
+    monkeypatch.setattr(model_snapshot, "verify_snapshot", verify)
+    distribution = SimpleNamespace(read_text=lambda _: json.dumps({"vcs_info": {"commit_id": UPSTREAM_REVISION}}))
+    monkeypatch.setattr("pixelrag_ai.embedding.importlib.metadata.distribution", lambda _: distribution)
+    marker = object()
+    def load(*args):
+        assert stages == ["snapshot_verified"]
+        stages.append("fake_upstream_loaded")
+        return marker
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)))
+    monkeypatch.setitem(sys.modules, "pixelrag_embed", SimpleNamespace(embed=SimpleNamespace(_init_direct_gpu=load)))
+    adapter = OfficialPixelRAGEmbedder(Settings(model_path=str(path), model_revision=pin["revision"]))
+    assert adapter._load() is marker and adapter._load() is marker
+    assert stages == ["snapshot_verified", "fake_upstream_loaded"]
 
 
 def test_verify_accepts_complete_snapshot_and_rejects_checksum_and_revision(snapshot):

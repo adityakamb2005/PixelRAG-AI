@@ -80,8 +80,8 @@ the prepared code, not asserted as an independently recorded run field.
 The new `visual-grounding-v2` prompt asks for readable identifiers, before/after
 links, rotation direction, relevant-figure isolation and uncertainty/abstention for
 unreadable evidence. It includes no expected node values or LL answer. New reports
-record prompt version/SHA-256. **The revised prompt has not run on GPU.** The old
-report is never relabelled as a v2 outcome.
+record prompt version/SHA-256. The separately downloaded v2 report below records a
+real run and an observed factual failure. The first report is never relabelled as v2.
 
 The production adapter remains authenticated HTTPS OpenAI-compatible chat completions
 with image data URLs, bounded history and structured JSON output. It can request
@@ -109,9 +109,64 @@ conflicting evidence/public destinations. They never run inference, upload conte
 or publish database state. See the [interactive runbook](../docs/free-vlm-experiment.md)
 to repeat the same image/query with the versioned prompt and keep each result separate.
 
-Next evidence milestone: a real v2 response explaining the visible relationships,
-then independent human review. The production milestone is still authenticated PDF
+Next evidence milestone: execute the controlled v3 full-page experiments below,
+then review their actual visible relationships independently. No improvement is assumed. The production milestone is still authenticated PDF
 upload → durable worker → compatible live Qwen visual retrieval → authorized hosted
 VLM → persisted answer → correct clickable original-PDF citation. Production GPU
 service, provider entitlement/privacy, hosted inference and real navigation remain
 external gates. Architecture, embedding pin, production locks and deployment are unchanged.
+
+
+## Second genuine run: v2 factual grounding failure
+
+The separate downloaded report `generation (1).json` has SHA-256
+`8a56e3cd1ef1766e422d1c064ed8207cf3347d13c1f5de5b791ad9905a404447`.
+Its recorded prompt is `visual-grounding-v2`, SHA-256
+`0b9bd0c613658154573e77e0d38d95a99d2c992fb384f635e03f7443ecc4c88d`.
+The model revision, original PDF hash, selected PNG hash and original page-7/rank-1
+mapping match the evidence above. Raw output stays in ignored private evidence storage.
+
+| Item | Recorded v2 single-run result |
+| --- | --- |
+| Model load / generation | 7.477759 s / 17.539964 s |
+| Input / generated tokens | 1,323 / 278; EOS reached |
+| Full-page processed image | Grid `[1, 76, 52]`; 1,011,712 pixels; 1 MP cap |
+| Peak allocated / reserved GPU memory | 4.4686 / 4.5098 GiB |
+| Output contract | Valid JSON and permitted experiment citation |
+| Semantic outcome | **Failed assistant visual review; independent human review pending** |
+
+The model called the LL operation a left rotation and described incorrect root/child
+relationships. Those assertions contradict the upper LL figure's visible before/after
+structure summarized in the first assistant review. The report's `grounded` status is
+therefore a model assertion, not a verified outcome. Do not score this answer as correct
+because its JSON, EOS or citation checks passed. Preserve the report unchanged.
+
+The page contains several different rotation figures. Figure conflation and loss of
+small handwritten detail after downsampling are plausible explanations, not measured
+causes. A prompt change alone did not establish better accuracy. The root error and
+operation direction need independent visual assessment against the actual supplied image.
+
+## Prepared controlled v3 experiments; no GPU results yet
+
+`visual-grounding-v3` preserves v1/v2 prompt history and asks for figure selection and
+visible root/left/right links before interpreting an operation, consistency between
+those claims, and explicit uncertainty. No answer labels, expected node values or fixed
+rotation direction are supplied. Its SHA-256 is
+`c671c58e0a51847f1996a3abf022de8992327a5d301c3af35576dded9a988b7e`.
+
+The notebook prepares three separately identified, isolated development variants:
+
+- `full-page-1mp-v3`: same image-pixel/output limits as v2, isolating the prompt change.
+- `full-page-2mp-v3`: same model, source, query, prompt and 512-token output budget,
+  with a 2 MP image cap to test resolution separately. It retains the full page.
+- `manual-crop-1mp-v3`: optional explicit original-page normalized region chosen by
+  the experiment operator. It records original PNG/page/hash, normalized and exact
+  floor/ceil pixel bounds, derived PNG hash/dimensions and manual-selection provenance.
+  This is not automatic tile retrieval, an unbiased retrieval result or production logic.
+
+Each subprocess exits before the next load; free Colab resource restrictions remain.
+The pinned embedding/generation models and production dependencies are unchanged.
+No v3, 2 MP or crop inference has been executed by this sprint. A higher resolution or
+selected region is not evidence of better grounding until actual results are reviewed.
+Use the [grounding review record](grounding-review.md); automated parsing never establishes
+image truth or authenticates an annotator's identity.

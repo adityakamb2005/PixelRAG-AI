@@ -13,7 +13,8 @@ from pixelrag_ai.config import Settings
 from pixelrag_ai.errors import EngineError
 from pixelrag_ai.main import create_app
 from pixelrag_ai.models import AnswerRequest, RetrieveRequest, StorageRef
-from pixelrag_ai.vlm import HostedVLM, SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_V1, SYSTEM_PROMPT_VERSION
+from pixelrag_ai.vlm import (HostedVLM, SYSTEM_PROMPT, SYSTEM_PROMPT_HISTORY, SYSTEM_PROMPT_SHA256,
+                            SYSTEM_PROMPT_V1, SYSTEM_PROMPT_V2, SYSTEM_PROMPT_VERSION)
 from test_engine import OWNER, setup_engine
 
 
@@ -79,9 +80,11 @@ def test_mock_provider_receives_actual_rendered_image_and_validates_citation(set
 
 def test_prompt_preserves_authentic_v1_evidence_and_versions_new_grounding_instructions():
     assert hashlib.sha256(SYSTEM_PROMPT_V1.encode("utf-8")).hexdigest() == "a41305e4c9ab0ebb6161e529e70bcc04e24a8f44a6ecf1251b2b2a96b7821e65"
-    assert SYSTEM_PROMPT_VERSION == "visual-grounding-v2"
+    assert hashlib.sha256(SYSTEM_PROMPT_V2.encode("utf-8")).hexdigest() == "0b9bd0c613658154573e77e0d38d95a99d2c992fb384f635e03f7443ecc4c88d"
+    assert SYSTEM_PROMPT_VERSION == "visual-grounding-v3"
     assert SYSTEM_PROMPT != SYSTEM_PROMPT_V1
     assert SYSTEM_PROMPT_SHA256 == hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+    assert SYSTEM_PROMPT_HISTORY[SYSTEM_PROMPT_VERSION] == SYSTEM_PROMPT_SHA256
 
 
 @pytest.mark.parametrize("citation", [uuid4(), uuid5(NAMESPACE_URL, "fixture-live-authorized-source")])

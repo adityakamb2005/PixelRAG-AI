@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import numpy as np
+import faiss
 import pytest
 
 from pixelrag_ai.config import Settings
@@ -228,3 +229,69 @@ def test_build_checks_deadline_before_each_artifact_upload(setup_engine, monkeyp
         engine.build(request)
     assert error.value.code == "build_timeout"
     assert all(bucket != "page-images" and not key.endswith("manifest.json") for bucket, key in store.data)
+
+
+@pytest.mark.parametrize("case", ["nonunit", "zero", "nan", "dimension", "coverage", "wrong_metric"])
+def test_persisted_faiss_content_is_checked_even_when_its_checksum_matches(setup_engine, case):
+    engine, store, _, request = setup_engine
+    built = engine.build(request)
+    manifest = json.loads(store.get(built.manifest, 2_000_000))
+    dimension, count = (16 if case == "dimension" else 2048), (1 if case == "coverage" else 2)
+    vectors = np.zeros((count, dimension), dtype=np.float32)
+    vectors[:, 0] = {"nonunit": 3.0, "zero": 0.0, "nan": float("nan")}.get(case, 1.0)
+    index = faiss.IndexFlatL2(dimension) if case == "wrong_metric" else faiss.IndexFlatIP(dimension)
+    index.add(vectors)
+    data = faiss.serialize_index(index).tobytes()
+    manifest["vectors"]["sha256"] = digest(data)
+    store.data[("retrieval-artifacts", manifest["vectors"]["key"])] = data
+    store.data[(built.manifest.bucket, built.manifest.key)] = encode_json(manifest)
+    with pytest.raises(EngineError) as error:
+        engine.retrieve(RetrieveRequest(owner_id=OWNER, indexes=[built.index], query="mechanics fixture", top_k=1))
+    assert error.value.code == "invalid_index"
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "vector_sha256", "image_sha256", "missing_source", "count_boolean"])
+def test_manifest_rejects_invalid_digest_metadata_before_faiss_deserialization(setup_engine, field, monkeypatch):
+    engine, store, _, request = setup_engine
+    built = engine.build(request)
+    manifest = json.loads(store.get(built.manifest, 2_000_000))
+    if field == "source_sha256": manifest["source_sha256"] = "z" * 64
+    elif field == "vector_sha256": manifest["vectors"]["sha256"] = "Z" * 64
+    elif field == "image_sha256": manifest["pages"][0]["image_sha256"] = "x" * 64
+    elif field == "missing_source": del manifest["source_sha256"]
+    elif field == "count_boolean": manifest["vectors"]["count"] = True
+    store.data[(built.manifest.bucket, built.manifest.key)] = encode_json(manifest)
+    monkeypatch.setattr(faiss, "deserialize_index", lambda *_: pytest.fail("invalid manifest must not reach native FAISS"))
+    with pytest.raises(EngineError) as error:
+        engine.retrieve(RetrieveRequest(owner_id=OWNER, indexes=[built.index], query="mechanics fixture", top_k=1))
+    assert error.value.code == "invalid_manifest"
+
+
+def test_duplicate_manifest_fields_do_not_override_original_identity(setup_engine):
+    engine, store, _, request = setup_engine
+    built = engine.build(request)
+    raw = store.get(built.manifest, 2_000_000)
+    store.data[(built.manifest.bucket, built.manifest.key)] = raw[:-1] + b',"schema_version":1}'
+    with pytest.raises(EngineError) as error:
+        engine.load_manifest(OWNER, built.index)
+    assert error.value.code == "invalid_manifest"
+
+
+def test_nonnumeric_embedding_failure_is_structured():
+    with pytest.raises(EngineError) as error:
+        checked_vectors([["not-a-number"]], 1, 2048)
+    assert error.value.code == "invalid_embeddings"
+
+
+@pytest.mark.parametrize("field,value", [("page_number", True), ("page_number", "1"),
+                                        ("width", 833.0), ("height", True), ("width", 40_000_001)])
+def test_manifest_page_metadata_cannot_be_coerced_or_exceed_pixel_budget(setup_engine, field, value, monkeypatch):
+    engine, store, _, request = setup_engine
+    built = engine.build(request)
+    manifest = json.loads(store.get(built.manifest, 2_000_000))
+    manifest["pages"][0][field] = value
+    store.data[(built.manifest.bucket, built.manifest.key)] = encode_json(manifest)
+    monkeypatch.setattr(faiss, "deserialize_index", lambda *_: pytest.fail("invalid page must not reach native FAISS"))
+    with pytest.raises(EngineError) as error:
+        engine.retrieve(RetrieveRequest(owner_id=OWNER, indexes=[built.index], query="mechanics fixture", top_k=1))
+    assert error.value.code == "invalid_manifest"

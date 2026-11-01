@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,13 +28,29 @@ def encode_json(value: object) -> bytes:
 
 
 def checked_vectors(value: np.ndarray, count: int, dimension: int | None = None) -> np.ndarray:
-    matrix = np.asarray(value, dtype=np.float32)
+    try:
+        matrix = np.asarray(value, dtype=np.float32)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise EngineError("invalid_embeddings", "Embedding values must be numeric.") from exc
     if matrix.ndim != 2 or matrix.shape[0] != count or matrix.shape[1] < 1 or (dimension and matrix.shape[1] != dimension) or not np.isfinite(matrix).all():
         raise EngineError("invalid_embeddings", "Embedding dimensions or coverage are invalid.")
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     if not np.isfinite(norms).all() or np.any(norms <= 1e-8):
         raise EngineError("invalid_embeddings", "Embedding vectors must be finite and nonzero.")
     return np.ascontiguousarray(matrix / norms, dtype=np.float32)
+
+
+def _manifest_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate manifest key")
+        result[key] = value
+    return result
+
+
+def _sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
 class VisualEngine:
@@ -67,24 +84,32 @@ class VisualEngine:
     def load_manifest(self, owner: UUID, index: IndexRef) -> dict:
         raw = self.store.get(self.manifest_ref(owner, index), 2_000_000)
         try:
-            manifest = json.loads(raw)
-            if manifest["schema_version"] != 1:
+            manifest = json.loads(raw, object_pairs_hook=_manifest_object)
+            if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
                 raise ValueError("manifest version")
             if manifest["owner_id"] != str(owner) or manifest["index"] != index.model_dump(mode="json") or manifest["profile"] != self.profile:
                 raise ValueError("identity")
             pages = manifest["pages"]
-            if not 1 <= len(pages) <= self.settings.max_pages or manifest["vectors"]["count"] != len(pages):
+            vectors = manifest["vectors"]
+            if (not isinstance(pages, list) or not 1 <= len(pages) <= self.settings.max_pages
+                    or type(vectors["count"]) is not int or vectors["count"] != len(pages)
+                    or not _sha256(manifest["source_sha256"]) or not _sha256(vectors["sha256"])):
                 raise ValueError("coverage")
             for number, value in enumerate(pages, start=1):
+                if (not isinstance(value, dict)
+                        or any(type(value[field]) is not int for field in ("page_number", "width", "height"))
+                        or value["width"] * value["height"] > self.settings.max_page_pixels):
+                    raise ValueError("page integer metadata or pixel limit")
                 page = Page.model_validate({key: value[key] for key in Page.model_fields})
                 if page.document_id != index.document_id or page.id != uuid5(index.document_id, f"page:{number}") or page.page_number != number:
                     raise ValueError("page identity")
                 if page.image != StorageRef(bucket="page-images", key=f"{owner}/{index.document_id}/{page.id}.png"):
                     raise ValueError("image path")
-                if not isinstance(value["image_sha256"], str) or len(value["image_sha256"]) != 64:
+                if not _sha256(value["image_sha256"]):
                     raise ValueError("image digest")
             expected_key = f"{self._prefix(owner, index.document_id, index.index_version)}/index.faiss"
-            if manifest["vectors"]["key"] != expected_key or manifest["vectors"]["dimension"] != 2048:
+            if (vectors["key"] != expected_key or type(vectors["dimension"]) is not int
+                    or vectors["dimension"] != 2048):
                 raise ValueError("index identity")
             return manifest
         except (KeyError, TypeError, ValueError) as exc:
@@ -100,9 +125,14 @@ class VisualEngine:
             if not isinstance(index, faiss.IndexFlatIP) or index.ntotal != metadata["count"] or index.d != metadata["dimension"]:
                 raise ValueError("index shape")
             # These are only service-created artifacts with checked checksum, not uploads.
-            checked_vectors(index.reconstruct_n(0, index.ntotal), index.ntotal, index.d)
+            vectors = index.reconstruct_n(0, index.ntotal)
+            checked_vectors(vectors, index.ntotal, index.d)
+            # Do not silently normalize a copy while searching the unnormalized index.
+            # Persisted IndexFlatIP rows must already represent cosine similarity.
+            if not np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=1e-4, rtol=0):
+                raise ValueError("index normalization")
             return index
-        except (RuntimeError, ValueError) as exc:
+        except (RuntimeError, ValueError, EngineError) as exc:
             raise EngineError("invalid_index", "Private index content is invalid.") from exc
 
     def build(self, request: BuildRequest) -> BuildResponse:

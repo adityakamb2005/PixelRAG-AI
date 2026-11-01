@@ -132,7 +132,8 @@ def test_pdf_bytes_must_match_before_any_private_import(inputs, example):
 
 def test_prompt_metadata_and_line_endings_preserve_historical_manifest_identity(inputs, example):
     report, pdf = example
-    report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
+    report["prompt"] = {"version": "visual-grounding-v2",
+                        "sha256": generation.SYSTEM_PROMPT_HISTORY["visual-grounding-v2"]}
     manifest = (generation.ROOT / "notebooks/vlm-model-pin.json").read_bytes().replace(b"\r\n", b"\n")
     for data, variant in [(manifest, "LF"), (manifest.replace(b"\n", b"\r\n"), "CRLF")]:
         report["model_pin_sha256"] = generation.sha(data)
@@ -170,3 +171,70 @@ def test_bad_private_report_cli_has_safe_errors_and_no_content_leak(tmp_path):
                              "--generation", str(path)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and "PRIVATE ANSWER" not in result.stdout + result.stderr
     assert json.loads(result.stdout)["verified"] is False
+
+
+def v3_report(report, inputs, variant="full-page-1mp-v3"):
+    report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
+    report["generation_variant"] = variant
+    report["semantic_correctness_verified"] = False
+    report["assistant_grounding_review"] = "pending"
+    crop = [0.0, 0.0, 0.5, 0.5] if variant == "manual-crop-1mp-v3" else None
+    image = inputs / report["source"]["image"]["path"]
+    prepared, report["image_input"] = experiment.prepare_image(image, report["source"], variant, crop)
+    prepared.close()
+    report["token_usage"]["max_image_pixels"] = experiment.GENERATION_VARIANTS[variant]["max_pixels"]
+    return report
+
+
+@pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])
+def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(inputs, example, variant):
+    report, pdf = example
+    receipt = verify(v3_report(report, inputs, variant), pdf, inputs)
+    assert receipt["image_input"] == report["image_input"]
+    assert receipt["semantic_correctness_verified"] is False
+    assert receipt["assistant_grounding_review"] == "requires_independent_review"
+    assert receipt["summary"]["page_number"] == 12
+
+
+@pytest.mark.parametrize("case", ["source_sha", "input_sha", "bbox", "pixels", "dimensions", "selection", "mode", "semantic", "review", "variant"])
+def test_v3_crops_cannot_invent_source_traceability_or_semantic_verification(inputs, example, case):
+    report, pdf = example
+    v3_report(report, inputs, "manual-crop-1mp-v3")
+    view = report["image_input"]
+    if case == "source_sha": view["source_image_sha256"] = "0" * 64
+    elif case == "input_sha": view["input_image_sha256"] = "0" * 64
+    elif case == "bbox": view["bbox"] = [-1, 0, 1, 1]
+    elif case == "pixels": view["pixel_bbox"][2] += 1
+    elif case == "dimensions": view["input_width"] += 1
+    elif case == "selection": view["selection"] = "automatic_retrieval"
+    elif case == "mode": view["mode"] = "full_page"
+    elif case == "semantic": report["semantic_correctness_verified"] = True
+    elif case == "review": report["assistant_grounding_review"] = "verified"
+    else: report["generation_variant"] = "unreviewed-mode"
+    with pytest.raises(generation.EvidenceError):
+        verify(report, pdf, inputs)
+
+
+def test_old_reports_cannot_add_a_semantic_pass_flag(inputs, example):
+    report, pdf = example
+    report["semantic_correctness_verified"] = True
+    with pytest.raises(generation.EvidenceError, match="semantic_review_scope"):
+        verify(report, pdf, inputs)
+
+
+def test_reverification_appends_receipt_without_rewriting_original_evidence(inputs, example, tmp_path, monkeypatch):
+    report, pdf = example
+    source = tmp_path / "download.json"
+    data = encoded(report)
+    source.write_bytes(data)
+    monkeypatch.setattr(generation, "ROOT", tmp_path / "checkout")
+    old = {"generation_report_sha256": generation.sha(data), "version": "old-checks"}
+    monkeypatch.setattr(generation, "verify", lambda *args: old)
+    destination = generation.ROOT / ".local/evaluation/vlm"
+    first = generation.import_report(source, inputs, inputs / "pages", pdf, destination)
+    original = (Path(first["private_directory"]) / first["verification_receipt"]).read_bytes()
+    monkeypatch.setattr(generation, "verify", lambda *args: old | {"version": "new-checks"})
+    second = generation.import_report(source, inputs, inputs / "pages", pdf, destination)
+    assert second["verification_receipt"] != first["verification_receipt"]
+    assert (Path(first["private_directory"]) / first["verification_receipt"]).read_bytes() == original
+    assert (Path(first["private_directory"]) / "generation.json").read_bytes() == data

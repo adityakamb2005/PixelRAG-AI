@@ -5,7 +5,9 @@ import argparse
 import hashlib
 import importlib.metadata
 import importlib.util
+import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -22,6 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE = "colab-t4-fp16-single-page-vlm-v1"
 MAX_PIXELS = 1_048_576
 MAX_NEW_TOKENS = 512
+GENERATION_VARIANTS = {
+    "full-page-1mp-v3": {"mode": "full_page", "max_pixels": MAX_PIXELS},
+    "full-page-2mp-v3": {"mode": "full_page", "max_pixels": 2 * MAX_PIXELS},
+    "manual-crop-1mp-v3": {"mode": "manual_crop", "max_pixels": MAX_PIXELS},
+}
+DEFAULT_VARIANT = "full-page-1mp-v3"
 
 
 def evidence_module():
@@ -134,17 +142,67 @@ def validate_answer(text: str, source: dict, stopped: bool) -> AnswerResponse:
         raise ProbeError("invalid_experimental_answer") from None
 
 
-def generate(torch, model, processor, image: Path, source: dict) -> tuple[str, dict]:
+def prepare_image(image: Path, source: dict, variant: str = DEFAULT_VARIANT,
+                  crop: list[float] | None = None) -> tuple[Image.Image, dict]:
+    """Derive an explicit experiment view; never select a region from answer labels.
+
+    Crop bounds are normalized original-page coordinates. Floor left/top and ceil
+    right/bottom preserve their exact mapping. The full source and citation stay
+    unchanged; a manually chosen crop is not an automatic retrieval result.
+    """
+    if variant not in GENERATION_VARIANTS:
+        raise ProbeError("unknown_generation_variant")
+    mode = GENERATION_VARIANTS[variant]["mode"]
+    if (mode == "manual_crop") != (crop is not None):
+        raise ProbeError("crop_variant_mismatch")
+    if digest(image) != source["image"]["sha256"]:
+        raise ProbeError("source_image_checksum_mismatch")
     with Image.open(image) as original:
+        width, height = original.size
+        if (width, height) != (source["image"]["width"], source["image"]["height"]):
+            raise ProbeError("source_image_mapping_mismatch")
         page = original.convert("RGB")
+    bbox, pixel_bbox = None, None
+    if crop is not None:
+        if (len(crop) != 4 or any(type(value) not in (float, int) or not math.isfinite(value) for value in crop)
+                or not 0 <= crop[0] < crop[2] <= 1 or not 0 <= crop[1] < crop[3] <= 1):
+            page.close()
+            raise ProbeError("invalid_manual_crop")
+        bbox = [float(value) for value in crop]
+        pixel_bbox = [math.floor(bbox[0] * width), math.floor(bbox[1] * height),
+                      math.ceil(bbox[2] * width), math.ceil(bbox[3] * height)]
+        region = page.crop(tuple(pixel_bbox))
+        page.close()
+        page = region
+        encoded = io.BytesIO()
+        page.save(encoded, format="PNG")
+        input_sha256 = hashlib.sha256(encoded.getvalue()).hexdigest()
+    else:
+        input_sha256 = source["image"]["sha256"]
+    return page, {
+        "mode": mode, "source_image_sha256": source["image"]["sha256"],
+        "source_width": width, "source_height": height, "bbox": bbox, "pixel_bbox": pixel_bbox,
+        "input_image_sha256": input_sha256, "input_width": page.width, "input_height": page.height,
+        "selection": "manual_experiment" if crop is not None else "retrieved_page",
+    }
+
+
+def generate(torch, model, processor, image: Path, source: dict, variant: str = DEFAULT_VARIANT,
+             crop: list[float] | None = None) -> tuple[str, dict]:
+    page, image_input = prepare_image(image, source, variant, crop)
+    max_pixels = GENERATION_VARIANTS[variant]["max_pixels"]
     try:
+        source_text = f"Question: {source['query']}\nCitation ID: {source['citation_id']}; page {source['page_number']}."
+        if crop is not None:
+            source_text += (f"\nImage view: Manually selected region of the original page, normalized bounds {image_input['bbox']}. "
+                            "Only this region is visible; do not describe evidence outside it.")
         messages = [{"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]}, {"role": "user", "content": [
             {"type": "image", "image": page},
-            {"type": "text", "text": f"Question: {source['query']}\nCitation ID: {source['citation_id']}; page {source['page_number']}."},
+            {"type": "text", "text": source_text},
         ]}]
         inputs = processor.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
-            images_kwargs={"min_pixels": 65_536, "max_pixels": MAX_PIXELS},
+            images_kwargs={"min_pixels": 65_536, "max_pixels": max_pixels},
         ).to("cuda:0")
         count = inputs["input_ids"].shape[-1]
         if count > 4096:
@@ -154,7 +212,7 @@ def generate(torch, model, processor, image: Path, source: dict) -> tuple[str, d
             raise ProbeError("unexpected_visual_input_count")
         shape = [int(value) for value in grid[0].tolist()]
         pixels = shape[0] * shape[1] * shape[2] * 16 * 16
-        if shape[0] != 1 or not 0 < pixels <= MAX_PIXELS:
+        if shape[0] != 1 or any(value <= 0 for value in shape) or shape[1] % 2 or shape[2] % 2 or not 0 < pixels <= max_pixels:
             raise ProbeError("visual_input_budget_exceeded")
         def finite_logits(input_ids, scores):
             if (torch.isnan(scores).any().item() or torch.isposinf(scores).any().item()
@@ -170,15 +228,19 @@ def generate(torch, model, processor, image: Path, source: dict) -> tuple[str, d
         stopped = len(tokens) > 0 and int(tokens[-1].item()) in eos_ids
         return processor.decode(tokens, skip_special_tokens=True), {
             "input_tokens": int(count), "generated_tokens": int(len(tokens)), "eos_reached": stopped,
-            "max_new_tokens": MAX_NEW_TOKENS, "max_image_pixels": MAX_PIXELS,
+            "max_new_tokens": MAX_NEW_TOKENS, "max_image_pixels": max_pixels,
             "image_grid_thw": shape, "processed_image_pixels": pixels,
+            "image_input": image_input,
         }
     finally:
         page.close()
 
 
-def run(inputs: Path, snapshot: Path, output: Path) -> dict:
+def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIANT,
+        crop: list[float] | None = None) -> dict:
     image, source = select_source(inputs)
+    view, image_input = prepare_image(image, source, variant, crop)
+    view.close()  # Invalid region/profile must fail before weights or GPU initialization.
     verified = verify_vlm_snapshot(snapshot)
     if importlib.metadata.version("transformers") != "4.57.1":
         raise ProbeError("vlm_transformers_profile_mismatch")
@@ -195,13 +257,16 @@ def run(inputs: Path, snapshot: Path, output: Path) -> dict:
         "model_pin_sha256": digest(ROOT / "notebooks/vlm-model-pin.json"),
         "selected_dtype": "float16", "attention": "sdpa", "production_configuration_changed": False,
         "prompt": {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256},
+        "generation_variant": variant, "image_input": image_input,
+        "semantic_correctness_verified": False, "assistant_grounding_review": "pending",
         "packages": {name: importlib.metadata.version(name) for name in
                      ("transformers", "huggingface-hub", "safetensors", "Pillow")},
     }
     try:
         (model, processor), report["model_load"] = measured(torch, lambda: load_fp16(
             torch, snapshot, Qwen3VLForConditionalGeneration, AutoProcessor))
-        (text, generation), report["generation"] = measured(torch, lambda: generate(torch, model, processor, image, source))
+        (text, generation), report["generation"] = measured(torch, lambda: generate(torch, model, processor, image, source, variant, crop))
+        generation.pop("image_input", None)
         report.update(raw_output=text, token_usage=generation)
         answer = validate_answer(text, source, generation["eos_reached"])
         report.update(answer=answer.model_dump(mode="json"), completed=True, output_contract_valid=True)
@@ -226,6 +291,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--verify-inputs", action="store_true")
+    parser.add_argument("--variant", choices=GENERATION_VARIANTS, default=DEFAULT_VARIANT)
+    parser.add_argument("--crop", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"),
+                        help="Explicit original-page normalized region; only manual-crop-1mp-v3")
     args = parser.parse_args()
     os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", WANDB_DISABLED="true")
     try:
@@ -236,7 +304,7 @@ def main() -> None:
             print(json.dumps(download(args.snapshot)))
         else:
             os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-            result = run(args.inputs, args.snapshot, args.output)
+            result = run(args.inputs, args.snapshot, args.output, args.variant, args.crop)
             print(json.dumps({"completed": result["completed"], "human_grounding_review": "pending",
                               "production_pipeline_verified": False}))
     except Exception as exc:

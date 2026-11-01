@@ -1,7 +1,6 @@
 import importlib.metadata
 import json
 from pathlib import Path
-import re
 import threading
 from typing import Protocol
 
@@ -10,6 +9,7 @@ from PIL import Image
 
 from .config import DOCUMENT_INSTRUCTION, QUERY_INSTRUCTION, UPSTREAM_REVISION, Settings
 from .errors import EngineError
+from . import model_snapshot
 
 
 class Embedder(Protocol):
@@ -33,8 +33,12 @@ class OfficialPixelRAGEmbedder:
         if self._engine is not None:
             return self._engine
         model_path = Path(self.settings.model_path)
-        if self.settings.device != "cuda" or not re.fullmatch(r"[0-9a-f]{40}", self.settings.model_revision) or not model_path.is_dir() or model_path.resolve().name != self.settings.model_revision:
+        if self.settings.device != "cuda" or self.settings.model_revision != model_snapshot.model_pin()["revision"] or not model_path.is_dir() or model_path.resolve().name != self.settings.model_revision:
             raise EngineError("embedding_not_configured", "A pinned local model snapshot and CUDA embedding device are required.", 503)
+        try:
+            model_snapshot.verify_snapshot(model_path)
+        except (model_snapshot.SnapshotError, OSError) as exc:
+            raise EngineError("model_snapshot_invalid", "The pinned local embedding snapshot failed integrity verification.", 503) from exc
         try:
             distribution = importlib.metadata.distribution("pixelrag")
             direct = json.loads(distribution.read_text("direct_url.json") or "{}")

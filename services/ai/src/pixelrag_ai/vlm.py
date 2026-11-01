@@ -19,8 +19,7 @@ citation UUIDs). A grounded answer must cite supporting supplied sources. If the
 do not support the question, explain the limitation, use insufficient_evidence and no
 citations. Do not cite absent IDs. Do not claim to have read other pages."""
 
-SYSTEM_PROMPT_VERSION = "visual-grounding-v2"
-SYSTEM_PROMPT = SYSTEM_PROMPT_V1 + """
+SYSTEM_PROMPT_V2 = SYSTEM_PROMPT_V1 + """
 For diagram questions, distinguish the relevant diagram from other figures on the same page.
 Ground the explanation in its readable identifiers and visible before-and-after relationships:
 state which nodes or subtrees connect before and after the operation, and explicitly name
@@ -29,7 +28,29 @@ visible path from the affected node rather than relying on the name alone. Do no
 different figures or fill unreadable labels, missing arrows or relationships from memory.
 Say exactly which details cannot be read. If those details are needed to answer the question,
 return insufficient_evidence rather than a generic explanation presented as image evidence."""
+SYSTEM_PROMPT_V3 = SYSTEM_PROMPT_V1 + """
+For diagram questions, separate visible observations from your interpretation in the answer.
+First identify the requested figure using its readable heading, labels and position; keep
+neighboring figures separate. Describe only readable identifiers and directly visible links.
+For a transformation, describe the root and left/right child or subtree connections in the
+before figure and in the after figure before explaining the operation. State which visible
+relationship supports the direction you name. Check that the direction, root change and
+child relationships agree with one another; a familiar diagram name is not visual evidence.
+Do not transfer node labels, arrows or relationships from neighboring figures or infer
+unreadable details from a textbook pattern. If a heading, node, edge or before/after boundary
+is ambiguous, say which observation is uncertain. If the requested explanation depends on
+that uncertainty, use insufficient_evidence and no citations. Prefer a precise limitation
+over a confident but unsupported explanation. Keep the answer concise and preserve the JSON schema."""
+SYSTEM_PROMPT_V1_SHA256 = hashlib.sha256(SYSTEM_PROMPT_V1.encode("utf-8")).hexdigest()
+SYSTEM_PROMPT_V2_SHA256 = hashlib.sha256(SYSTEM_PROMPT_V2.encode("utf-8")).hexdigest()
+SYSTEM_PROMPT_VERSION = "visual-grounding-v3"
+SYSTEM_PROMPT = SYSTEM_PROMPT_V3
 SYSTEM_PROMPT_SHA256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+SYSTEM_PROMPT_HISTORY = {
+    "visual-grounding-v1": SYSTEM_PROMPT_V1_SHA256,
+    "visual-grounding-v2": SYSTEM_PROMPT_V2_SHA256,
+    SYSTEM_PROMPT_VERSION: SYSTEM_PROMPT_SHA256,
+}
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
