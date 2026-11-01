@@ -8,10 +8,15 @@ FastAPI API/worker, private AI adapters, CPU dependency locks, tests and deploym
 configuration are implemented. Live PostgreSQL/schema/RLS, private Storage, real JWTs
 and authenticated API requests have passed checks. The user has verified real pinned
 Qwen visual retrieval on a free T4: 20 pages, 2048 dimensions, LL page 7 at rank 1
-(0.412353 similarity). One LL question is labelled; four other queries remain unevaluated.
+(0.412353 similarity). One LL question has the original canonical relevance label;
+four other queries now have separate provisional retrospective assistant labels,
+with independent human evaluation pending.
 The separate Qwen VLM experiment produced a valid answer/citation contract, with an
-incomplete diagram explanation in assistant visual review; independent human review
-is pending. Hosted application answers and clickable citations remain untested. See
+incomplete v1 explanation; the genuine v2 answer failed assistant visual review on
+rotation/root relationships. Independent human review is pending. Hosted application
+answers and clickable citations remain untested. The
+[comprehensive sprint checkpoint](docs/sprint-2026-11-01.md) records the current fixes,
+tests, provisional retrospective labels and external gates. See
 [retrieval evidence](evaluation/colab-results.md), [VLM evidence](evaluation/colab-vlm-results.md)
 and [implementation evidence](docs/implementation-status.md).
 

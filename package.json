@@ -14,7 +14,8 @@
     "test:runtime": "node tests/integration/runtime.mjs",
     "test:live": "node --test tests/integration/security.live.mjs",
     "evaluate:avl": "node evaluation/run.mjs",
-    "validate": "npm run lint:contract && npm run test:foundation && npm run test:evaluation"
+    "check:artifacts": "node scripts/check-private-artifacts.mjs",
+    "validate": "npm run check:artifacts && npm run lint:contract && npm run test:foundation && npm run test:evaluation"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.13",

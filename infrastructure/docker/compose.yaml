@@ -1,13 +1,29 @@
 name: pixelrag
+# Compose reads the root --env-file for interpolation, but each process receives
+# only its own configuration. Never inject the complete secret file into AI.
+x-api-environment: &api-environment
+  DATABASE_URL: ${DATABASE_URL:-}
+  SUPABASE_URL: ${SUPABASE_URL:-}
+  SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY:-}}
+  SUPABASE_JWT_ISSUER: ${SUPABASE_JWT_ISSUER:-}
+  SUPABASE_JWT_AUDIENCE: ${SUPABASE_JWT_AUDIENCE:-authenticated}
+  SUPABASE_JWKS_URL: ${SUPABASE_JWKS_URL:-}
+  AI_SERVICE_URL: http://ai:8001
+  AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:-}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  SIGNED_URL_TTL_SECONDS: ${SIGNED_URL_TTL_SECONDS:-300}
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+  JOB_LEASE_SECONDS: ${JOB_LEASE_SECONDS:-300}
+  JOB_MAX_ATTEMPTS: ${JOB_MAX_ATTEMPTS:-3}
+  AI_BUILD_TIMEOUT_SECONDS: ${AI_BUILD_TIMEOUT_SECONDS:-3600}
+  OWNER_STORAGE_QUOTA_BYTES: ${OWNER_STORAGE_QUOTA_BYTES:-1073741824}
+  REQUESTS_PER_MINUTE: ${REQUESTS_PER_MINUTE:-120}
 services:
   api:
     build:
       context: ../..
       dockerfile: infrastructure/docker/api.Dockerfile
-    env_file:
-      - ../../.env
-    environment:
-      AI_SERVICE_URL: http://ai:8001
+    environment: *api-environment
     ports:
       - '127.0.0.1:8000:8000'
     depends_on:
@@ -30,10 +46,7 @@ services:
     command: [/app/.venv/bin/python, -m, pixelrag_api.worker]
     healthcheck:
       disable: true
-    env_file:
-      - ../../.env
-    environment:
-      AI_SERVICE_URL: http://ai:8001
+    environment: *api-environment
     depends_on:
       ai:
         condition: service_healthy
@@ -52,10 +65,28 @@ services:
       context: ../..
       dockerfile: infrastructure/docker/ai.Dockerfile
       target: service
-    env_file:
-      - ../../.env
     environment:
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY:-}}
+      EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:-}
+      EMBEDDING_MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cuda}
+      VLM_BASE_URL: ${VLM_BASE_URL:-}
+      VLM_API_KEY: ${VLM_API_KEY:-}
+      VLM_MODEL: ${VLM_MODEL:-}
+      VLM_TIMEOUT_SECONDS: ${VLM_TIMEOUT_SECONDS:-90}
+      AI_BUILD_TIMEOUT_SECONDS: ${AI_BUILD_TIMEOUT_SECONDS:-3600}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+      MAX_DOCUMENT_PAGES: ${MAX_DOCUMENT_PAGES:-100}
+      MAX_PAGE_PIXELS: ${MAX_PAGE_PIXELS:-25000000}
+      MAX_RENDER_BYTES: ${MAX_RENDER_BYTES:-536870912}
+      RENDER_TIMEOUT_SECONDS: ${RENDER_TIMEOUT_SECONDS:-120}
+      AI_WORK_DIR: ${AI_WORK_DIR:-/tmp/pixelrag-ai}
       HF_HOME: /models/huggingface
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
     # Deliberately no published port: only API/worker can reach the AI listener.
     volumes:
       - model-cache:/models/huggingface

@@ -2,7 +2,8 @@
 
 Updated 2026-11-01. **The first genuine generation report is locally verified**;
 see [measurements and assistant grounding review](../evaluation/colab-vlm-results.md).
-The revised grounding prompt remains untested on GPU. The repeat experiment uses
+The genuine v2 output failed assistant visual review despite passing its structural
+contract. The new v3 prompt remains untested on GPU. The repeat experiment uses
 Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, consuming
 the actual LL rank-one retrieved image. This is separate development evidence. The
 pinned embedding model, production hosted-VLM interface, private deployment, queue,
@@ -93,10 +94,18 @@ fresh UUID directory, preserving previous exports.
 2. Select a free T4 runtime and run all cells. Upload the printed private ZIP once
    when prompted; compare its printed hash with the local receipt.
 3. The notebook verifies inputs, reuses compatible dependency/model caches, checks
-   the immutable checkpoint and runs one generation subprocess with a 600-second
-   limit. The subprocess exits, releasing GPU allocations.
-4. Inspect the shown source-page preview alongside the answer. Download
-   `generation.json` into ignored `.local/evaluation/colab/vlm/`. Keep notebook
+   the immutable checkpoint and runs full-page 1 MP and 2 MP v3 variants sequentially.
+   Both use the same model, prompt, query and 512-token output cap. Each subprocess
+   has a 600-second limit and exits before the next load. The 1 MP baseline isolates
+   the prompt change from v2; the 2 MP variant then changes resolution alone.
+4. Optionally select an explicit normalized `CROP` from the source preview and rerun
+   the generation cell. This runs only the manual-crop variant. It records full-page
+   source hashes, original PDF page, normalized/pixel bounds and derived input hash.
+   No region is chosen automatically, and this is not production tile retrieval.
+5. Inspect each preview/output and download the private reports ZIP into ignored
+   `.local/evaluation/colab/vlm/`. Each variant has a separate `generation.json`.
+   Import actual files with `scripts/import-colab-generation.py --generation <path>`;
+   v1/v2 histories remain supported and re-verification appends receipts. Keep notebook
    outputs private and clear execution outputs before committing notebook changes.
 
 An operable authenticated Colab browser session has not been established through
@@ -110,6 +119,9 @@ experiment-only citation UUID, both model revisions, runtime, pin hash, FP16/SDP
 load/generation wall times, GPU counters, processed image grid, tokens and raw output.
 New reports record grounding prompt version/SHA-256; these fields are not added
 retroactively to the unchanged first report.
+V3 adds the exact controlled variant and image-view provenance. The importer
+recomputes crop bounds, dimensions and PNG hash from the verified original, rejects
+unreviewed caps/views and always records semantic correctness as unverified.
 It reuses the production grounding prompt and `AnswerResponse` schema. Unknown or
 duplicate citations, invalid citation/status combinations, duplicate JSON keys,
 fenced prose, missing EOS/truncation and nonfinite logits fail closed. Raw output is

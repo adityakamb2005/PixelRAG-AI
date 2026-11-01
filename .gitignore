@@ -16,5 +16,16 @@ dist/
 *.log
 *.faiss
 *.safetensors
+*.npz
+*.npy
+*.pt
+*.pth
+*.gguf
+generation.json
+generation (*).json
+retrieval.json
+retrieval (*).json
+evaluation.json
+evaluation (*).json
 *.pdf
 !tests/fixtures/**/*.pdf

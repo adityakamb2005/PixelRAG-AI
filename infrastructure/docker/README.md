@@ -12,7 +12,7 @@ repair was attempted. Liveness is not GPU readiness.
 | --- | --- | --- |
 | API | Python 3.12 CPU; JWT verification, DB/storage credentials | HTTPS public /v1 only |
 | worker | Same backend image, independent queue process | None |
-| AI | Python 3.12 Linux CUDA, Poppler, official PixelRAG + model cache | Private network only |
+| AI | Python 3.12 Linux CUDA, bounded PyMuPDF renderer, official PixelRAG + model cache | Private network only |
 | web | Next.js on Vercel | HTTPS web |
 
 The AI image must pin the verified upstream SHA and resolved inference dependencies,
@@ -76,6 +76,12 @@ The web contract generator reads ../../contracts/openapi.yaml, so Vercel must in
 monorepo files outside the project directory; verify this setting/build before release.
 
 Runtime credentials are injected through the ignored env file, not build arguments.
+The base Compose file now interpolates the root `--env-file` into explicit per-process
+allowlists instead of passing that complete file into every container. AI receives
+Storage/internal/VLM/model settings, with no database/JWT/browser settings; API/worker
+receive backend settings, with no VLM or model-download credentials. Legacy
+`SUPABASE_SERVICE_ROLE_KEY` still maps to the canonical secret setting when the modern
+key is absent/empty. All existing limits/defaults and the private network are retained.
 CPU images run as UID10001, drop capabilities, have a read-only root and bounded tmpfs.
 The AI model cache volume is writable; snapshot bind mount is read-only. Private index
 artifacts remain in Supabase; no local persistent FAISS cache is currently implemented.
@@ -88,3 +94,11 @@ never log content, signed capabilities or credentials. Verify liveness separatel
 DB/model/provider readiness. Test backups/restoration and network egress on the actual
 host. The durable worker reclaims jobs and stale turns, but orphan-object/account and
 failed-cleanup reconciliation still needs an operational schedule/runbook.
+
+Sprint validation (2026-11-01): base, GPU-overlay and standalone cloud Compose
+configuration passed, including a fixture-only legacy-key interpolation check. Docker
+Desktop briefly exposed engine 29.7.2 after launch, but the CPU AI image build lost its
+engine connection with an EOF during dependency download; the engine pipe then became
+unavailable. No image/run/GPU success is claimed and no destructive repair was attempted.
+Native API/AI wheel builds did pass with hashed build constraints; these do not
+establish Linux container behavior, CUDA compatibility or genuine application inference.

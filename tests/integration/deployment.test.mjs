@@ -4,6 +4,28 @@ import { readFile } from 'node:fs/promises';
 import YAML from 'yaml';
 
 const read = relative => readFile(new URL(`../../${relative}`, import.meta.url), 'utf8');
+test('Compose credentials are scoped to each process and retain legacy key fallback', async () => {
+  const compose = YAML.parse(await read('infrastructure/docker/compose.yaml'));
+  for (const service of Object.values(compose.services)) assert.equal(service.env_file, undefined);
+  const ai = compose.services.ai.environment;
+  assert.equal(ai.DATABASE_URL, undefined);
+  assert.ok(!Object.keys(ai).some(name => name.startsWith('NEXT_PUBLIC_') || name.includes('JWT')));
+  assert.ok(ai.VLM_API_KEY && ai.AI_SERVICE_TOKEN && ai.SUPABASE_SECRET_KEY);
+  assert.match(ai.SUPABASE_SECRET_KEY, /SUPABASE_SECRET_KEY:-\$\{SUPABASE_SERVICE_ROLE_KEY:-/);
+  for (const name of ['api', 'worker']) {
+    const env = compose.services[name].environment;
+    assert.ok(env.DATABASE_URL && env.SUPABASE_JWKS_URL && env.AI_SERVICE_TOKEN);
+    assert.ok(!Object.keys(env).some(key => key.startsWith('VLM_') || key === 'HF_TOKEN' || key.startsWith('NEXT_PUBLIC_')));
+    assert.equal(env.AI_SERVICE_URL, 'http://ai:8001');
+    assert.equal(env.SUPABASE_SECRET_KEY, ai.SUPABASE_SECRET_KEY);
+  }
+  // New AI environment options must be deliberately forwarded, never silently lost.
+  const config = await read('services/ai/src/pixelrag_ai/config.py');
+  for (const match of config.matchAll(/os\.getenv\("([A-Z_]+)"/g)) {
+    if (match[1] !== 'SUPABASE_SERVICE_ROLE_KEY') assert.ok(Object.hasOwn(ai, match[1]), match[1]);
+  }
+});
+
 test('deployment isolates AI and worker ingress, limits resources and drops privileges', async () => {
   const compose = YAML.parse(await read('infrastructure/docker/compose.yaml'));
   assert.equal(compose.services.ai.ports, undefined);
@@ -24,6 +46,8 @@ test('deployment isolates AI and worker ingress, limits resources and drops priv
   const ignore = await read('.dockerignore');
   assert.match(ignore, /\*\*\/\.env/);
   assert.match(ignore, /\.local/);
+  assert.match(ignore, /\*\*\/\*\.npz/);
+  assert.match(ignore, /generation\.json/);
 });
 
 test('standalone cloud host exposes AI only through loopback and receives AI-only secrets', async () => {

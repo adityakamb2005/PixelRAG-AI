@@ -8,6 +8,33 @@ migrations, dependency versions and earlier commits were preserved.
 The dated sections below retain earlier checkpoints. The latest retrieval evidence
 and current handoff are recorded at the end and in [Colab results](../evaluation/colab-results.md).
 
+## Comprehensive sprint recovery (base 7da847f)
+
+The interrupted 45-file working tree was preserved. Current implementation changes,
+evidence provenance and external blockers are recorded in the
+[sprint checkpoint](sprint-2026-11-01.md). The genuine v2 output is now verified as
+structurally valid but factually wrong in assistant visual review. No improved v3
+answer or full application GPU/hosted/clickable-citation success is claimed.
+
+The checkpoint covers upload reservation fencing, retryable cleanup and late-write
+grace, bounded upstream transports, stricter model/FAISS/page integrity, refreshed
+conversation/history/PDF behavior, process-scoped deployment secrets and CI artifact/
+dependency guards. Historical sections below describe their own earlier checkpoints.
+
+Final sprint checks: AI **340**, API **131**, SQL runtime **11**, frontend unit **53**,
+browser **4**, foundation/integration **31**, evaluator **3** passed. TypeScript,
+ESLint, production web build, notebook schemas/empty outputs, CPU package compatibility,
+API/AI wheel builds and local embedding snapshot checks passed. Full Chromium replaced
+the intermittently stalled Windows headless-shell test mode. Read-only live PostgreSQL,
+JWKS and private-bucket probes passed; no ingestion/inference was started. Runtime
+dependency npm audit is zero; 7 moderate web development findings remain with no safe
+legacy API-compatible patch. A broader Python check found existing Pillow/Starlette
+runtime advisories, requiring a coordinated, compatibility-validated upgrade before
+release. The AI pytest test extra was updated to 9.2.0 and retested; runtime/GPU
+versions and model pins are unchanged. Docker config passed but the image build lost its engine
+connection. Genuine v3 quality, production GPU/hosted inference and actual clicked
+citations are still pending. See the checkpoint for exact scope and initial failures.
+
 ## Genuine VLM report and grounding review (2026-11-01)
 
 The [first real VLM report](../evaluation/colab-vlm-results.md) was recovered from
