@@ -1,0 +1,246 @@
+"""CPU safety/contract tests. Synthetic fixtures are never VLM evidence."""
+import copy
+from contextlib import nullcontext
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+import zipfile
+
+import numpy as np
+from PIL import Image
+import pytest
+
+from test_colab_evidence import reports, synthetic_report
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "notebooks"))
+import colab_vlm as vlm
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def inputs(tmp_path):
+    directory = tmp_path / "inputs"
+    (directory / "pages").mkdir(parents=True)
+    raw = synthetic_report()  # Deliberately top-one page 12, page 7 at rank five.
+    path = directory / "pages/page-12.png"
+    Image.new("RGB", (6, 8), "white").save(path)
+    raw["pages"][11]["image"].update(sha256=vlm.digest(path), width=6, height=8)
+    for query in raw["queries"]:
+        query["hits"][0]["image"] = copy.deepcopy(raw["pages"][11]["image"])
+    first, second = reports(raw)
+    (directory / "retrieval.json").write_bytes(first)
+    (directory / "evaluation.json").write_bytes(second)
+    return directory
+
+
+def test_selection_uses_rank_not_ll_label_and_binds_original_mapping(inputs):
+    path, source = vlm.select_source(inputs)
+    assert path.name == "page-12.png"
+    assert (source["rank"], source["row"], source["page_number"]) == (1, 11, 12)
+    assert source["image"]["sha256"] == vlm.digest(path)
+    assert source["citation_scope"] == "experiment-only-not-an-application-source"
+    assert vlm.select_source(inputs)[1]["citation_id"] == source["citation_id"]
+
+
+@pytest.mark.parametrize("case", ["report", "image", "dimensions", "missing"])
+def test_tampering_or_missing_source_stops_before_any_generation(inputs, case, monkeypatch):
+    path = inputs / "pages/page-12.png"
+    if case == "report":
+        (inputs / "retrieval.json").write_text("{}")
+    elif case == "image":
+        path.write_bytes(b"changed private input")
+    elif case == "dimensions":
+        Image.new("RGB", (8, 6), "white").save(path)
+    else:
+        path.unlink()
+    runtime = Mock(side_effect=AssertionError("must not import GPU runtime"))
+    monkeypatch.setattr(vlm, "runtime_modules", runtime)
+    with pytest.raises((ValueError, vlm.ProbeError)):
+        vlm.run(inputs, inputs / "missing-model", inputs / "output")
+    runtime.assert_not_called()
+
+
+def answer(source, **updates):
+    value = {"content": "Synthetic parser fixture, not model output.", "answer_status": "grounded",
+             "citation_ids": [source["citation_id"]]}
+    return json.dumps(value | updates)
+
+
+@pytest.mark.parametrize("case", ["unknown", "duplicate", "no_citation", "insufficient_with_citation",
+                                   "empty", "prose", "truncated", "duplicate_json", "nan"])
+def test_invalid_generation_fails_closed(inputs, case):
+    source = vlm.select_source(inputs)[1]
+    text, stopped = answer(source), True
+    if case == "unknown":
+        text = answer(source, citation_ids=["11111111-1111-4111-8111-111111111111"])
+    elif case == "duplicate":
+        text = answer(source, citation_ids=[source["citation_id"]] * 2)
+    elif case == "no_citation":
+        text = answer(source, citation_ids=[])
+    elif case == "insufficient_with_citation":
+        text = answer(source, answer_status="insufficient_evidence")
+    elif case == "empty":
+        text = answer(source, content="  ")
+    elif case == "prose":
+        text = "```json\n" + text + "\n```"
+    elif case == "truncated":
+        stopped = False
+    elif case == "duplicate_json":
+        text = '{"content":"one","content":"two"}'
+    elif case == "nan":
+        text = '{"content":NaN}'
+    with pytest.raises(vlm.ProbeError):
+        vlm.validate_answer(text, source, stopped)
+
+
+def test_valid_abstention_and_citation_schema_do_not_claim_grounding_quality(inputs):
+    source = vlm.select_source(inputs)[1]
+    result = vlm.validate_answer(answer(source), source, True)
+    assert str(result.citation_ids[0]) == source["citation_id"]
+    result = vlm.validate_answer(answer(source, answer_status="insufficient_evidence", citation_ids=[]), source, True)
+    assert result.answer_status == "insufficient_evidence" and result.citation_ids == []
+
+
+def test_bundle_requires_original_pdf_hash_and_keeps_private_payload_out_of_sources(inputs, tmp_path):
+    builder = load_script("prepare-colab-vlm")
+    pdf = tmp_path / "permitted.pdf"
+    pdf.write_bytes(b"wrong PDF")
+    destination = tmp_path / "exports"
+    with pytest.raises(ValueError, match="original_pdf_hash"):
+        builder.prepare(inputs, pdf, destination)
+    assert not destination.exists()
+    pdf.write_bytes(b"%PDF-synthetic identity only")
+    receipt = builder.prepare(inputs, pdf, destination)
+    with zipfile.ZipFile(receipt["archive"]) as archive:
+        names = archive.namelist()
+        assert "inputs/pages/page-12.png" in names and "inputs/pages/page-7.png" not in names
+        assert "inputs/retrieval.json" in names and "notebooks/vlm-model-pin.json" in names
+        assert not any(name.endswith((".pdf", ".faiss", ".npz", ".safetensors")) or ".env" in name for name in names)
+    assert receipt["inference_executed"] is False
+    assert builder.prepare(inputs, pdf, destination)["archive"] != receipt["archive"]
+
+
+def test_generation_pin_is_distinct_from_embedding_and_no_gpu_execution_outputs():
+    assert vlm.pin()["model_id"] != vlm.evidence_module().model_pin()["model_id"]
+    result = load_script("validate-colab-vlm").validate(ROOT)
+    assert result["outputs_empty"] is True and result["gpu_generation_executed"] is False
+
+
+def test_snapshot_verification_blocks_missing_and_modified_files(tmp_path, monkeypatch):
+    model = {"revision": "a" * 40, "architecture": "Qwen3VLForConditionalGeneration"}
+    snapshot = tmp_path / model["revision"]
+    snapshot.mkdir()
+    config = snapshot / "config.json"
+    config.write_text(json.dumps({"architectures": [model["architecture"]], "model_type": "qwen3_vl"}))
+    model["files"] = [{"path": "config.json", "size": config.stat().st_size, "sha256": vlm.digest(config)}]
+    monkeypatch.setattr(vlm, "pin", lambda: model)
+    assert vlm.verify_vlm_snapshot(snapshot)["verified_files"] == 1
+    config.write_text("{}")
+    with pytest.raises(ValueError, match="checksum"):
+        vlm.verify_vlm_snapshot(snapshot)
+    config.unlink()
+    with pytest.raises(ValueError, match="missing_or_unsafe"):
+        vlm.verify_vlm_snapshot(snapshot)
+
+
+def test_invalid_generation_receipt_is_private_incomplete_and_not_production(inputs, tmp_path, monkeypatch):
+    source = vlm.select_source(inputs)[1]
+    monkeypatch.setattr(vlm, "verify_vlm_snapshot", lambda _: {"verified_files": 11})
+    monkeypatch.setattr(vlm.importlib.metadata, "version", lambda _: "4.57.1")
+    monkeypatch.setattr(vlm, "runtime_modules", lambda: (None, None))
+    monkeypatch.setattr(vlm, "preflight", lambda *_: {"synthetic": True})
+    monkeypatch.setattr(vlm, "load_fp16", lambda *_: (None, None))
+    monkeypatch.setattr(vlm, "measured", lambda _, fn: (fn(), {"synthetic": True}))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=None, Qwen3VLForConditionalGeneration=None))
+    monkeypatch.setattr(vlm, "generate", lambda *_: (answer(source, citation_ids=[]), {"eos_reached": True}))
+    output = tmp_path / "private-output"
+    with pytest.raises(vlm.ProbeError):
+        vlm.run(inputs, tmp_path, output)
+    result = json.loads((output / "generation.json").read_text())
+    assert result["completed"] is False and result["output_contract_valid"] is False
+    assert result["production_pipeline_verified"] is False and result["hosted_vlm_verified"] is False
+    assert result["human_grounding_review"] == "pending" and "raw_output" in result
+
+
+def generation_interfaces(grid=(1, 32, 32), score=0.0):
+    class Batch(dict):
+        def to(self, device):
+            assert device == "cuda:0"
+            return self
+    processor = Mock()
+    processor.apply_chat_template.return_value = Batch(
+        input_ids=np.zeros((1, 5), dtype=np.int64), image_grid_thw=np.array([grid]))
+    processor.decode.return_value = "synthetic test output"
+    torch = SimpleNamespace(inference_mode=nullcontext, isnan=np.isnan, isposinf=np.isposinf,
+                            isfinite=lambda value: SimpleNamespace(any=lambda dim: np.isfinite(value).any(axis=dim)))
+    model = Mock(generation_config=SimpleNamespace(eos_token_id=[151645, 151643]))
+    def generate(**kwargs):
+        for callback in kwargs["logits_processor"]:
+            callback(kwargs["input_ids"], np.array([[score, score]]))
+        return np.array([[0, 0, 0, 0, 0, 100, 151645]])
+    model.generate.side_effect = generate
+    return torch, model, processor
+
+
+def test_native_processor_messages_pixels_and_generation_contract(inputs):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces()
+    text, stats = vlm.generate(torch, model, processor, image, source)
+    messages = processor.apply_chat_template.call_args.args[0]
+    # Exact native ProcessorMixin tokenization iterates every message content as typed blocks.
+    assert all(isinstance(message["content"], list) for message in messages)
+    assert messages[0]["content"][0]["text"] == vlm.SYSTEM_PROMPT
+    assert processor.apply_chat_template.call_args.kwargs["images_kwargs"]["max_pixels"] == vlm.MAX_PIXELS
+    assert model.generate.call_args.kwargs["do_sample"] is False
+    assert model.generate.call_args.kwargs["max_new_tokens"] == 512
+    assert text == "synthetic test output" and stats["eos_reached"] is True
+    assert stats["generated_tokens"] == 2 and stats["processed_image_pixels"] == 262144
+
+
+@pytest.mark.parametrize("grid", [(1, 128, 128), (2, 32, 32)])
+def test_actual_processor_grid_budget_is_checked_before_generate(inputs, grid):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces(grid)
+    with pytest.raises(vlm.ProbeError, match="visual_input_budget_exceeded"):
+        vlm.generate(torch, model, processor, image, source)
+    model.generate.assert_not_called()
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_fp16_logits_cannot_produce_an_accepted_answer(inputs, score):
+    image, source = vlm.select_source(inputs)
+    torch, model, processor = generation_interfaces(score=score)
+    with pytest.raises(vlm.ProbeError, match="nonfinite_generation_logits"):
+        vlm.generate(torch, model, processor, image, source)
+
+
+@pytest.mark.parametrize("unsafe_name", ["../escape.py", "inputs/../../escape.png", "inputs/pages/page-12.png:stream"])
+def test_notebook_rejects_archive_traversal_before_extraction(tmp_path, monkeypatch, unsafe_name):
+    import ast
+    import io
+    from types import ModuleType
+    notebook = json.loads((ROOT / "notebooks/pixelrag_colab_vlm.ipynb").read_text())
+    source = next("".join(cell["source"]) for cell in notebook["cells"]
+                  if cell["cell_type"] == "code" and "archive.infolist()" in "".join(cell["source"]))
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(unsafe_name, "malicious archive fixture")
+    google, colab = ModuleType("google"), ModuleType("google.colab")
+    colab.files = SimpleNamespace(upload=lambda: {"fixture.zip": stream.getvalue()})
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.colab", colab)
+    # Redirect the notebook's fixed Colab scratch root for this offline test only.
+    source = source.replace('/content/pixelrag-vlm', tmp_path.as_posix() + '/scratch')
+    with pytest.raises(RuntimeError, match="unsafe archive member"):
+        exec(compile(ast.parse(source), "notebook-source-upload", "exec"), {})
+    assert not (tmp_path / "scratch").exists()

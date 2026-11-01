@@ -8,6 +8,42 @@ migrations, dependency versions and earlier commits were preserved.
 The dated sections below retain earlier checkpoints. The latest retrieval evidence
 and current handoff are recorded at the end and in [Colab results](../evaluation/colab-results.md).
 
+## Separate free VLM experiment preparation (2026-11-01)
+
+The next private-notes experiment is ready in
+[pixelrag_colab_vlm.ipynb](../notebooks/pixelrag_colab_vlm.ipynb), with the
+[free-resource/privacy decision and run instructions](free-vlm-experiment.md).
+Generation has **not** run. The notebook uses a separately pinned, public
+Qwen3-VL-2B-Instruct checkpoint inside interactive free Colab; production continues
+to use its unchanged hosted-VLM interface and pinned Qwen embedding implementation.
+Free Gemini's confidential-input prohibition prevents assuming it is suitable for
+these private notes. No paid resources or provider uploads were used.
+
+Preparation validates the genuine report pair, original PDF hash and actual retrieved
+rank-one PNG, then builds an ignored private bundle. The actual bundle's notebook
+extraction/input-verification path passed locally and selected original page 7 from
+the existing ranking. No label selects the generation source. Ten small generation
+snapshot files were hashed against immutable upstream data; the single weight digest
+was obtained from upstream LFS metadata. Downloading/verifying those weights and real
+T4 generation remain pending. FP16/SDPA, memory preflight, visual/token bounds,
+nonfinite-logit checks and strict existing answer/citation schema checks are prepared.
+
+Current offline validation: root `npm ci` and `npm run validate` passed (OpenAPI,
+28 foundation/integration and 3 evaluator tests); API 78 and AI 218 tests passed,
+including 28 new isolated-experiment safety/contract tests. SQL runtime 5 passed with
+the original private PDF and explicit fail-only AI. Frontend strict types, ESLint,
+31 unit tests, 3 browser fixture tests and production build passed. Browser fixture
+servers were temporary loopback-only listeners. Existing and new notebook validation
+passed with empty outputs (new notebook: 13 cells / 6 code cells); `nbformat` schema
+validation also passed. Installed API/AI CPU packages passed `uv pip check` (33/26
+packages). Frontend runtime audit reports zero findings. Existing third-party Python
+deprecation warnings remain. No production dependencies or locks changed.
+
+These checks exercise interfaces and failures, not actual generation or diagram
+comprehension. Experimental UUIDs are not authenticated application citations.
+Human grounding review, real hosted answers, production GPU integration and genuine
+clickable citations remain pending. The full application milestone is unchanged.
+
 ## Confirmed integration fixes
 
 - Corrected the ignored local DATABASE_URL after the database password was updated.

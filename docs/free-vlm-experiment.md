@@ -1,0 +1,139 @@
+# Free interactive VLM experiment
+
+Prepared 2026-11-01. **Generation has not run.** The recommended next experiment is
+Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, consuming
+the actual LL rank-one retrieved image. This is separate development evidence. The
+pinned embedding model, production hosted-VLM interface, private deployment, queue,
+authentication and application citation contracts remain unchanged.
+
+## Privacy and free-resource decision
+
+Free Gemini API/AI Studio is unsuitable for confidential notes: Google's current
+[unpaid-service terms](https://ai.google.dev/gemini-api/terms#unpaid-services)
+prohibit sensitive, confidential or personal information and describe product-improvement
+use and human review. Permission for this PDF in Colab does not establish permission
+for a generative API upload. No such request was made. Account eligibility, free quotas
+and image/JSON compatibility alone do not resolve that restriction.
+
+Groq's [vision documentation](https://console.groq.com/docs/vision) lists Qwen3.8-27B
+with image inputs/JSON mode but only three images per request. This establishes neither
+free account entitlement nor acceptable handling of this PDF nor compatibility with
+the application's full source count. No provider was configured or input transmitted.
+
+The experiment downloads public weights, with `token=False`, then generates inside
+the user's Colab VM using checksum-verified local files, offline Hub/Transformers
+settings and `trust_remote_code=False`. Telemetry is disabled. It makes no hosted
+generative API request. These controls are not a network sandbox, zero-retention
+promise or confidential-computing guarantee. Colab remains cloud processing governed
+by Google's [privacy policy](https://policies.google.com/privacy) and
+[terms](https://policies.google.com/terms). Use only the already-permitted material;
+keep notebook outputs private and do not mount or share Drive.
+
+[Colab's FAQ](https://research.google.com/colaboratory/faq.html) describes variable,
+non-guaranteed free resources and restrictions. Use interactive notebook computation
+only. No server, tunnel, remote-control service, background worker, billing or quota
+bypass is introduced. If free GPU access is exhausted, stop and wait for permitted
+access. Download private evidence before the ephemeral VM disappears.
+
+## Compatibility and bounded execution
+
+- Generation model: `Qwen/Qwen3-VL-2B-Instruct`, immutable revision
+  `89644892e4d85e24eaac8bacfd4f463576704203`. The
+  [official immutable metadata](https://huggingface.co/api/models/Qwen/Qwen3-VL-2B-Instruct/revision/89644892e4d85e24eaac8bacfd4f463576704203?blobs=true)
+  declares public, ungated access and Apache-2.0. No LICENSE file exists in the
+  snapshot; its README declaration is pinned as licence provenance. Ten small files
+  were downloaded/hashed; weight size/SHA comes from official LFS metadata. All 11
+  actual files must pass verification in Colab before loading.
+- Single weight file: 4,255,140,312 bytes; pinned payload: 4,266,647,442 bytes.
+  FP16 parameters alone are approximately 3.96 GiB, not the total runtime requirement.
+  Allow 12 GiB free disk, normal Colab host RAM and at least 10 GiB free GPU memory
+  immediately before loading. This is a conservative preparation threshold;
+  generation fit, peak memory and latency remain unmeasured.
+- Reuse the existing 31-package hash-pinned Python 3.13 experiment profile, system
+  Torch 2.11.0+cu130 and torchvision 0.26.0+cu130. Changed runtime versions fail
+  closed. Production Python 3.12/cu129 locks are untouched.
+- Transformers [4.57.1 native implementation](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
+  supplies conditional generation and SDPA. Use explicit FP16 on T4, not checkpoint
+  BF16/automatic dtype. No FlashAttention-2, quantization or new inference framework
+  is needed. Native [processor support](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/processing_utils.py)
+  accepts typed text/image blocks and PIL images without `qwen_vl_utils`.
+- One full-page image, aspect ratio retained, capped at 1,048,576 processed pixels
+  (about 1,024 merged visual tokens). Check the actual image grid; limit input to
+  4,096 tokens and output to 512 new tokens with greedy decoding. Small handwriting
+  may lose detail. Quality and FP16 numerical stability require actual execution.
+- The embedding subprocess must have exited. Prefer a fresh free session. Sequential
+  model execution is isolated experiment preparation, not a production redesign or
+  permission to expose Colab as the application's private AI service.
+
+## Run with one private upload
+
+From the repository root, prepare a fresh bundle from the verified original PDF,
+report pair and existing CPU preflight PNGs:
+
+```powershell
+services/ai/.venv/Scripts/python.exe scripts/prepare-colab-vlm.py --inputs .local/evaluation/colab --pages .local/evaluation/colab/pdf-preflight/pages --pdf A:/PixelRAG-AI.local/evaluation/colab/advanced-trees.pdf
+```
+
+The command prints the ignored ZIP path/SHA-256 and writes a private receipt beside
+it. It validates report consistency, the raw-report SHA reference, original PDF SHA
+and selected PNG bytes/dimensions. Selection follows the actual `ll` rank-one hit,
+not relevance labels or an injected page number. The genuine current reports select
+row 6 / original page 7. These checks establish consistency with the user-confirmed
+experiment, not independent cryptographically signed execution provenance.
+
+The ZIP includes reviewed source, dependency/model pins, both reports and only the
+selected PNG. It excludes the PDF, vectors, FAISS bytes, weights, credentials and
+previous answers. It is still **private document material**. Each attempt uses a
+fresh UUID directory, preserving previous exports.
+
+1. Open `notebooks/pixelrag_colab_vlm.ipynb` in the existing Colab account.
+2. Select a free T4 runtime and run all cells. Upload the printed private ZIP once
+   when prompted; compare its printed hash with the local receipt.
+3. The notebook verifies inputs, reuses compatible dependency/model caches, checks
+   the immutable checkpoint and runs one generation subprocess with a 600-second
+   limit. The subprocess exits, releasing GPU allocations.
+4. Inspect the shown source-page preview alongside the answer. Download
+   `generation.json` into ignored `.local/evaluation/colab/vlm/`. Keep notebook
+   outputs private and clear execution outputs before committing notebook changes.
+
+An operable authenticated Colab browser session has not been established through
+the available browser workflow. Interactive execution is the remaining manual step;
+no keys, account purchases or hosted-provider configuration are required.
+
+## Evidence and acceptance
+
+The private report records PDF/report/PNG hashes, selected rank/row/page, an
+experiment-only citation UUID, both model revisions, runtime, pin hash, FP16/SDPA,
+load/generation wall times, GPU counters, processed image grid, tokens and raw output.
+It reuses the production grounding prompt and `AnswerResponse` schema. Unknown or
+duplicate citations, invalid citation/status combinations, duplicate JSON keys,
+fenced prose, missing EOS/truncation and nonfinite logits fail closed. Raw output is
+preserved privately on schema failure; there is no silent repair or expected
+explanation in the prompt.
+
+`completed` records generation plus output-contract validation. A model's `grounded`
+status does not prove factual accuracy. `human_grounding_review` stays `pending`;
+record review separately without altering raw evidence. Check visible nodes,
+rotation direction, subtree movement, BST order, unsupported claims and unreadable
+handwriting. Insufficient evidence or invalid JSON is an honest measured outcome.
+
+`production_pipeline_verified`, `hosted_vlm_verified` and
+`clickable_citations_verified` remain false. The UUID identifies an experiment image,
+not an ingested document/page or signed application source. Authenticated upload,
+durable worker publication, compatible live query embeddings, persisted FAISS,
+hosted answers and viewer navigation still require the existing private deployment
+and an authorized compatible VLM provider. Do not publish experimental FP16 vectors
+as production BF16 indexes or mark a document ready using these reports.
+
+Offline checks:
+
+```powershell
+services/ai/.venv/Scripts/python.exe scripts/validate-colab-vlm.py
+services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_colab_vlm.py -q
+```
+
+Tests use explicit synthetic interfaces for tampering, alternate rank-one pages,
+missing files, citation failures, native message shape, actual-grid/token limits,
+nonfinite-logit guards and unsafe archives. They do not run GPU inference or evaluate
+handwriting. See [application E2E](application-e2e.md) for the unchanged next
+production milestone.

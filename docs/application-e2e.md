@@ -4,6 +4,11 @@ Prepared 2026-11-01 from checkpoint `4d11058`. Budget is ₹0; this procedure do
 authorize provisioning or enable billing. The original Qwen model, API contract,
 architecture and production GPU configuration remain unchanged.
 
+For the currently permitted private evaluation notes, the next free generation step
+is the [isolated interactive Colab experiment](free-vlm-experiment.md). Free Gemini
+is not selected for confidential input. This experiment does not supply a production
+GPU service or verify authenticated application answers/clickable citations.
+
 ## Input and CPU preflight
 
 The exact permitted 20-page Advanced Trees PDF has been recovered by SHA-256, not by
