@@ -147,7 +147,7 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
             max_size=10,
             command_timeout=30,
         )
-        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
             app.state.resources = {
                 "config": config,
                 "repo": Repository(

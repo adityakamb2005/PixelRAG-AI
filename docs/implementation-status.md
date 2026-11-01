@@ -469,3 +469,67 @@ Root npm ci passed. These checks add real PDF integrity, rendering and isolated
 ingestion/failure evidence; they do not rerun live Supabase, genuine embeddings,
 hosted answers or real browser citations. The complete application milestone remains
 pending until compatible GPU runtime and authorized free provider access are available.
+
+## Hosted VLM and private transport preparation, 2026-11-01
+
+Resumed clean baseline `2eb2466`. Rechecked Google's official pricing, model, region,
+terms, OpenAI-compatible image interface and quota documentation. The existing free
+Gemini candidate remains conditional on eligibility, non-sensitive permitted input and
+an actual project allowance. Quotas are project/model/tier-specific; no universal free
+RPM/TPM/RPD number or account entitlement is claimed. Account inspection was blocked by
+browser-host unavailability and native URL-verification policy. No further UI input,
+credential creation, terms acceptance, paid provisioning or provider call occurred.
+The [runbook](application-e2e.md) records these exact external gates and sources.
+
+Confirmed transport gaps were closed without changing contracts or deployment files:
+
+- API configuration rejects public HTTP AI endpoints, embedded credentials, query or
+  fragment, malformed port and control characters. Loopback/Docker `ai`, RFC1918/ULA
+  private HTTP and valid HTTPS gateway prefixes remain supported. No DNS lookup is
+  used to turn startup validation into a network request.
+  The offline environment inspector now recognizes those private literal addresses
+  too, instead of falsely reporting valid private-network service configuration as
+  missing; it still makes no connectivity/readiness claim.
+- API/worker lifecycle clients ignore implicit environment proxies, and AI requests
+  independently disable redirects even when an injected client defaults to following
+  them. Tests verify the service bearer and canonical internal path/prefix without
+  forwarding Supabase credentials to the AI service.
+- Hosted VLM requests require a clean HTTPS base before reading images, normalize a
+  trailing slash, refuse redirects and ignore implicit environment proxies. AI Storage
+  reads/writes apply the same direct transport policy with existing key/immutability
+  behavior preserved. Default certificate verification stays enabled; implicit custom
+  CA environment configuration is not used.
+- Explicit truncated/filtered/tool-completion/refused generations are rejected even
+  when their content parses as valid citation JSON. Missing finish metadata remains
+  compatible with existing providers. These guards do not establish answer grounding.
+  A Gemini-shaped request passes through the existing HTTP transport in tests only;
+  all provider responses in those tests are labelled fixtures, not live inference.
+
+Reviewed Colab export and reuse separately. No matching original FAISS/NPZ/results ZIP
+was found in scoped local locations. The notebook's optional ZIP export now creates a
+fresh UUID directory, preserving previous exports; its real archive-mechanics test
+verifies canonical result entries and exclusion of the original PDF. Notebook outputs
+remain empty and model/dependency pins are unchanged. See
+[artifact reuse](colab-artifact-reuse.md) for exact recovery, integrity and runtime
+boundaries. No cached experiment is published as a production index or ready document.
+
+Production GPU readiness, the actual hosted response, diagram explanation and real
+clicked citations remain unexecuted. The previous genuine T4 retrieval and real CPU
+PDF hash/render evidence remain separately recorded; no new inference is claimed here.
+
+### Validation for transport/export changes
+
+| Check | Result and scope |
+| --- | --- |
+| Root npm ci / validate | Passed; OpenAPI lint, 28 foundation/integration checks and 3 evaluator tests. Includes private-address classification and safe diagnostics. |
+| API suite | 78 passed, including URL rejection, service-only token forwarding, redirect refusal and proxy isolation of actual lifecycle clients. |
+| AI suite | 190 passed; includes Gemini-shaped mock transport, invalid endpoints before image access, incomplete/refused output, image/Storage transport flags and repeated ZIP export preservation. Two existing third-party deprecation warnings remain. |
+| Real-PDF SQL runtime | 5 passed. Actual private PDF and real isolated repository/worker SQL; Auth/Storage fixtures and fail-only AI remain explicit, with no model output/publication. |
+| Frontend | API generation, strict TypeScript, ESLint, 31 unit tests, 3 browser fixture checks and production build passed. Fixture navigation is not a real VLM citation evaluation. |
+| Notebook/dependencies | Schema validation and all 12 code cells passed with empty outputs; API 33 and AI 26 installed CPU packages compatible. No GPU installation/inference check. |
+| Dependency security | Production-only web audit reports zero findings; existing legacy dev-tool findings remain, with no dependency/lock changes. |
+| External readiness | Environment inspection still reports unconfigured application embeddings and hosted VLM. Actual model entitlement, account quota, provider response and private GPU transport remain unverified externally. |
+
+Architecture, HTTP contracts, authentication, model/upstream pins, production locks
+and deployment configuration are preserved. Tests and local artifact checks do not
+substitute for a genuine website-to-GPU-to-VLM run.

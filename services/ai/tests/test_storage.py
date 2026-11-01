@@ -18,10 +18,12 @@ def test_storage_reads_and_writes_use_key_appropriate_headers(secret, monkeypatc
 
     @contextmanager
     def stream(method, url, **kwargs):
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
         calls.append((method, kwargs["headers"]))
         yield httpx.Response(200, content=b"%PDF-fixture", request=httpx.Request(method, url))
 
     def post(url, **kwargs):
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
         calls.append(("POST", kwargs["headers"]))
         return httpx.Response(200, request=httpx.Request("POST", url))
 

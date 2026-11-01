@@ -32,7 +32,7 @@ class SupabaseObjectStore:
 
     def get(self, ref: StorageRef, max_bytes: int) -> bytes:
         try:
-            with httpx.stream("GET", self._url(ref), headers=self._headers(), timeout=60, follow_redirects=False) as response:
+            with httpx.stream("GET", self._url(ref), headers=self._headers(), timeout=60, follow_redirects=False, trust_env=False) as response:
                 if response.status_code == 404:
                     raise EngineError("artifact_not_found", "Requested private artifact is unavailable.", 404)
                 response.raise_for_status()
@@ -50,7 +50,7 @@ class SupabaseObjectStore:
     def put(self, ref: StorageRef, data: bytes, content_type: str) -> None:
         headers = self._headers() | {"Content-Type": content_type, "x-upsert": "false"}
         try:
-            response = httpx.post(self._url(ref), headers=headers, content=data, timeout=60, follow_redirects=False)
+            response = httpx.post(self._url(ref), headers=headers, content=data, timeout=60, follow_redirects=False, trust_env=False)
             if response.status_code == 409 or (response.status_code == 400 and "Duplicate" in response.text):
                 # Immutable idempotent retry: never overwrite a different existing object.
                 if self.get(ref, len(data) + 1) != data:

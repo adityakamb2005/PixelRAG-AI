@@ -1,5 +1,6 @@
 import base64
 import json
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,7 +30,19 @@ class HostedVLM:
             return AnswerResponse(content="I could not find supporting document pages for this question.", answer_status="insufficient_evidence", citation_ids=[], model="no-evidence")
         if len({source.id for source in request.sources}) != len(request.sources):
             raise EngineError("invalid_sources", "Source citation IDs must be unique.", 422)
-        if not self.settings.vlm_base_url.startswith("https://") or not self.settings.vlm_key or "REPLACE_" in self.settings.vlm_key or not self.settings.vlm_model:
+        try:
+            url = urlsplit(self.settings.vlm_base_url)
+            endpoint_valid = (
+                url.scheme == "https" and bool(url.hostname)
+                and url.username is None and url.password is None
+                and "?" not in self.settings.vlm_base_url and "#" not in self.settings.vlm_base_url
+                and "\\" not in self.settings.vlm_base_url
+                and not any(ord(char) <= 32 or char.isspace() for char in self.settings.vlm_base_url)
+                and (url.port is None or 1 <= url.port <= 65535)
+            )
+        except ValueError:
+            endpoint_valid = False
+        if not endpoint_valid or not self.settings.vlm_key or "REPLACE_" in self.settings.vlm_key or not self.settings.vlm_model:
             raise EngineError("vlm_not_configured", "The hosted vision-language provider is not configured.", 503)
         content = [{"type": "text", "text": f"Question: {request.question}"}]
         for source in request.sources:
@@ -43,10 +56,16 @@ class HostedVLM:
         messages.append({"role": "user", "content": content})
         payload = {"model": self.settings.vlm_model, "messages": messages, "temperature": 0, "max_tokens": 2048, "response_format": {"type": "json_object"}}
         try:
-            with httpx.Client(transport=self.transport, timeout=self.settings.vlm_timeout, follow_redirects=False) as client:
-                response = client.post(f"{self.settings.vlm_base_url}/chat/completions", headers={"Authorization": f"Bearer {self.settings.vlm_key}"}, json=payload)
+            with httpx.Client(transport=self.transport, timeout=self.settings.vlm_timeout, follow_redirects=False, trust_env=False) as client:
+                response = client.post(f"{self.settings.vlm_base_url.rstrip('/')}/chat/completions", headers={"Authorization": f"Bearer {self.settings.vlm_key}"}, json=payload)
                 response.raise_for_status()
-                raw = json.loads(response.json()["choices"][0]["message"]["content"])
+                choice = response.json()["choices"][0]
+                if not isinstance(choice, dict) or choice.get("finish_reason") not in (None, "stop"):
+                    raise ValueError("incomplete generation")
+                message = choice["message"]
+                if not isinstance(message, dict) or message.get("refusal"):
+                    raise ValueError("generation refused")
+                raw = json.loads(message["content"])
             answer = AnswerResponse.model_validate(raw | {"model": self.settings.vlm_model})
             allowed = {source.id for source in request.sources}
             if len(set(answer.citation_ids)) != len(answer.citation_ids) or not set(answer.citation_ids) <= allowed:

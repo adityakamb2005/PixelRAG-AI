@@ -199,3 +199,31 @@ def test_notebook_reuses_only_matching_isolated_dependencies_without_pip(tmp_pat
         exec(compile(source, "notebook-dependency-reuse", "exec"), namespace)
         assert len(calls) == 1 and calls[0][-1] == "--preflight"
         assert not any("pip" in command for command in calls)
+
+
+def test_optional_private_export_preserves_prior_archive_and_excludes_original_pdf(tmp_path):
+    """Archive mechanics only: these bytes are fixtures, not model artifacts."""
+    notebook = json.loads((ROOT / "notebooks/pixelrag_colab_t4.ipynb").read_text())
+    lines = "".join(notebook["cells"][-1]["source"]).splitlines()
+    source = "\n".join(line[2:] for line in lines[1:] if line.startswith("# "))
+    private = tmp_path / "private"
+    output = private / "retrieval"
+    (output / "pages").mkdir(parents=True)
+    for name in ("retrieval.json", "evaluation.json", "index.faiss", "embeddings.npz", "pages/page-1.png"):
+        (output / name).write_bytes(b"Synthetic archive mechanics fixture")
+    (private / "source.bin").write_bytes(b"Private original fixture must stay outside ZIP")
+    downloads = []
+    namespace = {"PRIVATE": private, "RETRIEVAL_RESULT": output, "RAW_REPORT": output / "retrieval.json",
+                 "EVALUATION_FILE": output / "evaluation.json", "shutil": shutil,
+                 "files": SimpleNamespace(download=downloads.append)}
+    exec(compile(source, "optional-private-export", "exec"), namespace)
+    first = Path(namespace["RESULTS_ZIP"])
+    original = first.read_bytes()
+    exec(compile(source, "optional-private-export-repeat", "exec"), namespace)
+    second = Path(namespace["RESULTS_ZIP"])
+    assert first != second and first.read_bytes() == original
+    assert first in [Path(p) for p in downloads] and second.is_file()
+    with zipfile.ZipFile(second) as archive:
+        names = set(archive.namelist())
+        assert {"retrieval.json", "evaluation.json", "index.faiss", "embeddings.npz", "pages/page-1.png"} <= names
+        assert "source.bin" not in names and all(not name.startswith("/") for name in names)

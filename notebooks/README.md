@@ -131,9 +131,14 @@ downloaded reports/vectors privately; do not commit them. The existing full
    Hit@1/3/5, Recall@1/3/5 and reciprocal rank@5 from the saved raw ranking. A miss is
    reported honestly. Other rotation queries remain pending/null until independently
    labelled; aggregate means exclude them rather than treating them as failures.
-7. Optionally download `retrieval.json`, `evaluation.json` and the results ZIP. The ZIP
+7. Optionally download `retrieval.json`, `evaluation.json` and the results ZIP. Each
+   export creates a fresh private UUID directory, preserving earlier archives. The ZIP
    contains relative-path page PNGs, real vectors and FAISS, but not the original PDF.
    Keep these document-derived artifacts private and out of Git.
+
+See [artifact reuse boundaries](../docs/colab-artifact-reuse.md) before using a cached
+export. Cache verification/replay is separate from application ingestion and cannot
+replace compatible live query embeddings or lease-fenced publication.
 
 `retrieval.json` is saved before labels are read and never overwritten by evaluation.
 `evaluation.json` binds the raw report SHA and PDF SHA to the labels/metrics. All page

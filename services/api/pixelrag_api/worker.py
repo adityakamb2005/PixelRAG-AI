@@ -434,7 +434,7 @@ async def run():
         max_size=5,
         command_timeout=30,
     )
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
         queue = Queue(pool, settings)
         worker = Worker(queue, AI(settings, client), Storage(settings, client))
         try:

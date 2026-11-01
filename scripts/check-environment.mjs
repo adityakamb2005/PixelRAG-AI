@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { isIP } from 'node:net';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const placeholder = value => !value?.trim() || /REPLACE|YOUR_PROJECT|YOUR_/i.test(value);
@@ -45,6 +46,34 @@ function httpUrl(value, allowLocal = true) {
   } catch { return false; }
 }
 
+function privateAIUrl(value) {
+  if (placeholder(value) || !/^https?:\/\//i.test(value) || /[\u0000-\u0020\\?#]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    const authority = value.split('://')[1]?.split('/')[0] ?? '';
+    if (!['https:', 'http:'].includes(url.protocol) || authority.includes('@') ||
+        url.username || url.password || (url.port && Number(url.port) < 1)) return false;
+    if (url.protocol === 'https:') return true;
+    // Validate literal addresses without DNS or accepting URL's numeric-host aliases.
+    const raw = value.match(/^http:\/\/(\[[^\]]+\]|[^/:]+)(?::\d+)?(?:\/|$)/i)?.[1]?.toLowerCase();
+    if (['localhost', 'ai'].includes(raw)) return true;
+    const host = raw?.replace(/^\[|\]$/g, '');
+    const private4 = parts => parts[0] === 127 || parts[0] === 10 ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168);
+    if (isIP(host ?? '') === 4) return private4(host.split('.').map(Number));
+    if (isIP(host ?? '') === 6) {
+      const normalized = url.hostname.replace(/^\[|\]$/g, '');
+      if (normalized === '::1' || /^f[cd][0-9a-f]{2}:/i.test(normalized)) return true;
+      const mapped = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+      if (mapped) {
+        const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+        return private4([high >> 8, high & 255, low >> 8, low & 255]);
+      }
+    }
+    return false;
+  } catch { return false; }
+}
+
 export async function inspectEnvironment({ directory = root, processEnv = process.env } = {}) {
   const server = await loadEnv(path.join(directory, '.env'), processEnv);
   const web = await loadEnv(path.join(directory, 'apps/web/.env.local'), processEnv);
@@ -70,7 +99,7 @@ export async function inspectEnvironment({ directory = root, processEnv = proces
   'Set issuer/JWKS for the same Supabase project; enable ES256 or RS256 signing.');
   check('integration', 'matching Supabase projects', httpUrl(supabase) &&
     supabase === web.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, ''), 'Use the same intended Supabase project in web and server configuration.');
-  check('api/worker/ai', 'private AI connection', httpUrl(server.AI_SERVICE_URL) &&
+  check('api/worker/ai', 'private AI connection', privateAIUrl(server.AI_SERVICE_URL) &&
     !placeholder(server.AI_SERVICE_TOKEN) && server.AI_SERVICE_TOKEN.length >= 32,
   'Configure a private AI_SERVICE_URL and a shared random AI_SERVICE_TOKEN of at least 32 characters.');
   let appOrigin;

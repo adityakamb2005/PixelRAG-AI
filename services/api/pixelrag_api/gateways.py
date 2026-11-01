@@ -177,6 +177,7 @@ class AI:
                 },
                 content=json.dumps(payload, default=str),
                 timeout=timeout,
+                follow_redirects=False,
             )
             response.raise_for_status()
             return response.json()

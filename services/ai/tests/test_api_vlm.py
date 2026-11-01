@@ -59,16 +59,83 @@ def answer_fixture(setup_engine):
     return engine, request, settings
 
 
-def test_mock_provider_receives_actual_rendered_image_and_validates_citation(setup_engine):
+@pytest.mark.parametrize("base", ["https://provider.invalid/v1", "https://generativelanguage.googleapis.com/v1beta/openai/"])
+def test_mock_provider_receives_actual_rendered_image_and_validates_citation(setup_engine, base):
     engine, request, settings = answer_fixture(setup_engine)
+    settings = replace(settings, vlm_base_url=base)
     def provider(http_request):
+        assert str(http_request.url) == base.rstrip("/") + "/chat/completions"
+        assert http_request.headers["Authorization"] == "Bearer fixture-key"
         payload = json.loads(http_request.content)
+        assert payload["response_format"] == {"type": "json_object"}
         assert str(request.sources[0].id) in payload["messages"][-1]["content"][1]["text"]
         image_url = payload["messages"][-1]["content"][2]["image_url"]["url"]
         assert base64.b64decode(image_url.split(",", 1)[1]).startswith(b"\x89PNG")
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"content": "Fixture provider response, not live inference.", "answer_status": "grounded", "citation_ids": [str(request.sources[0].id)]})}}]})
     answer = HostedVLM(settings, engine, httpx.MockTransport(provider)).answer(request)
     assert answer.citation_ids == [request.sources[0].id]
+
+
+@pytest.mark.parametrize("base", [
+    "http://provider.invalid/v1", "https://", "https://name:PRIVATE@provider.invalid/v1",
+    "https://provider.invalid/v1?key=PRIVATE", "https://provider.invalid/v1#PRIVATE",
+    "https://provider.invalid:99999/v1", "https://provider.invalid\\other/v1",
+    "https://provider.invalid/v1\n",
+])
+def test_invalid_provider_endpoint_fails_before_reading_or_transmitting_images(setup_engine, base, monkeypatch):
+    engine, request, settings = answer_fixture(setup_engine)
+    monkeypatch.setattr(engine, "source_bytes", lambda *a: pytest.fail("Images must not be read for an invalid endpoint"))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(replace(settings, vlm_base_url=base), engine).answer(request)
+    assert error.value.code == "vlm_not_configured" and "PRIVATE" not in str(error.value)
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", "refusal"])
+def test_mock_incomplete_generation_is_rejected_even_when_content_is_valid_json(setup_engine, reason):
+    engine, request, settings = answer_fixture(setup_engine)
+    content = json.dumps({"content": "Incomplete fixture, not an AI answer.", "answer_status": "grounded",
+                          "citation_ids": [str(request.sources[0].id)]})
+    message = {"content": content}
+    if reason == "refusal":
+        message["refusal"] = "PRIVATE fixture refusal"
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [
+        {"finish_reason": "stop" if reason == "refusal" else reason, "message": message}]}))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+
+
+def test_mock_provider_redirect_does_not_forward_key_or_images(setup_engine):
+    engine, request, settings = answer_fixture(setup_engine)
+    calls = []
+    def provider(http_request):
+        calls.append(str(http_request.url))
+        return httpx.Response(307, headers={"Location": "https://other.invalid/collect"})
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, httpx.MockTransport(provider)).answer(request)
+    assert error.value.code == "ai_unavailable"
+    assert calls == ["https://provider.invalid/v1/chat/completions"]
+
+
+def test_provider_client_ignores_implicit_proxy_environment(setup_engine, monkeypatch):
+    engine, request, settings = answer_fixture(setup_engine)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+    monkeypatch.setenv("NO_PROXY", "")
+    actual_client, clients = httpx.Client, []
+    def capture_client(*args, **kwargs):
+        client = actual_client(*args, **kwargs)
+        clients.append(client)
+        def post(url, **options):
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+                "content": "Fixture only.", "answer_status": "insufficient_evidence", "citation_ids": []})}}]},
+                request=httpx.Request("POST", url))
+        monkeypatch.setattr(client, "post", post)
+        return client
+    monkeypatch.setattr(httpx, "Client", capture_client)
+    HostedVLM(settings, engine).answer(request)
+    assert len(clients) == 1 and clients[0].trust_env is False
+    assert clients[0]._mounts == {} and clients[0].is_closed
 
 
 def test_mock_provider_invented_citation_rejected(setup_engine):

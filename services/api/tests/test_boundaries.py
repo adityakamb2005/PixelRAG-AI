@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from pixelrag_api.errors import APIError
-from pixelrag_api.gateways import Storage, scoped_key
+from pixelrag_api.gateways import AI, Storage, scoped_key
 from pixelrag_api.repository import Repository, cursor_decode, cursor_encode, digest
 from pixelrag_api.worker import LostLease, Queue, Worker, valid_manifest
 
@@ -21,6 +21,36 @@ def test_cursor_owner_query_binding_and_stable_digest():
         with pytest.raises(APIError):
             cursor_decode(value, other, query)
     assert digest({"a": 1, "b": 2}) == digest({"b": 2, "a": 1})
+
+
+async def test_private_ai_never_follows_redirects_even_with_redirecting_injected_client(settings):
+    seen = []
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(307, headers={"Location": "http://ai:8001/unintended"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport), follow_redirects=True) as client:
+        with pytest.raises(APIError) as error:
+            await AI(settings, client).call("/internal/v1/retrieve", {"query": "fixture-only"})
+    assert error.value.code == "ai_unavailable"
+    assert len(seen) == 1
+    assert seen[0].url.path == "/internal/v1/retrieve"
+
+
+@pytest.mark.parametrize("base,expected", [
+    ("http://ai:8001", "http://ai:8001/internal/v1/retrieve"),
+    ("https://private-gpu.invalid/gateway/pixelrag/", "https://private-gpu.invalid/gateway/pixelrag/internal/v1/retrieve"),
+])
+async def test_private_ai_sends_only_service_bearer_to_configured_internal_path(settings, base, expected):
+    settings.ai_service_url = base
+    seen = []
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(200, json={"hits": []})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        assert await AI(settings, client).call("/internal/v1/retrieve", {"owner_id": "fixture-owner"}) == {"hits": []}
+    assert seen[0].url == httpx.URL(expected)
+    assert seen[0].headers["authorization"] == "Bearer " + settings.ai_service_token.get_secret_value()
+    assert settings.supabase_service_role_key.get_secret_value() not in seen[0].headers.values()
 
 
 @pytest.mark.parametrize(

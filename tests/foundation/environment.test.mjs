@@ -9,6 +9,26 @@ import { inspectEnvironment } from '../../scripts/check-environment.mjs';
 
 const jwt = role => `header.${Buffer.from(JSON.stringify({ role })).toString('base64url')}.signature`;
 
+test('AI configuration inspection recognizes private network transports and rejects unsafe endpoints', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'pixelrag-private-ai-'));
+  try {
+    const allowed = ['http://ai:8001', 'http://localhost:8001', 'http://127.0.0.1:8001',
+      'http://10.1.2.3:8001', 'http://172.16.1.2:8001', 'http://192.168.1.2:8001',
+      'http://[::1]:8001', 'http://[fd12::1]:8001', 'http://[::ffff:192.168.1.2]:8001',
+      'https://gpu.example.invalid/gateway/pixelrag/'];
+    const denied = ['http://public.example.invalid:8001', 'http://8.8.8.8', 'http://169.254.169.254',
+      'http://[fe80::1]', 'http://127.1', 'http://ai:0', 'https://name:fixture@gpu.example.invalid',
+      'https://gpu.example.invalid?', 'https://gpu.example.invalid#', 'https:gpu.example.invalid', 'http://ai:8001/\n'];
+    for (const [urls, ready] of [[allowed, true], [denied, false]]) {
+      for (const AI_SERVICE_URL of urls) {
+        const checks = await inspectEnvironment({ directory, processEnv: { AI_SERVICE_URL, AI_SERVICE_TOKEN: 'fixture-token'.repeat(4) } });
+        assert.equal(checks.find(item => item.name === 'private AI connection').ready, ready, AI_SERVICE_URL);
+        assert.doesNotMatch(JSON.stringify(checks), /fixture-token|name:fixture/);
+      }
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('configuration inspection recognizes modern keys without treating configuration as live evidence', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'pixelrag-config-'));
   try {

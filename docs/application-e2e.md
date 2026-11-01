@@ -73,8 +73,11 @@ still need an actual provider test. Do not silently remove JSON mode or accept f
 prose/unknown citations to bypass incompatibility. See [compatibility documentation](https://ai.google.dev/gemini-api/docs/openai).
 
 Use an account/project confirmed to be on the **Free** tier with billing unlinked.
-Check its actual model quota in AI Studio; quotas/capacity vary and a zero quota is a
-blocker. Do not enable a paid tier, add a card or choose a paid fallback. Google lists
+RPM, input TPM and daily request quotas are per project, not per key; daily quotas
+reset at midnight Pacific time. Actual model/tier limits appear in AI Studio and
+capacity is not guaranteed. No universal free RPM/TPM/RPD value is asserted here,
+and this account's limits remain unverified. A zero quota is a blocker. Do not enable
+a paid tier, add a card, rotate keys to evade quotas or choose a paid fallback. Google lists
 2.5-model access as restricted for new users, so old Flash-Lite examples are not a
 reliable entitlement. See [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
 and [model availability](https://ai.google.dev/gemini-api/docs/deprecations).
@@ -86,8 +89,51 @@ Storage does not itself establish that permission. If the notes cannot meet thos
 terms, this candidate is unsuitable; no paid alternative is assumed. See
 [unpaid-service terms](https://ai.google.dev/gemini-api/terms#unpaid-services).
 
+Eligibility also requires age 18+, an application not directed at or likely to be
+accessed by minors, and the permitted developer/professional purpose. India is in
+the supported-region list; this does not prove account eligibility. API clients
+serving the EEA, Switzerland or UK require paid services under the current terms,
+so this free candidate is unsuitable there under the ₹0 budget. See the
+[terms](https://ai.google.dev/gemini-api/terms) and
+[available regions](https://ai.google.dev/gemini-api/docs/available-regions).
+
 This is a documentation-verified candidate, not a live provider success. No provider
 account, key, entitlement or answer was created/verified during this preparation.
+Browser-based account/quota inspection was unavailable: the browser access host was
+unavailable and the native fallback was stopped by URL-verification policy. No further
+browser input or credential operation was attempted.
+
+For image sizing, the current LL top-five PNGs have 4,880,983 total bytes; base64 alone
+occupies 6,507,984 bytes before prompt/history/JSON overhead. Google's image guidance
+lists a 20 MB inline request limit. This local size check is not a provider test;
+validate the complete request and current quota when service access exists. Do not
+silently discard pages or change the retrieval model to fit a provider request. See
+[image input guidance](https://ai.google.dev/gemini-api/docs/image-understanding).
+
+## Existing secure API-to-GPU connection
+
+`AI_SERVICE_URL` remains the existing private AI base URL; `AI_SERVICE_TOKEN` is a
+server-only shared service credential. API/worker clients now ignore implicit proxy
+environment routes and refuse redirects for AI calls. Config validation rejects public
+HTTP, credentials, query/fragment, malformed ports and control characters. HTTP remains
+available for loopback, Docker `ai`, RFC1918 IPv4 and private IPv6 ULA; HTTPS retains
+valid gateway path prefixes. This performs no DNS lookup and does not prove network
+isolation: existing firewall/private-ingress requirements still apply. Certificate
+verification remains enabled; implicit custom CA/proxy environments are not used.
+
+The hosted VLM uses the same direct/no-redirect transport policy and requires a clean
+HTTPS base URL before reading page images. It rejects reported truncation, filtering,
+tool completion or refusal even if the content happens to parse as citation JSON.
+Missing finish metadata remains compatible with existing providers; real behavior is
+still a live acceptance gate. Source authorization, checksum checks and citation UUID
+allowlists are unchanged. Offline Gemini-shaped request tests use an explicit mock
+transport and do not count as an actual Gemini answer.
+AI-to-Storage reads/writes also ignore implicit proxy routes and refuse redirects,
+retaining the existing modern/legacy server-key headers and immutable artifact rules.
+
+For prior caches, follow [Colab artifact reuse](colab-artifact-reuse.md). Export can
+preserve a private evaluation run, but cannot bypass the owned upload/worker/pipeline
+identity required by this application.
 
 ## Execution order when free compatible GPU inference is available
 

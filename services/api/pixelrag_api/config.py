@@ -1,3 +1,4 @@
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlparse
 
 from pydantic import AliasChoices, Field, SecretStr, model_validator
@@ -39,6 +40,32 @@ class Settings(BaseSettings):
                 raise ValueError(f"Configure {name}")
         if len(self.ai_service_token.get_secret_value()) < 32:
             raise ValueError("AI service token must contain at least 32 characters")
+        try:
+            ai = urlparse(self.ai_service_url)
+            valid = (
+                ai.scheme in {"http", "https"} and ai.hostname is not None
+                and ai.username is None and ai.password is None
+                and "?" not in self.ai_service_url and "#" not in self.ai_service_url
+                and "\\" not in self.ai_service_url
+                and not any(ord(char) <= 32 for char in self.ai_service_url)
+                and (ai.port is None or 1 <= ai.port <= 65535)
+            )
+            private_host = ai.hostname in {"localhost", "ai"}
+            try:
+                address = ip_address(ai.hostname or "")
+                if address.version == 6 and address.ipv4_mapped is not None:
+                    address = address.ipv4_mapped
+                private_host = address.is_loopback or any(address in ip_network(network) for network in (
+                    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+                ))
+            except ValueError:
+                pass  # Hostname validation never performs DNS/network requests.
+            valid = valid and (ai.scheme == "https" or private_host)
+        except ValueError:
+            valid = False
+        if not valid:
+            # Never include configured URL userinfo/query values in validation output.
+            raise ValueError("AI service URL requires HTTPS or an explicit private/loopback address, without credentials/query/fragment")
         if urlparse(self.database_url.get_secret_value()).netloc.count("@") > 1:
             raise ValueError("Percent-encode reserved characters in DATABASE_URL credentials")
         if self.supabase_service_role_key.get_secret_value().startswith("sb_publishable_"):
