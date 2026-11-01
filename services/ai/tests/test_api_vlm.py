@@ -78,6 +78,21 @@ def test_mock_provider_invented_citation_rejected(setup_engine):
         HostedVLM(settings, engine, provider).answer(request)
 
 
+@pytest.mark.parametrize("envelope", [
+    {"choices": []},  # Providers may filter output without returning a first choice.
+    {"choices": [{"message": {"content": None}}]},
+    {"choices": [{"message": {"content": "PRIVATE malformed fixture content"}}]},
+    {"choices": [{"message": {}}]},
+])
+def test_mock_provider_malformed_or_filtered_output_has_safe_error(setup_engine, envelope):
+    engine, request, settings = answer_fixture(setup_engine)
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json=envelope))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+    assert "PRIVATE" not in str(error.value)
+
+
 def test_no_evidence_abstains_without_provider_call(setup_engine):
     engine, *_ = setup_engine
     answer = HostedVLM(engine.settings, engine).answer(AnswerRequest(owner_id=OWNER, question="Unknown content?", sources=[], history=[]))

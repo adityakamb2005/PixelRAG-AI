@@ -100,6 +100,8 @@ The permitted Advanced Trees PDF was evaluated in Colab. The matching source PDF
 complete image/vector export are still needed locally for artifact checks. Follow
 [evaluation instructions](evaluation/README.md); the complete application milestone
 remains pending until the entire workflow runs. Fixture/UI tests cannot substitute.
+The [application runbook](docs/application-e2e.md) gives the required private PDF
+location, offline preflight and exact ingestion-to-citation testing order.
 
 For the confirmed free Colab T4 environment, the [FP16 notebook](notebooks/README.md)
 has successfully processed all 20 Advanced Trees pages with real top-five FAISS

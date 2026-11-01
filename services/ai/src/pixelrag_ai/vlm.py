@@ -60,5 +60,5 @@ class HostedVLM:
             raise EngineError("ai_timeout", "The hosted vision-language request timed out.", 504, True) from exc
         except httpx.HTTPError as exc:
             raise EngineError("ai_unavailable", "The hosted vision-language request failed.", 502, True) from exc
-        except (KeyError, TypeError, ValueError) as exc:
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
             raise EngineError("invalid_vlm_response", "The vision-language response did not contain valid grounded citations.") from exc

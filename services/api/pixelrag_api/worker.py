@@ -73,7 +73,10 @@ def valid_manifest(result: dict, manifest: dict, job: dict) -> list[dict]:
                 raise ValueError("Build response mismatch")
     vectors = manifest["vectors"]
     if (
-        vectors["count"] < len(pages)
+        # The current whole-page adapter has exactly one mapped row per page.
+        # Publishing extra rows would produce an index the AI loader rejects.
+        type(vectors["count"]) is not int
+        or vectors["count"] != len(pages)
         or vectors["dimension"] != 2048
         or vectors["key"] != f"{owner}/{document}/{version}/index.faiss"
         or not re.fullmatch("[a-f0-9]{64}", vectors["sha256"])

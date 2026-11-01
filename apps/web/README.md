@@ -88,6 +88,29 @@ page_number; the viewer checks their correspondence through the authorized page
 list before loading the original. Links refresh before expiry while preserving page
 selection. Already downloaded pixels and issued signed URLs cannot be recalled from
 another browser after a remote deletion; the server enforces subsequent access.
+If the original PDF does not contain the requested page, the viewer fails instead of
+silently rendering its last page under the citation's page number.
+
+## Development dependency security
+
+The 2026-11-01 audit's 17 moderate findings were transitive effects of
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249), which lists
+minimatch versions below 11.0.1 as affected. There is no same-major patched release
+for the installed 3.1.5, 5.1.9 or 10.2.6 branches. A narrow override moves only the
+10.2.6 consumers (ESLint, its config array and TypeScript ESTree) to **11.0.1**, the
+minimum patched version. This is an explicit transitive major update; direct package
+versions and application runtime dependencies remain unchanged. Node 24 satisfies
+the replacement's engine range. The lock includes the required nonrecursive matcher.
+
+Named-export/class/glob semantics are regression-tested at those consumer resolution
+boundaries, alongside actual lint, API generation, TypeScript, tests and build checks.
+Legacy 3.x/5.x consumers require a callable CommonJS export; overriding them with the
+11.x module object would break ESLint plugins and Redocly. Those branches are retained
+and **seven moderate findings remain** pending compatible upstream updates. Do not use
+`npm audit fix --force` or a blanket minimatch override. Existing ESLint peer-range
+warnings are separate from this advisory. `npm audit --omit=dev` reports zero findings
+for the production dependency tree at this checkpoint. Audit results are time-specific and should
+be rerun with `npm audit`; no all-clear or production inference claim is made here.
 
 ## Verification scope
 

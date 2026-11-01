@@ -167,9 +167,11 @@ export function PdfViewer({
     let task: RenderTask | undefined;
     setRendering(true);
     async function render() {
-      const source = await pdf!.getPage(
-        Math.min(Math.max(1, page), pdf!.numPages),
-      );
+      // A stale or inconsistent source must never display a different page under
+      // the cited page number. PDF.js and citation metadata use one-based pages.
+      if (!Number.isInteger(page) || page < 1 || page > pdf!.numPages)
+        throw new Error("Selected page is absent from the original PDF");
+      const source = await pdf!.getPage(page);
       if (cancelled || !canvas.current) return;
       const natural = source.getViewport({ scale: 1 });
       const scale = Math.min(3, ((width - 40) / natural.width) * zoom);

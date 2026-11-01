@@ -6,6 +6,10 @@ for one labelled question. Four queries remain unevaluated. Downloaded private r
 passed local consistency/hash/metric checks; see [results and ingestion handoff](colab-results.md).
 No hosted VLM answer or actual clickable application citation has been verified.
 
+Use the [authenticated application procedure](../docs/application-e2e.md) for the exact
+required PDF location, offline hash/render preflight, free hosted VLM candidate and
+ordered genuine ingestion/answer/browser checks.
+
 First real workflow: upload PDF -> render pages -> official PixelRAG visual embeddings
 using Qwen3-VL-Embedding-2B -> isolated FAISS retrieval -> image-grounded explanation ->
 clickable citation navigating the original PDF page.

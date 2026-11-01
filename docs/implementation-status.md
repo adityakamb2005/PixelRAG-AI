@@ -334,3 +334,72 @@ images/vectors from the original PDF and does not require adopting Colab artifac
 
 These checks do not rerun live Supabase/security probes, GPU inference, VLM calls or
 real PDF navigation. Earlier live verification remains separately recorded above.
+
+## Authenticated pipeline hardening, resumed 2026-11-01
+
+Resumed the interrupted work on `main` at `4d11058`: inspected all 11 modified tracked
+files and four new files and preserved their implementations. The remote was fetched
+and confirmed synchronized before preparing the new commit. No reset, restore,
+cleanup, migrations or architecture/contract changes were performed.
+
+Three reproduced integration defects are fixed:
+
+- Worker manifest validation now requires an exact integer vector count equal to the
+  mapped page count. Extra FAISS rows previously passed worker validation but produced
+  an index rejected by the whole-page AI loader. Regression tests ensure malformed
+  coverage fails before object verification, stage advancement or publication.
+- Empty/filtered hosted VLM `choices` now produces the safe `invalid_vlm_response`
+  error instead of an uncaught `IndexError`. Malformed content and missing fields are
+  also tested without logging provider content. Citation allowlist enforcement remains.
+- PDF citation navigation now rejects a page absent from the actual original PDF.
+  The previous clamp could display its last page under a different cited page number.
+  It no longer calls PDF.js for an invalid page; authorization/page-membership checks
+  and the existing UI layout remain intact.
+
+The new offline `scripts/verify-evaluation-pdf.py` first checks the exact source hash
+against the validated Colab reports, then uses the existing bounded renderer to compare
+all 20 page mappings, dimensions and PNG hashes. Its receipts/renders are restricted
+to fresh ignored `.local/evaluation/` directories. It performs no upload, model call,
+publication or mock inference. Five tests use generated parser PDFs; these are not
+Advanced Trees evidence. The actual command currently fails safely with
+`original_pdf_missing`, because no candidate matching the evidence hash was found.
+Required input: `.local/evaluation/colab/advanced-trees.pdf`.
+
+The frontend dependency fix is deliberately narrow: only minimatch 10.2.6 consumers
+that use its named-export/class API move to the minimum patched version 11.0.1.
+This is a targeted transitive major update, with consumer-resolution/glob regression
+tests; direct dependency versions remain unchanged. Legacy callable CommonJS branches
+are preserved rather than forced onto an incompatible API. Audit details and remaining
+findings are in [the web package notes](../apps/web/README.md).
+
+The [application runbook](application-e2e.md) records exact CPU preflight and authenticated
+upload/worker/retrieval/VLM/browser steps, the current private source requirement and a
+documentation-verified free Gemini candidate using the existing hosted HTTP transport.
+Actual account entitlement, provider JSON/citation behavior, permitted data handling
+and compatible private GPU inference remain external checks. No paid service, public
+tunnel, ingestion worker or live VLM call was started. Qwen, FAISS, production GPU
+configuration, authentication and API contracts remain unchanged.
+
+### Completed validation after resuming
+
+| Check | Result and limit |
+| --- | --- |
+| Root npm ci + npm run validate | Passed; OpenAPI lint, 27 foundation/integration checks and 3 evaluator tests. |
+| API tests | 46 passed, including exact whole-page vector coverage and rejection before worker publication. |
+| AI tests | 170 passed; includes malformed/filtered provider output, private report verification and five new PDF preflight tests. Two existing third-party deprecation warnings remain. |
+| SQL runtime | 4 passed; actual repository/worker SQL tests exercise owned upload/enqueue, citations, stale leases, deletion and retry. Auth/Storage/AI are explicit doubles, not live service evidence. |
+| Python dependency checks | API 33 and AI 26 installed CPU packages passed uv pip check; no production CUDA validation claim. |
+| Frontend | Node 24 npm ci, unchanged API generation, TypeScript, ESLint, 31 unit tests and production build passed. Non-secret public fixtures were used for the build. |
+| Browser fixtures | 3 passed, covering desktop/mobile citation navigation, source refresh and keyboard authentication. Temporary fixture listeners stopped. |
+| Notebook | Schema validation and all 12 code-cell compilation checks passed with empty outputs; model/source/dependency pins retained. No new notebook/GPU execution. |
+| Dependency audits | Root: zero findings. Web full audit: 7 moderate, zero high/critical (down from 17). Web production-only audit: zero findings. Legacy dev-tool minimatch branches and existing ESLint peer warnings remain open; no force fix or broad upgrade was applied. |
+| Real PDF preflight | Expected exit 1 with original_pdf_missing. Two scoped local candidates did not match the evidence SHA; no replacement was used. |
+| Environment inspection | Expected exit 1 for missing/invalid application embedding and hosted VLM configuration. Existing model cache and old Colab results do not establish service readiness. |
+| Private evidence | Original report pair reverified; ranks/metrics unchanged. Private PDF/vector/weight/report paths remain ignored and excluded from the commit. |
+
+Production build regenerated `next-env.d.ts` using production type paths, preserving
+the generated form present in the interrupted work. No private document, new inference
+result or live VLM response was created. The next milestone remains the exact permitted
+PDF through real authenticated ingestion, compatible private Qwen inference, a genuinely
+free authorized hosted VLM and manually verified original-page citations; follow
+[the application procedure](application-e2e.md).

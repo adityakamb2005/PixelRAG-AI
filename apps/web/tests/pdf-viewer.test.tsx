@@ -14,6 +14,7 @@ vi.mock("pdfjs-dist", () => ({
   getDocument: mocks.getDocument,
 }));
 beforeEach(() => {
+  vi.clearAllMocks();
   mocks.render.mockReturnValue({ promise: Promise.resolve(), cancel: vi.fn() });
   mocks.getPage.mockResolvedValue({
     getViewport: () => ({ width: 600, height: 800 }),
@@ -107,4 +108,19 @@ it("does not sign or display a mismatched/deleted citation page", async () => {
   );
   await screen.findByRole("alert");
   expect(methods.asset).not.toHaveBeenCalled();
+});
+it("rejects a cited page absent from the original PDF instead of clamping to a different page", async () => {
+  const { methods, api } = fixture();
+  methods.pages.mockResolvedValue({ items: [{ id: "page7", page_number: 7 }] });
+  render(
+    <PdfViewer
+      api={api}
+      target={{ documentId: "doc", page: 7, pageId: "page7", citationId: "citation" }}
+      onPage={vi.fn()}
+      onBack={vi.fn()}
+    />,
+  );
+  await screen.findByRole("alert");
+  expect(mocks.getPage).not.toHaveBeenCalled();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });

@@ -9,7 +9,7 @@ import pytest
 from pixelrag_api.errors import APIError
 from pixelrag_api.gateways import Storage, scoped_key
 from pixelrag_api.repository import Repository, cursor_decode, cursor_encode, digest
-from pixelrag_api.worker import LostLease, Queue, valid_manifest
+from pixelrag_api.worker import LostLease, Queue, Worker, valid_manifest
 
 
 def test_cursor_owner_query_binding_and_stable_digest():
@@ -156,6 +156,36 @@ def test_manifest_rejects_source_page_and_vector_mismatches():
     changed["vectors"]["key"] = "other/doc/index.faiss"
     with pytest.raises(ValueError):
         valid_manifest(result, changed, job)
+
+
+@pytest.mark.parametrize("count", [0, 2, True, 1.0])
+def test_whole_page_manifest_requires_exact_integer_vector_coverage(count):
+    result, manifest, job = manifest_fixture()
+    manifest["vectors"]["count"] = count
+    with pytest.raises(ValueError, match="vector metadata"):
+        valid_manifest(result, manifest, job)
+
+
+async def test_worker_never_publishes_unmapped_vector_rows(settings):
+    result, manifest, job = manifest_fixture()
+    job.update(id=uuid4(), kind="ingest", storage_path=f"{job['owner_id']}/{job['document_id']}/original.pdf")
+    result["manifest"] = {"bucket": "retrieval-artifacts", "key":
+        f"{job['owner_id']}/{job['document_id']}/{job['index_version']}/manifest.json"}
+    manifest["vectors"]["count"] = 2  # One mapped page cannot cover two index rows.
+    queue = MagicMock(settings=settings)
+    queue.heartbeat = AsyncMock()
+    queue.fail = AsyncMock()
+    queue.stage = AsyncMock()
+    queue.publish = AsyncMock()
+    ai, storage = MagicMock(), MagicMock()
+    ai.call = AsyncMock(return_value=result)
+    storage.read_json = AsyncMock(return_value=manifest)
+    storage.verify_object = AsyncMock()
+    await Worker(queue, ai, storage).process(job)
+    queue.fail.assert_awaited_once_with(job, "PROCESSING_FAILED")
+    queue.stage.assert_not_awaited()
+    storage.verify_object.assert_not_awaited()
+    queue.publish.assert_not_awaited()
 
 
 async def test_unknown_citations_are_rejected_before_any_database_write():

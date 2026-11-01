@@ -1,0 +1,162 @@
+# First genuine authenticated PDF-to-citation test
+
+Prepared 2026-11-01 from checkpoint `4d11058`. Budget is ₹0; this procedure does not
+authorize provisioning or enable billing. The original Qwen model, API contract,
+architecture and production GPU configuration remain unchanged.
+
+## Input and CPU preflight
+
+The exact permitted 20-page Advanced Trees PDF is still missing from the checked
+project/private working directories. The relevant local academic PDF candidate does
+not match the recorded source hash. Restore the original file at:
+
+`A:\PixelRAG-AI\.local\evaluation\colab\advanced-trees.pdf`
+
+The existing `retrieval.json` and `evaluation.json` in that directory identify the
+required SHA-256 privately. Their consistency was reverified; a similarly named PDF
+is not a substitute. No original-PDF hash/render result is claimed while it is missing.
+
+From the repository root with the existing locked AI CPU environment installed:
+
+```powershell
+services/ai/.venv/Scripts/python.exe scripts/import-colab-results.py --retrieval .local/evaluation/colab/retrieval.json --evaluation .local/evaluation/colab/evaluation.json --pdf .local/evaluation/colab/advanced-trees.pdf
+services/ai/.venv/Scripts/python.exe scripts/verify-evaluation-pdf.py
+```
+
+The second command validates both reports and the source hash **before** using the
+existing bounded renderer. It renders every page at 200 DPI, checks all 20 original
+page numbers/FAISS-row mappings, PNG dimensions and SHA-256 values against the Colab
+report, and saves a private `pdf-preflight/preflight.json`. It makes no network calls,
+loads no embedding model and cannot mark a document ready. A hash, parser or rendered
+image mismatch fails; do not edit evidence to make it pass. Pin/platform differences
+in renderer output need investigation, even when the original PDF hash matches.
+
+Output must be a fresh directory under ignored `.local/evaluation/`. For a repeat:
+
+```powershell
+services/ai/.venv/Scripts/python.exe scripts/verify-evaluation-pdf.py --output .local/evaluation/colab/pdf-preflight-2
+```
+
+Keep all PDF/PNG/FAISS/NPZ/answer reports private. Full Colab artifacts are optional
+for new ingestion, which regenerates its own images/index; they are required to replay
+that specific experimental index. Never publish FP16 Colab vectors under the production
+BF16 pipeline identity. See [the measured retrieval evidence](../evaluation/colab-results.md).
+
+## Free hosted VLM candidate
+
+The documented no-charge candidate is **Gemini 3.5 Flash-Lite** for answer generation,
+using Google's direct OpenAI-compatible endpoint. Its model documentation lists image
+input; pricing lists free input/output on the Free tier. It does not replace Qwen
+embeddings. See [model](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite)
+and [pricing](https://ai.google.dev/gemini-api/docs/pricing).
+
+Set these server-only values in the ignored AI environment when an eligible free
+project/key is available; enter the key locally, never in chat or a command argument:
+
+```dotenv
+VLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+VLM_MODEL=gemini-3.5-flash-lite
+VLM_API_KEY=<enter the real free-project key locally>
+```
+
+Google documents Bearer authentication, chat completions, base64 image inputs and
+structured responses through that endpoint. This fits the existing HTTPX adapter;
+no new SDK/proxy or contract is required. The exact application request (`temperature=0`,
+`max_tokens=2048`, `response_format={"type":"json_object"}`) and returned citation JSON
+still need an actual provider test. Do not silently remove JSON mode or accept fenced
+prose/unknown citations to bypass incompatibility. See [compatibility documentation](https://ai.google.dev/gemini-api/docs/openai).
+
+Use an account/project confirmed to be on the **Free** tier with billing unlinked.
+Check its actual model quota in AI Studio; quotas/capacity vary and a zero quota is a
+blocker. Do not enable a paid tier, add a card or choose a paid fallback. Google lists
+2.5-model access as restricted for new users, so old Flash-Lite examples are not a
+reliable entitlement. See [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+and [model availability](https://ai.google.dev/gemini-api/docs/deprecations).
+
+Free-tier data may be used to improve Google's products and may be human-reviewed;
+its terms prohibit sensitive/confidential/personal input. Confirm the notes are
+permitted under those terms before transmitting retrieved images. Local private
+Storage does not itself establish that permission. If the notes cannot meet those
+terms, this candidate is unsuitable; no paid alternative is assumed. See
+[unpaid-service terms](https://ai.google.dev/gemini-api/terms#unpaid-services).
+
+This is a documentation-verified candidate, not a live provider success. No provider
+account, key, entitlement or answer was created/verified during this preparation.
+
+## Execution order when free compatible GPU inference is available
+
+1. Validate the unchanged production Linux/Python 3.12/CUDA/BF16 profile using the
+   [existing GPU readiness commands](cloud-gpu.md). Require real finite 2048-dimensional
+   image/query vectors and a FAISS round trip. The T4 FP16 experiment validates its
+   separate notebook profile; a private production service still needs compatible
+   query embeddings. Free Colab remains interactive, not a persistent server/tunnel.
+2. Use the existing network-isolated AI listener and internal bearer token, reachable
+   only by API/worker over the approved private path. Keep port 8001 off public ingress.
+   Configure server Supabase access and the VLM values privately. Health 200 is liveness,
+   not model/provider readiness. Do not rerun successful migrations 0001/0002.
+3. Start the existing API, and exactly one worker **after** real AI readiness. From
+   separate terminals at the root (uv may be invoked as `.local/tools/uv/uv.exe`):
+
+   ```powershell
+   uv run --project services/api --locked --env-file .env uvicorn pixelrag_api.main:app --host 127.0.0.1 --port 8000 --no-access-log
+   uv run --project services/api --locked --env-file .env python -m pixelrag_api.worker
+   ```
+
+   Inspect process count before starting a worker. Do not consume queued jobs' retries
+   against missing inference. Never use FastAPI background tasks or direct readiness
+   SQL writes as a replacement for durable jobs.
+4. Create ignored `.local/evaluation/manifest.json` using the
+   [existing schema](../evaluation/avl-manifest.schema.json). Set `pdf_path` to
+   `colab/advanced-trees.pdf` and SHA-256 from the verified private report. Confirm
+   actual permission/handwriting. The known LL query is
+   `Explain LL rotation using the diagram in my notes.` with human label `[7]`.
+   Add human-checked expected concepts and an actually unsupported question with
+   empty relevant pages. Do not invent labels for RR/LR/RL/balance. Labels are read
+   only by the evaluator and never passed to indexing/search.
+5. Sign in as the real evaluation owner. Set `PIXELRAG_EVAL_USER_TOKEN` in process
+   environment using the short-lived user session, never the service key or a shell
+   argument. Set the non-secret origin and run:
+
+   ```powershell
+   $env:PIXELRAG_EVAL_API_URL='http://127.0.0.1:8000'
+   npm.cmd run evaluate:avl -- .local/evaluation/manifest.json
+   ```
+
+   This performs authenticated multipart upload, durable indexing polling, canonical
+   page listing, conversation creation, questions and citation-source authorization.
+   It creates real resources in that user's account and saves private reports under
+   `.local/evaluation/results/`. Its automatic gate is separate from human review;
+   `milestone_complete` intentionally stays false.
+6. Confirm document transitions `queued → processing → ready` and job transitions
+   `queued → rendering → indexing → completed`, or a safe failed state with bounded
+   retry. The current synchronous AI build does not report live embedding-stage
+   progress to the worker. Check worker lease/version ownership,
+   source PDF hash, exactly 20 pages/vectors, immutable manifest/index hashes and
+   owner/document/version paths. Publication must be fenced by the current job lease.
+   Restart AI and repeat retrieval against persisted artifacts without rebuilding.
+7. At the private AI boundary, record real top-five LL hits from the owned active
+   index. FAISS row `N-1` must map to original page `N`; page ID must be
+   `uuid5(document_id, "page:N")`. The API rechecks owner/document/version/page and
+   source key before calling the VLM. Cached experimental query vectors are not a
+   production query implementation. Compare current measured ranks to labels; do
+   not force the previous page-7 rank or scores. Public answer citations alone do
+   not expose Recall@5.
+8. Require the VLM to receive only authorized retrieved page images and return allowed
+   citation UUIDs. Inspect the persisted assistant answer/citations after reloading
+   the conversation. Manually check LL diagram explanation, subtree movements/BST
+   order and unsupported-question abstention; schema-valid JSON is not grounding proof.
+9. Start the unchanged web UI with its existing public-only configuration. Click each
+   real citation and confirm the original PDF page/diagram, page label and navigation
+   after signed-URL refresh, on desktop and mobile. Out-of-range original pages must
+   fail visibly rather than render a different page. Repeat cross-user page/source
+   denial with the [existing live probes](../tests/integration/README.md). Stop worker
+   after the controlled run, review evidence, then clean up only the test user's
+   explicitly created resources. Preserve failure evidence; never mask a failed run.
+
+## What is still unverified
+
+Real-PDF CPU preflight is blocked by the missing source file. Production GPU readiness,
+actual upload/worker publication with Qwen, live hosted VLM responses, answer accuracy,
+restart retrieval and actual PDF citation navigation remain pending. Ordinary service,
+SQL-runtime and browser-fixture tests exercise implementation/failure behavior; their
+test doubles do not count as real inference or end-to-end milestone evidence.
