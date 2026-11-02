@@ -57,6 +57,44 @@ def test_runtime_loader_rejects_mutated_snapshot_before_upstream_or_gpu_import(s
     assert str(path) not in str(error.value) and adapter._engine is None
 
 
+@pytest.mark.parametrize("extra", ["model.py", "processor_config.json", "generation_config.json",
+                                   "pytorch_model.bin", "model.safetensors.index.json",
+                                   "custom_generate/generate.py", ".cache/huggingface/download/config.json.metadata"])
+def test_runtime_loader_rejects_unreviewed_files_before_upstream_import(snapshot, monkeypatch, extra):
+    path, _, pin = snapshot
+    added = path / extra
+    added.parent.mkdir(parents=True, exist_ok=True)
+    added.write_bytes(b"Unreviewed loader input fixture, not model code or weights.")
+    monkeypatch.setattr("pixelrag_ai.embedding.importlib.metadata.distribution",
+                        lambda *_: pytest.fail("Unreviewed files must never reach upstream loading"))
+    adapter = OfficialPixelRAGEmbedder(Settings(model_path=str(path), model_revision=pin["revision"]))
+    with pytest.raises(EngineError) as error:
+        adapter._load()
+    assert error.value.code == "model_snapshot_invalid" and adapter._engine is None
+
+
+def test_snapshot_rejects_required_file_symlink(snapshot, tmp_path):
+    path, config, _ = snapshot
+    destination = tmp_path / "outside-config.json"
+    destination.write_bytes(config)
+    (path / "config.json").unlink()
+    try:
+        (path / "config.json").symlink_to(destination)
+    except OSError:
+        pytest.skip("Host cannot create file symlinks")
+    with pytest.raises(model_snapshot.SnapshotError):
+        model_snapshot.verify_snapshot(path)
+
+
+def test_snapshot_rejects_junction_marked_entry_even_when_is_symlink_is_false(snapshot, monkeypatch):
+    path, _, _ = snapshot
+    config = path / "config.json"
+    monkeypatch.setattr(Path, "is_junction", lambda value: value == config)
+    assert not config.is_symlink()
+    with pytest.raises(model_snapshot.SnapshotError, match="unreviewed_entry"):
+        model_snapshot.verify_snapshot(path)
+
+
 def test_runtime_loader_rejects_unreviewed_revision_even_when_directory_name_matches(tmp_path):
     path = tmp_path / ("b" * 40)
     path.mkdir()

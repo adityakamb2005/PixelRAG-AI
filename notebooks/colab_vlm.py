@@ -13,15 +13,18 @@ from pathlib import Path
 import sys
 from uuid import NAMESPACE_URL, uuid5
 
-from PIL import Image
+from PIL import Image, features, __version__ as PILLOW_VERSION
 
-from colab_t4 import ProbeError, load_fp16, measured, memory, preflight, runtime_modules
-from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file
+from colab_t4 import (DEPENDENCY_PROFILE, LEGACY_DEPENDENCY_PROFILE, ProbeError,
+                      dependency_identity, dependency_versions, load_fp16,
+                      measured, memory, preflight, runtime_modules, verify_dependencies)
+from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file, _verify_file_set
 from pixelrag_ai.models import AnswerResponse
 from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = "colab-t4-fp16-single-page-vlm-v1"
+LEGACY_PROFILE = "colab-t4-fp16-single-page-vlm-v1"
+PROFILE = "colab-t4-fp16-single-page-vlm-v2"
 MAX_PIXELS = 1_048_576
 MAX_NEW_TOKENS = 512
 GENERATION_VARIANTS = {
@@ -98,6 +101,7 @@ def select_source(inputs: Path, pages: Path | None = None) -> tuple[Path, dict]:
 def verify_vlm_snapshot(snapshot: Path) -> dict:
     model = pin()
     root = _root(snapshot, model)
+    _verify_file_set(root, model, allow_hub_cache=True)
     for item in model["files"]:
         _verify_file(root, item)
     config = json.loads((root / "config.json").read_text())
@@ -113,6 +117,7 @@ def download(snapshot: Path) -> dict:
     model = pin()
     root = _root(snapshot, model)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _verify_file_set(root, model, allow_hub_cache=True)
     # Reject existing unsafe/corrupt files before allowing cache reuse.
     for item in model["files"]:
         destination = root / item["path"]
@@ -140,6 +145,11 @@ def validate_answer(text: str, source: dict, stopped: bool) -> AnswerResponse:
         return answer
     except (ValueError, TypeError):
         raise ProbeError("invalid_experimental_answer") from None
+
+
+def crop_encoder() -> dict:
+    return {"format": "RGB-PNG-Pillow-default-v1", "Pillow": PILLOW_VERSION,
+            "zlib": features.version_codec("zlib")}
 
 
 def prepare_image(image: Path, source: dict, variant: str = DEFAULT_VARIANT,
@@ -179,12 +189,17 @@ def prepare_image(image: Path, source: dict, variant: str = DEFAULT_VARIANT,
         input_sha256 = hashlib.sha256(encoded.getvalue()).hexdigest()
     else:
         input_sha256 = source["image"]["sha256"]
-    return page, {
+    metadata = {
         "mode": mode, "source_image_sha256": source["image"]["sha256"],
         "source_width": width, "source_height": height, "bbox": bbox, "pixel_bbox": pixel_bbox,
         "input_image_sha256": input_sha256, "input_width": page.width, "input_height": page.height,
         "selection": "manual_experiment" if crop is not None else "retrieved_page",
     }
+    if crop is not None:
+        metadata["encoder"] = crop_encoder()
+        metadata["input_pixels_sha256"] = hashlib.sha256(page.tobytes()).hexdigest()
+        metadata["input_pixels_format"] = "RGB8-row-major"
+    return page, metadata
 
 
 def generate(torch, model, processor, image: Path, source: dict, variant: str = DEFAULT_VARIANT,
@@ -242,6 +257,7 @@ def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIA
     view, image_input = prepare_image(image, source, variant, crop)
     view.close()  # Invalid region/profile must fail before weights or GPU initialization.
     verified = verify_vlm_snapshot(snapshot)
+    dependencies = verify_dependencies()
     if importlib.metadata.version("transformers") != "4.57.1":
         raise ProbeError("vlm_transformers_profile_mismatch")
     torch, torchvision = runtime_modules()
@@ -250,6 +266,7 @@ def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIA
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     report = {
         "schema_version": 1, "profile": PROFILE, "completed": False,
+        "dependency_profile": dependencies,
         "production_pipeline_verified": False, "hosted_vlm_verified": False,
         "clickable_citations_verified": False, "human_grounding_review": "pending",
         "source": source, "runtime": runtime, "snapshot": verified,

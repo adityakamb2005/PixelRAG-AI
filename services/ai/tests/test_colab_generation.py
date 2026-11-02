@@ -28,7 +28,7 @@ def example(inputs, tmp_path):
     raw = json.dumps({"content": "Synthetic evidence-parser fixture, never a model answer.",
                       "answer_status": "grounded", "citation_ids": [source["citation_id"]]})
     report = {
-        "schema_version": 1, "profile": experiment.PROFILE, "completed": True,
+        "schema_version": 1, "profile": experiment.LEGACY_PROFILE, "completed": True,
         "production_pipeline_verified": False, "hosted_vlm_verified": False,
         "clickable_citations_verified": False, "production_configuration_changed": False,
         "human_grounding_review": "pending", "source": source,
@@ -174,6 +174,9 @@ def test_bad_private_report_cli_has_safe_errors_and_no_content_leak(tmp_path):
 
 
 def v3_report(report, inputs, variant="full-page-1mp-v3"):
+    report["profile"] = experiment.PROFILE
+    report["dependency_profile"] = experiment.dependency_identity()
+    report["packages"] = {name: experiment.dependency_versions()[name.lower()] for name in ("transformers", "huggingface-hub", "safetensors", "Pillow")}
     report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
     report["generation_variant"] = variant
     report["semantic_correctness_verified"] = False
@@ -186,6 +189,33 @@ def v3_report(report, inputs, variant="full-page-1mp-v3"):
     return report
 
 
+@pytest.mark.parametrize("field", ["id", "lock_sha256"])
+def test_new_reports_require_exact_reviewed_dependency_identity(inputs, example, field):
+    report, pdf = example
+    v3_report(report, inputs)
+    report["dependency_profile"][field] = "unreviewed"
+    with pytest.raises(generation.EvidenceError, match="generation_dependency_profile_mismatch"):
+        verify(report, pdf, inputs)
+
+
+def test_historical_reports_keep_old_packages_and_cannot_be_relabelled(inputs, example):
+    report, pdf = example
+    assert verify(report, pdf, inputs)["dependency_profile"]["id"] == experiment.LEGACY_DEPENDENCY_PROFILE
+    report["dependency_profile"] = experiment.dependency_identity()
+    with pytest.raises(generation.EvidenceError, match="historical_dependency_profile_changed"):
+        verify(report, pdf, inputs)
+
+
+def test_old_crop_encoder_cannot_be_verified_under_new_pillow(inputs, example):
+    report, pdf = example
+    v3_report(report, inputs, "manual-crop-1mp-v3")
+    report["profile"] = experiment.LEGACY_PROFILE
+    report.pop("dependency_profile")
+    report["packages"]["Pillow"] = "11.2.1"
+    with pytest.raises(generation.EvidenceError, match="generation_crop_encoder_unavailable"):
+        verify(report, pdf, inputs)
+
+
 @pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])
 def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(inputs, example, variant):
     report, pdf = example
@@ -196,7 +226,7 @@ def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(in
     assert receipt["summary"]["page_number"] == 12
 
 
-@pytest.mark.parametrize("case", ["source_sha", "input_sha", "bbox", "pixels", "dimensions", "selection", "mode", "semantic", "review", "variant"])
+@pytest.mark.parametrize("case", ["source_sha", "input_sha", "bbox", "pixels", "dimensions", "selection", "mode", "semantic", "review", "variant", "rgb", "rgb_format", "encoder"])
 def test_v3_crops_cannot_invent_source_traceability_or_semantic_verification(inputs, example, case):
     report, pdf = example
     v3_report(report, inputs, "manual-crop-1mp-v3")
@@ -210,6 +240,9 @@ def test_v3_crops_cannot_invent_source_traceability_or_semantic_verification(inp
     elif case == "mode": view["mode"] = "full_page"
     elif case == "semantic": report["semantic_correctness_verified"] = True
     elif case == "review": report["assistant_grounding_review"] = "verified"
+    elif case == "rgb": view["input_pixels_sha256"] = "0" * 64
+    elif case == "rgb_format": view["input_pixels_format"] = "unknown"
+    elif case == "encoder": view["encoder"]["zlib"] = "unknown"
     else: report["generation_variant"] = "unreviewed-mode"
     with pytest.raises(generation.EvidenceError):
         verify(report, pdf, inputs)

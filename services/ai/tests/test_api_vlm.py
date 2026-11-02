@@ -46,6 +46,40 @@ def test_validation_errors_are_safe_contract_envelopes(setup_engine):
     assert set(response.json()["error"]) == {"code", "message", "request_id", "retryable"}
 
 
+def test_private_http_roundtrip_preserves_json_source_identity_with_upgraded_stack(setup_engine):
+    """Actual HTTP serialization/rendering/FAISS; embedding and VLM are explicit fixtures."""
+    engine, _, _, build_request = setup_engine
+    settings = replace(engine.settings, vlm_base_url="https://provider.invalid/v1",
+                       vlm_key="fixture-key", vlm_model="fixture-vision-model")
+    def provider(http_request):
+        payload = json.loads(http_request.content)
+        source_text = payload["messages"][-1]["content"][1]["text"]
+        citation = source_text.split("Citation ID: ", 1)[1].split(";", 1)[0]
+        encoded = payload["messages"][-1]["content"][2]["image_url"]["url"]
+        assert base64.b64decode(encoded.split(",", 1)[1]).startswith(b"\x89PNG")
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps({"content": "HTTP compatibility fixture; no model inference.",
+                                   "answer_status": "grounded", "citation_ids": [citation]})}}]})
+    client = TestClient(create_app(engine.settings, engine, HostedVLM(settings, engine, httpx.MockTransport(provider))))
+    headers = {"Authorization": f"Bearer {engine.settings.service_token}"}
+    built = client.post("/internal/v1/indexes/build", headers=headers, json=build_request.model_dump(mode="json"))
+    assert built.status_code == 200
+    hits = client.post("/internal/v1/retrieve", headers=headers, json={
+        "owner_id": str(OWNER), "indexes": [built.json()["index"]], "query": "fixture mechanics", "top_k": 1})
+    assert hits.status_code == 200
+    source = hits.json()["hits"][0]
+    assert source["document_id"] == str(build_request.document_id)
+    assert source["index_version"] == str(build_request.index_version)
+    assert source["page_id"] == built.json()["pages"][0]["id"] and source["page_number"] == 1
+    assert source["image"] == built.json()["pages"][0]["image"]
+    answered = client.post("/internal/v1/answers", headers=headers, json={"owner_id": str(OWNER),
+        "question": "Describe the fixture", "sources": [source], "history": []})
+    assert answered.status_code == 200 and answered.json()["citation_ids"] == [source["id"]]
+    for response in (built, hits, answered):
+        assert response.headers["content-type"] == "application/json"
+        assert response.headers.get("content-encoding", "identity") == "identity"
+
+
 @pytest.mark.parametrize("key", ["../secret", "/absolute", "a/../b", "a\\b", "https://evil/path", "a/%2e%2e/b", "a//b"])
 def test_storage_path_traversal_and_urls_rejected(key):
     with pytest.raises(ValidationError):

@@ -21,6 +21,24 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
 
+def test_archived_and_current_dependency_profiles_are_exact_and_distinct(monkeypatch):
+    assert len(probe.dependency_versions(probe.LEGACY_DEPENDENCY_PROFILE)) == 31
+    versions = probe.dependency_versions()
+    assert len(versions) == 33
+    assert versions["pillow"] == "13.0.0" and versions["starlette"] == "1.10.0"
+    assert probe.dependency_versions(probe.LEGACY_DEPENDENCY_PROFILE)["pillow"] == "11.2.1"
+    with pytest.raises(probe.ProbeError, match="unknown_dependency_profile"):
+        probe.dependency_versions("unreviewed")
+    monkeypatch.setattr(probe.importlib.metadata, "version", lambda name: versions[name])
+    assert probe.verify_dependencies() == probe.dependency_identity()
+    monkeypatch.setattr(probe.importlib.metadata, "version", lambda name: "unreviewed")
+    with pytest.raises(probe.ProbeError, match="experiment_dependency_profile_mismatch"):
+        probe.verify_dependencies()
+    monkeypatch.setitem(probe.DEPENDENCY_LOCKS, probe.DEPENDENCY_PROFILE, ("colab-t4-py313.lock", "0" * 64))
+    with pytest.raises(probe.ProbeError, match="dependency_lock_checksum_mismatch"):
+        probe.dependency_versions()
+
+
 def fake_torch(free_gib=14.56):
     return SimpleNamespace(
         float16="fake-fp16-type", __version__="2.11.0+cu130", version=SimpleNamespace(cuda="13.0"),
@@ -178,7 +196,7 @@ def test_notebook_reuses_only_matching_isolated_dependencies_without_pip(tmp_pat
     notebook = json.loads((ROOT / "notebooks/pixelrag_colab_t4.ipynb").read_text())
     source = next("".join(cell["source"]) for cell in notebook["cells"]
                   if cell["cell_type"] == "code" and "from importlib.metadata import distributions" in "".join(cell["source"]))
-    source = source.replace('Path("/content/pixelrag-colab-deps")', 'Path(DEPS_DIR)')
+    source = source.replace('Path("/content/pixelrag-colab-deps-v2")', 'Path(DEPS_DIR)')
     versions = {}
     for relative in ("notebooks/deps/colab-t4-py313.lock", "services/ai/requirements-build.lock"):
         versions.update(re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", (ROOT / relative).read_text()))

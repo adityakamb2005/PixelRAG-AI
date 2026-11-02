@@ -292,6 +292,7 @@ def test_all_page_orchestration_with_explicit_gpu_doubles_never_publishes_partia
     monkeypatch.setattr(retrieval, "verify_upstream", lambda: None)
     monkeypatch.setattr(retrieval, "ColabFP16Embedder", FixtureEmbedder)
     monkeypatch.setattr(retrieval, "measured", fixture_measured)
+    monkeypatch.setattr(retrieval, "verify_dependencies", lambda: retrieval.dependency_identity())
     monkeypatch.setattr(retrieval.importlib.metadata, "version", lambda name: "explicit-test-double")
     output = tmp_path / "result"
     questions = [{"id": f"q{n}", "query": f"Mechanics fixture query {n}"} for n in range(5)]

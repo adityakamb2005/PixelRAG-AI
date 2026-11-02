@@ -37,7 +37,8 @@ def synthetic_report():
             for rank, n in enumerate([12, 3, 19, 1, 7], 1)]
     pin = evidence.model_pin()
     return {
-        "schema_version": 1, "completed": True, "profile": evidence.PROFILE,
+        "schema_version": 1, "completed": True, "profile": evidence.LEGACY_PROFILE,
+        "packages": {"transformers": "4.57.1", "numpy": "2.2.6", "faiss-cpu": "1.11.0", "pixelrag": "0.4.0"},
         "runtime": {"selected_dtype": "float16", "gpu": "Tesla T4"},
         "model_id": pin["model_id"], "model_revision": pin["revision"],
         "upstream_revision": evidence.UPSTREAM_REVISION, "snapshot_checksums_verified": True,
@@ -74,6 +75,30 @@ def reports(raw=None, labels=None):
 
 def verified_fixture():
     return evidence.verify_reports(*reports())
+
+
+def test_reviewed_profiles_preserve_history_and_require_new_identity():
+    old = synthetic_report()
+    assert evidence.verify_reports(*reports(old))["receipt"]["dependency_profile"]["basis"] == "inferred_from_archived_lock"
+    current = copy.deepcopy(old)
+    current["profile"] = evidence.PROFILE
+    current["dependency_profile"] = evidence.dependency_identity()
+    assert evidence.verify_reports(*reports(current))["receipt"]["dependency_profile"]["basis"] == "recorded_in_report"
+    for field in ("id", "lock_sha256"):
+        corrupt = copy.deepcopy(current)
+        corrupt["dependency_profile"][field] = "unreviewed"
+        with pytest.raises(evidence.EvidenceError):
+            evidence.verify_reports(*reports(corrupt))
+    old["dependency_profile"] = evidence.dependency_identity()
+    with pytest.raises(evidence.EvidenceError, match="historical_dependency_profile_changed"):
+        evidence.verify_reports(*reports(old))
+
+
+def test_retrieval_package_versions_are_reviewed_not_just_hash_consistent():
+    raw = synthetic_report()
+    raw["packages"]["transformers"] = "unreviewed"
+    with pytest.raises(evidence.EvidenceError, match="retrieval_packages_mismatch"):
+        evidence.verify_reports(*reports(raw))
 
 
 def test_valid_pair_preserves_raw_bytes_and_accepts_negative_ll_outcome():

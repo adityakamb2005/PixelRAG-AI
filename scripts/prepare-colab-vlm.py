@@ -22,7 +22,8 @@ def prepare(inputs: Path, pdf: Path, destination: Path, pages: Path | None = Non
         ROOT / "services/ai/src/pixelrag_ai/model-pin.json",
         ROOT / "notebooks/colab_t4.py", ROOT / "notebooks/colab_retrieval.py",
         ROOT / "notebooks/colab_vlm.py", ROOT / "notebooks/vlm-model-pin.json",
-        ROOT / "notebooks/deps/colab-t4-py313.lock", ROOT / "scripts/import-colab-results.py",
+        ROOT / "notebooks/deps/colab-t4-py313.lock",
+        ROOT / "notebooks/deps/colab-t4-py313-legacy-v1.lock", ROOT / "scripts/import-colab-results.py",
     ]
     # New directory per attempt preserves all previous exports, including failed attempts.
     output = destination / str(uuid4())

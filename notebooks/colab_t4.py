@@ -6,6 +6,7 @@ import hashlib
 import importlib.metadata
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,47 @@ from pixelrag_ai.model_snapshot import SnapshotError, model_pin, verify_snapshot
 GIB = 1024 ** 3
 MIN_FREE_GIB = 10.0  # Conservative experiment budget, not a measured minimum.
 PROFILE = "colab-t4-fp16-v1"
+LEGACY_DEPENDENCY_PROFILE = "colab-t4-py313-legacy-v1"
+DEPENDENCY_PROFILE = "colab-t4-py313-security-v2"
+DEPENDENCY_LOCKS = {
+    LEGACY_DEPENDENCY_PROFILE: ("colab-t4-py313-legacy-v1.lock", "126c6b8c2aa6a2188a8889d50212109ddd8167e5d61564ebde891a49cc2eb26e"),
+    DEPENDENCY_PROFILE: ("colab-t4-py313.lock", "b51e1534bb0eba3c9ff48f3c0cede2f1abeb6bb156709032699d694e34a9ffd7"),
+}
 
 
 class ProbeError(RuntimeError):
     """A safe code; never include document text, paths or credentials."""
+
+
+def dependency_identity(profile: str = DEPENDENCY_PROFILE) -> dict:
+    if profile not in DEPENDENCY_LOCKS:
+        raise ProbeError("unknown_dependency_profile")
+    return {"id": profile, "lock_sha256": DEPENDENCY_LOCKS[profile][1]}
+
+
+def dependency_versions(profile: str = DEPENDENCY_PROFILE) -> dict[str, str]:
+    if profile not in DEPENDENCY_LOCKS:
+        raise ProbeError("unknown_dependency_profile")
+    filename, expected = DEPENDENCY_LOCKS[profile]
+    path = Path(__file__).resolve().parent / "deps" / filename
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
+        raise ProbeError("dependency_lock_checksum_mismatch")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ProbeError("dependency_lock_checksum_mismatch")
+    return {name.lower().replace("_", "-"): version for name, version in
+            re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", data.decode("utf-8"))}
+
+
+def verify_dependencies() -> dict:
+    for name, version in dependency_versions().items():
+        try:
+            installed = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            raise ProbeError("experiment_dependency_profile_mismatch") from None
+        if installed != version:
+            raise ProbeError("experiment_dependency_profile_mismatch")
+    return dependency_identity()
 
 
 def memory(torch) -> dict:
@@ -182,6 +220,7 @@ def page_image(source: Path, directory: Path, page: int) -> tuple[Path, dict]:
 
 
 def run(snapshot: Path, source: Path, page: int, question: str, output: Path) -> dict:
+    dependencies = verify_dependencies()
     torch, torchvision = runtime_modules()
     report = preflight(torch, torchvision)
     check_model_imports()
@@ -208,7 +247,8 @@ def run(snapshot: Path, source: Path, page: int, question: str, output: Path) ->
             raise ProbeError("faiss_roundtrip_failed")
         np.savez_compressed(output / "embeddings.npz", image=images, text=query)
     report.update(
-        completed=True, model_id=model_pin()["model_id"], model_revision=model_pin()["revision"],
+        completed=True, dependency_profile=dependencies,
+        model_id=model_pin()["model_id"], model_revision=model_pin()["revision"],
         upstream_revision=UPSTREAM_REVISION, snapshot_checksums_verified=True,
         input=provenance, image_shape=list(images.shape), text_shape=list(query.shape),
         output_storage_dtype="float32", image_norm=float(np.linalg.norm(images)),

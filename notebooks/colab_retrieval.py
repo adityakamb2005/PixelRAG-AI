@@ -17,13 +17,14 @@ from PIL import Image
 
 from colab_t4 import (
     ColabFP16Embedder, ProbeError, checked, check_model_imports, measured, memory,
-    preflight, runtime_modules, verify_upstream,
+    dependency_identity, preflight, runtime_modules, verify_dependencies, verify_upstream,
 )
 from pixelrag_ai.config import Settings, UPSTREAM_REVISION
 from pixelrag_ai.engine import checked_vectors
 from pixelrag_ai.model_snapshot import SnapshotError, model_pin, verify_snapshot
 
-PROFILE = "colab-t4-fp16-pages-v1"
+LEGACY_PROFILE = "colab-t4-fp16-pages-v1"
+PROFILE = "colab-t4-fp16-pages-v2"
 
 
 def digest(path: Path) -> str:
@@ -209,6 +210,7 @@ def preview_bytes(output: Path, hit: dict) -> bytes:
 
 def run(snapshot: Path, source: Path, queries: list[dict], output: Path, expected_pages: int = 20) -> dict:
     validate_queries(queries)  # No labels are accepted in this input schema.
+    dependencies = verify_dependencies()
     torch, vision = runtime_modules()
     runtime = preflight(torch, vision)
     check_model_imports()
@@ -262,6 +264,7 @@ def run(snapshot: Path, source: Path, queries: list[dict], output: Path, expecte
     summary["min_sampled_free_gib"] = min(stage[point]["free_gib"] for stage in stages for point in ("memory_before", "memory_after"))
     report = {
         "schema_version": 1, "completed": True, "profile": PROFILE, "runtime": runtime,
+        "dependency_profile": dependencies,
         "model_id": model_pin()["model_id"], "model_revision": model_pin()["revision"],
         "upstream_revision": UPSTREAM_REVISION, "snapshot_checksums_verified": True,
         "pdf": pdf, "pages": pages, "page_vector_shape": list(matrix.shape),

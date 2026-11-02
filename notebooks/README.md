@@ -52,7 +52,7 @@ exists, skip its upload cell after a successful setup or use a fresh free sessio
 do not overwrite an earlier run's evidence.
 
 The dedicated dependency profile in [deps](deps/README.md) is installed with hashes
-into `/content/pixelrag-colab-deps`; fresh subprocesses put that directory and the
+into `/content/pixelrag-colab-deps-v2`; fresh subprocesses put that directory and the
 reviewed source on `PYTHONPATH`. The production service package itself is **not**
 installed on unsupported Python 3.13, and its Python requirement is not bypassed.
 Existing production `uv.lock`/CUDA locks and code are unchanged. The source-pinned

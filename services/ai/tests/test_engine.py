@@ -153,6 +153,23 @@ def test_real_renderer_rejects_encryption_page_and_pixel_limits(setup_engine, pd
     assert embedder.calls == 0
 
 
+@pytest.mark.parametrize("case", ["corrupt_pdf", "render_byte_budget"])
+def test_bounded_pdf_failures_never_embed_or_publish_partial_artifacts(setup_engine, case):
+    engine, store, embedder, request = setup_engine
+    if case == "corrupt_pdf":
+        pdf = b"%PDF-1.7\nPRIVATE corrupt parser fixture; not an evaluation document."
+        store.data[(request.source.bucket, request.source.key)] = pdf
+        request = request.model_copy(update={"sha256": digest(pdf)})
+    else:
+        engine.settings = replace(engine.settings, max_render_bytes=1)
+    with pytest.raises(EngineError) as error:
+        engine.build(request)
+    assert error.value.code == "pdf_render_failed" and error.value.status == 422
+    assert "PRIVATE" not in str(error.value) and embedder.calls == 0
+    assert list(store.data) == [(request.source.bucket, request.source.key)]
+    assert not list(engine.settings.work_dir.iterdir())
+
+
 def test_foreign_owner_cannot_load_document_index(setup_engine):
     engine, store, embedder, request = setup_engine
     built = engine.build(request)

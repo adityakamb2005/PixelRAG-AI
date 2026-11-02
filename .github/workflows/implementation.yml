@@ -53,6 +53,10 @@ jobs:
         working-directory: services/${{ matrix.service }}
       - run: uv run --locked --extra test pytest -q
         working-directory: services/${{ matrix.service }}
+      - run: uv run --project services/api --locked --extra test python -m unittest discover -s scripts/tests
+        if: matrix.service == 'api'
+      - run: uv run --project services/api --locked --extra test python scripts/audit-python-locks.py
+        if: matrix.service == 'api'
       - uses: actions/setup-node@v4
         if: matrix.service == 'api'
         with:

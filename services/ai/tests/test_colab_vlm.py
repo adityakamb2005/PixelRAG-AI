@@ -125,6 +125,7 @@ def test_bundle_requires_original_pdf_hash_and_keeps_private_payload_out_of_sour
         names = archive.namelist()
         assert "inputs/pages/page-12.png" in names and "inputs/pages/page-7.png" not in names
         assert "inputs/retrieval.json" in names and "notebooks/vlm-model-pin.json" in names
+        assert "notebooks/deps/colab-t4-py313-legacy-v1.lock" in names
         assert not any(name.endswith((".pdf", ".faiss", ".npz", ".safetensors")) or ".env" in name for name in names)
     assert receipt["inference_executed"] is False
     assert builder.prepare(inputs, pdf, destination)["archive"] != receipt["archive"]
@@ -153,10 +154,64 @@ def test_snapshot_verification_blocks_missing_and_modified_files(tmp_path, monke
         vlm.verify_vlm_snapshot(snapshot)
 
 
+@pytest.fixture
+def minimal_snapshot(tmp_path, monkeypatch):
+    """Small checksum fixture only; never a runnable model or GPU validation."""
+    model = {"revision": "a" * 40, "architecture": "Qwen3VLForConditionalGeneration"}
+    snapshot = tmp_path / model["revision"]
+    snapshot.mkdir()
+    config = snapshot / "config.json"
+    config.write_text(json.dumps({"architectures": [model["architecture"]], "model_type": "qwen3_vl"}))
+    model["files"] = [{"path": "config.json", "size": config.stat().st_size, "sha256": vlm.digest(config)}]
+    monkeypatch.setattr(vlm, "pin", lambda: model)
+    return snapshot
+
+
+@pytest.mark.parametrize("name", ["processor_config.json", "added_tokens.json", "model.py", "pytorch_model.bin",
+                                  "model.safetensors.index.json", "nested/model.py",
+                                  ".cache/huggingface/download/unreviewed.py",
+                                  ".cache/huggingface/download/hash.incomplete"])
+def test_generation_snapshot_rejects_unpinned_loadable_files(minimal_snapshot, name):
+    extra = minimal_snapshot / name
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("unreviewed fixture, never executable")
+    with pytest.raises(ValueError, match="snapshot_unreviewed_entry"):
+        vlm.verify_vlm_snapshot(minimal_snapshot)
+
+
+def test_generation_snapshot_permits_only_safe_hub_download_metadata(minimal_snapshot):
+    cache = minimal_snapshot / ".cache/huggingface"
+    (cache / "download").mkdir(parents=True)
+    (cache / ".gitignore").write_text("*")
+    for name in ("config.json.metadata", "config.json.lock"):
+        (cache / "download" / name).write_text("cache metadata fixture")
+    assert vlm.verify_vlm_snapshot(minimal_snapshot)["verified_files"] == 1
+
+
+def test_generation_snapshot_rejects_directory_links(minimal_snapshot, tmp_path):
+    external = tmp_path / "external"
+    external.mkdir()
+    try:
+        (minimal_snapshot / ".cache").symlink_to(external, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating directory symlinks is unavailable on this host")
+    with pytest.raises(ValueError, match="snapshot_.*unsafe"):
+        vlm.verify_vlm_snapshot(minimal_snapshot)
+
+
+def test_generation_download_does_not_contact_hub_for_unsafe_existing_snapshot(minimal_snapshot, monkeypatch):
+    (minimal_snapshot / "processor_config.json").write_text("unreviewed fixture")
+    download = Mock(side_effect=AssertionError("Hub must not be called for an unsafe snapshot"))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=download))
+    with pytest.raises(ValueError, match="snapshot_unreviewed_entry"):
+        vlm.download(minimal_snapshot)
+    download.assert_not_called()
+
+
 def test_invalid_generation_receipt_is_private_incomplete_and_not_production(inputs, tmp_path, monkeypatch):
     source = vlm.select_source(inputs)[1]
     monkeypatch.setattr(vlm, "verify_vlm_snapshot", lambda _: {"verified_files": 11})
-    monkeypatch.setattr(vlm.importlib.metadata, "version", lambda _: "4.57.1")
+    monkeypatch.setattr(vlm.importlib.metadata, "version", lambda name: vlm.dependency_versions()[name.lower().replace("_", "-")])
     monkeypatch.setattr(vlm, "runtime_modules", lambda: (None, None))
     monkeypatch.setattr(vlm, "preflight", lambda *_: {"synthetic": True})
     monkeypatch.setattr(vlm, "load_fp16", lambda *_: (None, None))
@@ -248,6 +303,9 @@ def test_explicit_crop_preserves_original_page_traceability_and_deterministic_by
         assert region.size == (4, 5) and metadata["selection"] == "manual_experiment"
         assert metadata["source_image_sha256"] == source["image"]["sha256"]
         assert metadata["input_image_sha256"] != metadata["source_image_sha256"]
+        assert metadata["input_pixels_sha256"] == vlm.hashlib.sha256(region.tobytes()).hexdigest()
+        assert metadata["input_pixels_format"] == "RGB8-row-major"
+        assert metadata["encoder"] == vlm.crop_encoder()
         second, repeated = vlm.prepare_image(image, source, "manual-crop-1mp-v3", metadata["bbox"])
         second.close()
         assert repeated == metadata and source == original_source

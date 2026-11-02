@@ -13,8 +13,9 @@ from uuid import UUID, uuid5
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services/ai/src"))
 sys.path.insert(0, str(ROOT / "notebooks"))
-from colab_retrieval import PROFILE, evaluate_report, validate_pages, validate_queries
-from colab_t4 import ProbeError
+from colab_retrieval import LEGACY_PROFILE, PROFILE, evaluate_report, validate_pages, validate_queries
+from colab_t4 import (DEPENDENCY_PROFILE, LEGACY_DEPENDENCY_PROFILE, ProbeError,
+                      dependency_identity, dependency_versions)
 from pixelrag_ai.config import UPSTREAM_REVISION
 from pixelrag_ai.model_snapshot import model_pin
 from pixelrag_ai.models import BuildRequest, Page
@@ -80,8 +81,18 @@ def verify_reports(raw_bytes: bytes, eval_bytes: bytes, expected_pages: int = 20
         pin = model_pin()
         require(raw["model_id"] == pin["model_id"] and raw["model_revision"] == pin["revision"]
                 and raw["upstream_revision"] == UPSTREAM_REVISION, "model_pin_mismatch")
-        require(raw["profile"] == PROFILE and raw["runtime"]["selected_dtype"] == "float16",
+        require(raw["profile"] in (LEGACY_PROFILE, PROFILE) and raw["runtime"]["selected_dtype"] == "float16",
                 "experiment_profile_mismatch")
+        legacy = raw["profile"] == LEGACY_PROFILE
+        dependencies = dependency_identity(LEGACY_DEPENDENCY_PROFILE if legacy else DEPENDENCY_PROFILE)
+        if legacy:
+            require("dependency_profile" not in raw, "historical_dependency_profile_changed")
+        else:
+            require(canonical(raw["dependency_profile"]) == canonical(dependencies), "retrieval_dependency_profile_mismatch")
+        versions = dependency_versions(dependencies["id"])
+        require(raw["packages"] == {**{name: versions[name] for name in ("transformers", "numpy", "faiss-cpu")},
+                                    "pixelrag": "0.4.0"}, "retrieval_packages_mismatch")
+        dependencies = {**dependencies, "basis": "inferred_from_archived_lock" if legacy else "recorded_in_report"}
         require(raw["snapshot_checksums_verified"] is True, "snapshot_not_verified")
         for flag in ("labels_used_for_index_or_search", "semantic_metrics_evaluated",
                      "vlm_answer_evaluated", "tile_retrieval_enabled"):
@@ -148,6 +159,7 @@ def verify_reports(raw_bytes: bytes, eval_bytes: bytes, expected_pages: int = 20
                              "query_wall_seconds": q["query_wall_seconds"]} for q in queries]}
     return {"retrieval": raw, "evaluation": evaluation, "receipt": {
         "reports_consistent": True, "retrieval_sha256": sha(raw_bytes), "evaluation_sha256": sha(eval_bytes),
+        "dependency_profile": dependencies,
         "execution_provenance": "user-confirmed Colab execution; local report consistency checks",
         "artifact_bytes_verified": False, "vlm_or_application_citations_verified": False, "summary": summary}}
 

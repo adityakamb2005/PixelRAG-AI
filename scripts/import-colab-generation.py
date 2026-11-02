@@ -41,6 +41,21 @@ def memory(value: dict) -> None:
             "inconsistent_gpu_memory")
 
 
+def dependency_policy(report: dict) -> dict:
+    legacy = report["profile"] == experiment.LEGACY_PROFILE
+    profile = experiment.LEGACY_DEPENDENCY_PROFILE if legacy else experiment.DEPENDENCY_PROFILE
+    identity = experiment.dependency_identity(profile)
+    if legacy:
+        require("dependency_profile" not in report, "historical_dependency_profile_changed")
+    else:
+        require(evidence.canonical(report["dependency_profile"]) == evidence.canonical(identity),
+                "generation_dependency_profile_mismatch")
+    versions = experiment.dependency_versions(profile)
+    require(report["packages"] == {name: versions[name.lower()] for name in
+            ("transformers", "huggingface-hub", "safetensors", "Pillow")}, "generation_packages_mismatch")
+    return {**identity, "basis": "inferred_from_archived_lock" if legacy else "recorded_in_report"}
+
+
 def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
     report = evidence.parse(data)
     _, source = experiment.select_source(inputs, pages)
@@ -49,8 +64,9 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
     try:
         require(type(report["schema_version"]) is int and report["schema_version"] == 1,
                 "generation_schema_mismatch")
-        require(report["profile"] == experiment.PROFILE and report["completed"] is True
+        require(report["profile"] in (experiment.LEGACY_PROFILE, experiment.PROFILE) and report["completed"] is True
                 and report["output_contract_valid"] is True, "incomplete_generation")
+        dependencies = dependency_policy(report)
         for flag in ("production_pipeline_verified", "hosted_vlm_verified", "clickable_citations_verified",
                      "production_configuration_changed"):
             require(report[flag] is False, "invalid_experiment_scope")
@@ -89,8 +105,22 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
                     and report["assistant_grounding_review"] == "pending", "invalid_semantic_review_scope")
             image_input = report["image_input"]
             source_path = pages / Path(source["image"]["path"]).name
+            crop = experiment.GENERATION_VARIANTS[variant]["mode"] == "manual_crop"
+            legacy = report["profile"] == experiment.LEGACY_PROFILE
+            if crop:
+                require(report["packages"]["Pillow"] == experiment.PILLOW_VERSION,
+                        "generation_crop_encoder_unavailable")
+                if legacy:
+                    require(not {"encoder", "input_pixels_sha256", "input_pixels_format"} & image_input.keys(),
+                            "historical_crop_metadata_changed")
+                else:
+                    require(evidence.canonical(image_input.get("encoder")) == evidence.canonical(experiment.crop_encoder()),
+                            "generation_crop_encoder_unavailable")
             prepared, expected = experiment.prepare_image(source_path, source, variant, image_input.get("bbox"))
             prepared.close()
+            if crop and legacy:
+                for key in ("encoder", "input_pixels_sha256", "input_pixels_format"):
+                    expected.pop(key)
             require(evidence.canonical(image_input) == evidence.canonical(expected), "generation_image_input_mismatch")
             max_pixels = experiment.GENERATION_VARIANTS[variant]["max_pixels"]
         else:
@@ -107,10 +137,6 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
                 "generation_runtime_mismatch")
         require(type(runtime["minimum_free_gib"]) in (int, float)
                 and runtime["minimum_free_gib"] == 10.0, "generation_memory_preflight_mismatch")
-        lock = (ROOT / "notebooks/deps/colab-t4-py313.lock").read_text()
-        versions = {name.lower(): version for name, version in re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", lock)}
-        require(report["packages"] == {name: versions[name.lower()] for name in
-                ("transformers", "huggingface-hub", "safetensors", "Pillow")}, "generation_packages_mismatch")
         memory(runtime["memory"])
         require(runtime["memory"]["free_gib"] >= runtime["minimum_free_gib"], "generation_memory_preflight_failed")
         for name in ("model_load", "generation"):
@@ -147,6 +173,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         raise EvidenceError("invalid_generation_report_structure") from None
     return {
         "generation_report_sha256": sha(data), "generation_report_consistent": True,
+        "dependency_profile": dependencies,
         "source_pdf_and_image_verified_locally": True,
         "execution_provenance": "user-confirmed Colab execution; local report consistency and source checks",
         "inference_executed_by_importer": False, "snapshot_bytes_verified_locally": False,

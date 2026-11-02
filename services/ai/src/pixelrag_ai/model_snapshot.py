@@ -6,6 +6,7 @@ from importlib.resources import files
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.request
@@ -19,8 +20,12 @@ def model_pin() -> dict:
     return json.loads(files("pixelrag_ai").joinpath("model-pin.json").read_text(encoding="utf-8"))
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _root(path: Path, pin: dict) -> Path:
-    if path.is_symlink() or path.resolve().name != pin["revision"]:
+    if _is_link(path) or path.resolve().name != pin["revision"]:
         raise SnapshotError("snapshot_revision_path_mismatch")
     return path.resolve()
 
@@ -35,15 +40,61 @@ def _digest(path: Path) -> str:
 
 def _verify_file(root: Path, item: dict) -> None:
     path = root / item["path"]
-    if path.is_symlink() or not path.is_file():
+    if _is_link(path) or not path.is_file():
         raise SnapshotError("snapshot_file_missing_or_unsafe")
     if path.stat().st_size != item["size"] or _digest(path) != item["sha256"]:
         raise SnapshotError("snapshot_checksum_mismatch")
 
 
+def _verify_file_set(root: Path, pin: dict, *, allow_hub_cache: bool = False) -> None:
+    """Reject files the native loader could discover outside the reviewed manifest.
+
+    Production snapshots use the flat downloader below. Interactive Hub downloads
+    may explicitly retain only bounded bookkeeping, never extra model/config/code
+    files or partial weight downloads. Metadata is not a model-loading authority.
+    """
+    expected = {item["path"] for item in pin["files"]}
+    if len(expected) != len(pin["files"]) or any(re.fullmatch(r"[A-Za-z0-9_.-]+", name) is None for name in expected):
+        raise SnapshotError("snapshot_invalid_file_manifest")
+
+    def regular(path: Path, *, metadata: bool = False) -> None:
+        if _is_link(path) or not path.is_file() or (metadata and path.stat().st_size > 4096):
+            raise SnapshotError("snapshot_unreviewed_entry")
+
+    def directory(path: Path) -> None:
+        if _is_link(path) or not path.is_dir():
+            raise SnapshotError("snapshot_unreviewed_entry")
+
+    directory(root)
+    for path in root.iterdir():
+        if path.name in expected:
+            regular(path)
+        elif allow_hub_cache and path.name == ".cache":
+            directory(path)
+            for cache in path.iterdir():
+                if cache.name != "huggingface":
+                    raise SnapshotError("snapshot_unreviewed_entry")
+                directory(cache)
+                for entry in cache.iterdir():
+                    if entry.name == ".gitignore":
+                        regular(entry, metadata=True)
+                    elif entry.name == "download":
+                        directory(entry)
+                        allowed = {name + suffix for name in expected for suffix in (".metadata", ".lock")}
+                        for metadata in entry.iterdir():
+                            if metadata.name not in allowed:
+                                raise SnapshotError("snapshot_unreviewed_entry")
+                            regular(metadata, metadata=True)
+                    else:
+                        raise SnapshotError("snapshot_unreviewed_entry")
+        else:
+            raise SnapshotError("snapshot_unreviewed_entry")
+
+
 def verify_snapshot(path: Path) -> dict:
     pin = model_pin()
     root = _root(path, pin)
+    _verify_file_set(root, pin)
     for item in pin["files"]:
         _verify_file(root, item)
     config = json.loads((root / "config.json").read_text(encoding="utf-8"))
@@ -69,6 +120,7 @@ def download_snapshot(path: Path) -> dict:
     pin = model_pin()
     root = _root(path, pin)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _verify_file_set(root, pin)
     opener = urllib.request.build_opener(_HTTPSRedirect())
     deadline = time.monotonic() + 3600
     for item in pin["files"]:
