@@ -148,6 +148,15 @@ operation direction need independent visual assessment against the actual suppli
 
 ## Prepared controlled v3 experiments; no GPU results yet
 
+Security follow-up from `1f8d1df`: fresh runs use the separately identified
+33-package dependency profile; genuine V1/V2 reports are verified against the
+byte-exact archived 31-package lock. Their bytes, measurements and factual failure
+are unchanged. V3 reports record the new lock hash. Crop reports additionally bind
+RGB pixels and Pillow/zlib encoder identity to the exact input PNG and original-page
+bounds, because the Pillow security update can change PNG encoding without changing
+pixels. See [dependency provenance](../notebooks/deps/README.md) and
+[remaining GPU advisories](../docs/runtime-security.md). No new inference is recorded.
+
 `visual-grounding-v3` preserves v1/v2 prompt history and asks for figure selection and
 visible root/left/right links before interpreting an operation, consistency between
 those claims, and explicit uncertainty. No answer labels, expected node values or fixed

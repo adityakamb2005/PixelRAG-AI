@@ -1,6 +1,6 @@
 # Free interactive VLM experiment
 
-Updated 2026-11-01. **The first genuine generation report is locally verified**;
+Updated 2026-11-02. **The first genuine generation report is locally verified**;
 see [measurements and assistant grounding review](../evaluation/colab-vlm-results.md).
 The genuine v2 output failed assistant visual review despite passing its structural
 contract. The new v3 prompt remains untested on GPU. The repeat experiment uses
@@ -8,6 +8,13 @@ Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, cons
 the actual LL rank-one retrieved image. This is separate development evidence. The
 pinned embedding model, production hosted-VLM interface, private deployment, queue,
 authentication and application citation contracts remain unchanged.
+
+Fresh runs now use the separate 33-package `colab-t4-py313-security-v2` dependency
+profile with Pillow 13.0.0 and patched FastAPI/Starlette. Historical V1/V2 reports
+retain their archived 31-package identity. Models and V3 prompt/variants stay fixed;
+dependency changes are an additional variable when comparing old and new runs.
+Existing Transformers/Torch advisory gates are described in [runtime security](runtime-security.md);
+the experiment profile is not an advisory-free production deployment.
 
 ## Privacy and free-resource decision
 
@@ -53,9 +60,11 @@ access. Download private evidence before the ephemeral VM disappears.
   immediately before loading. This is a conservative preparation threshold;
   the first real run recorded 4.403 GiB peak allocated memory and 11.051244 seconds
   for generation. Keep the threshold; revised-prompt behavior is unmeasured.
-- Reuse the existing 31-package hash-pinned Python 3.13 experiment profile, system
+- Use the current 33-package hash-pinned Python 3.13 experiment profile, system
   Torch 2.11.0+cu130 and torchvision 0.26.0+cu130. Changed runtime versions fail
-  closed. Production Python 3.12/cu129 locks are untouched.
+  closed. The target is `/content/pixelrag-colab-deps-v2`; old installed targets are
+  not mixed into it. Production Python 3.12/cu129 selections remain separate; their
+  CPU web/image security updates are mirrored in the new experiment lock.
 - Transformers [4.57.1 native implementation](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
   supplies conditional generation and SDPA. Use explicit FP16 on T4, not checkpoint
   BF16/automatic dtype. No FlashAttention-2, quantization or new inference framework

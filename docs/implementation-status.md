@@ -1,9 +1,25 @@
 # PixelRAG integration evidence
 
-Latest evidence update: 2026-11-01 (Asia/Calcutta). **Live Supabase/API and real free
+Latest evidence update: 2026-11-02 (Asia/Calcutta). **Live Supabase/API and real free
 T4 visual retrieval and isolated VLM generation are verified. Hosted application answers and the complete application
 PDF-to-citation milestone remain untested. No public deployment was performed.** Existing architecture, UI,
-migrations, dependency versions and earlier commits were preserved.
+migrations and earlier commits were preserved. The current coordinated dependency
+remediation and remaining GPU advisories are recorded in [runtime security](runtime-security.md).
+
+## Security and local integration follow-up (base 1f8d1df)
+
+AI FastAPI/Starlette/Pillow now use compatible patched pins; CPU and Colab/CUDA
+locks were regenerated without changing model/upstream/CUDA selections. Historical
+Colab dependencies remain archived for verification; fresh experiments use a separate
+security profile. All 20 source-image and upstream-resized RGB comparisons match.
+PNG encoder differences are recorded explicitly for derived crops. The genuine V2
+grounding failure remains preserved and V3 accuracy remains untested.
+
+Canonical source-key checks and bounded, resumable Storage cleanup strengthen the
+existing authenticated pipeline. CPU/test/build lock advisory checks are now a CI
+gate. Extended GPU/experiment auditing still finds existing Torch/Transformers
+advisories, so this is not production release approval. See the linked security
+record for audit scope, Docker memory diagnosis and exact remaining milestones.
 
 The dated sections below retain earlier checkpoints. The latest retrieval evidence
 and current handoff are recorded at the end and in [Colab results](../evaluation/colab-results.md).

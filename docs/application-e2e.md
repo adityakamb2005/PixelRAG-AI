@@ -213,6 +213,11 @@ identity required by this application.
 
 ## What is still unverified
 
+Before any production GPU run, review the current [runtime security gates](runtime-security.md).
+The CPU web/image fixes and local contract tests do not waive outstanding pinned
+Torch/Transformers advisories. Source signing also rechecks the canonical stored
+object key; ownership of an inconsistent metadata row cannot authorize another object.
+
 Real-PDF CPU hash/render preflight has passed for every original page. The opt-in
 [real-PDF SQL runtime probe](../tests/integration/README.md) checks owned ingestion
 and unavailable-AI retry behavior without generating artifacts or answers. Production
