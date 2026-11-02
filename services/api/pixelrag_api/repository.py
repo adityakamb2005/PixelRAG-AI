@@ -379,6 +379,7 @@ class Repository:
                 doc["storage_path"],
                 "application/pdf",
             )
+            expected_key = f"{owner}/{identity}/original.pdf"
             if page is not None:
                 row = await conn.fetchrow(
                     "select image_path from public.document_pages where owner_id=$1 and document_id=$2 and id=$3",
@@ -393,6 +394,11 @@ class Repository:
                     row["image_path"],
                     "image/png",
                 )
+                expected_key = f"{owner}/{identity}/{page}.png"
+            if key != expected_key:
+                # Row ownership alone must not authorize an unrelated object when
+                # persisted metadata is inconsistent. Both paths are server-generated.
+                raise ValueError("Source object identity mismatch")
             # Keep a source read lock until the capability has been minted.
             return await storage.sign(bucket, key, content_type)
 

@@ -93,6 +93,13 @@ finish after the grace period; repeated orphan reconciliation is still required 
 claiming complete physical erasure. Cleanup exhaustion retains a deleting tombstone
 until explicit retry or operator reconciliation. Prior signed URLs can remain usable until expiry.
 Sources are signed under a database read lock and use `Cache-Control: no-store`.
+Immediately before signing, stored object keys must equal the canonical owned
+`owner/document/original.pdf` or `owner/document/page_uuid.png` path. An owned row
+cannot authorize an inconsistent cross-owner or unrelated object key. Nested cleanup
+deletes at most 1,000 scoped keys per Storage request and relists offset zero; failed
+batches can resume without skipping remaining objects or changing tenant scope.
+Unchanged listings after deletion fail safely for a later durable retry, rather than
+looping indefinitely while a stale or inconsistent Storage response makes no progress.
 The worker uses conservative stages: rendering while the synchronous AI build runs,
 then indexing while completed artifacts are verified. It does not invent progress.
 Worker logs include safe stage, duration and job ID, never parser/provider exceptions.

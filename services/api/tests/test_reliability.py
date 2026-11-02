@@ -17,8 +17,11 @@ from test_boundaries import manifest_fixture
 from test_routes import client_for
 
 
-async def test_body_cap_uses_startup_configuration_before_consuming_upload(settings):
+async def test_body_cap_uses_startup_configuration_before_consuming_upload(settings, monkeypatch):
     settings.max_upload_bytes = 1
+    def unexpected_environment_read():
+        raise AssertionError("injected resources must not depend on ambient credentials")
+    monkeypatch.setattr("pixelrag_api.main.Settings", unexpected_environment_read)
     app = create_app(resources={"config": settings})
     consumed = False
     async def body():

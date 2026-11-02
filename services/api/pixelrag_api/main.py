@@ -147,11 +147,11 @@ class OwnerRateLimit:
 def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
-        config = settings or Settings()
         if resources is not None:
             app.state.resources = resources
             yield
             return
+        config = settings or Settings()
         pool = await asyncpg.create_pool(
             config.database_url.get_secret_value(),
             min_size=1,

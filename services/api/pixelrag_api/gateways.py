@@ -157,6 +157,7 @@ class Storage:
             while pending:
                 path = pending.pop()
                 # Delete each page before listing again at offset zero; avoids skipped objects.
+                previous = None
                 while True:
                     entries = await bounded_json(
                         self.client, "POST",
@@ -169,6 +170,10 @@ class Storage:
                         raise ValueError("Invalid storage listing")
                     if not entries:
                         break
+                    names = tuple(sorted(entry["name"] for entry in entries))
+                    if names == previous:
+                        raise ValueError("Storage cleanup made no progress")
+                    previous = names
                     files = []
                     for entry in entries:
                         name = entry["name"]
@@ -183,23 +188,33 @@ class Storage:
     async def _purge_folder(
         self, bucket: str, prefix: str, owner: str, document: str
     ) -> None:
-        entries = await bounded_json(
-            self.client, "POST",
-            self.base + "/object/list/" + bucket,
-            headers=self.headers,
-            json={"prefix": prefix, "limit": 1000, "offset": 0},
-            maximum=4 * 1024 * 1024,
-        )
-        if not isinstance(entries, list) or len(entries) > 1000:
-            raise ValueError("Invalid storage listing")
-        for entry in entries:
-            key = scoped_key(prefix + "/" + entry["name"], owner, document)
-            if entry.get("id") is None:
-                await self._purge_folder(bucket, key, owner, document)
-            else:
-                await self.delete_keys(bucket, [key])
-        if len(entries) == 1000:
-            await self._purge_folder(bucket, prefix, owner, document)
+        previous = None
+        while True:
+            entries = await bounded_json(
+                self.client, "POST",
+                self.base + "/object/list/" + bucket,
+                headers=self.headers,
+                json={"prefix": prefix, "limit": 1000, "offset": 0},
+                maximum=4 * 1024 * 1024,
+            )
+            if not isinstance(entries, list) or len(entries) > 1000:
+                raise ValueError("Invalid storage listing")
+            names = tuple(sorted(entry["name"] for entry in entries))
+            if names and names == previous:
+                raise ValueError("Storage cleanup made no progress")
+            previous = names
+            files = []
+            for entry in entries:
+                key = scoped_key(prefix + "/" + entry["name"], owner, document)
+                if entry.get("id") is None:
+                    await self._purge_folder(bucket, key, owner, document)
+                else:
+                    files.append(key)
+            # Supabase accepts at most 1,000 paths per remove request. Batch this
+            # bounded page, then relist offset zero so deleted keys cannot be skipped.
+            await self.delete_keys(bucket, files)
+            if len(entries) < 1000:
+                return
 
 
 class AI:
