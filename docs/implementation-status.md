@@ -8,6 +8,28 @@ untested. No public deployment was performed.** Existing architecture, UI,
 migrations and earlier commits were preserved. The current coordinated dependency
 remediation and remaining GPU advisories are recorded in [runtime security](runtime-security.md).
 
+## AI Storage transport completion (2026-11-27, base 257bfb9)
+
+Upload acknowledgements/errors now stream with a 64 KiB cap and strict identity,
+declared/actual length checks. Uploads and downloads have a 60-second absolute HTTP
+budget including cleanup; immutable duplicate verification shares the upload budget
+and still requires exact bytes. The synchronous Storage interface and existing
+credential, checksum, ownership and publication contracts are preserved.
+
+Ambiguous remote writes fail without returning a publishable build. Recovery after
+a committed manifest with a failed acknowledgement requires the existing complete
+manifest/index/page verification. Remote commit after cancellation remains possible;
+fencing and orphan reconciliation stay mandatory. The bounded resolver is shared
+with the VLM; native DNS and cooperative-cancellation limitations remain documented.
+
+Final targeted Storage suites: **143 passed, zero failures/skips**, one existing
+FAISS deprecation warning. Tests include actual renderer/FAISS mechanics with
+explicit synthetic embeddings, not real inference. Broader AI/API suites were not
+repeated; validation focused on affected Storage and engine paths. No infrastructure,
+dependency/model pin, architecture or HTTP schema changed. The older Storage
+transport gaps below are now historical;
+GPU/VLM/application citation and dependency release gates remain open.
+
 ## Private AI boundary hardening (2026-11-27, base 88dd7e3)
 
 Existing uncommitted A: development-environment changes were preserved and reviewed.

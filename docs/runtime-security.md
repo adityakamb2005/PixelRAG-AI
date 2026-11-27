@@ -6,6 +6,69 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## Storage transport completion (2026-11-27, base 257bfb9)
+
+This follow-up supersedes the earlier Storage POST-buffering and GET per-phase-only
+limitations below. The synchronous `ObjectStore` interface, private Storage URLs,
+credential modes, immutable keys, checksums and backend publication gates remain
+unchanged. No dependency, contract, schema or model pin changed.
+
+- Upload acknowledgements and error replies stream under a **65,536-byte** cap.
+  Requests explicitly accept identity encoding; unexpected response encoding,
+  malformed/duplicate/oversized lengths, understated or truncated bodies, actual
+  overflow and interrupted reads fail safely before retained-buffer growth.
+  Download success limits remain caller-selected; GET error bodies are never read.
+- Each public upload/download operation has one **60-second absolute HTTP budget**
+  covering send/connect/headers/body and response/client cleanup. Duplicate-object
+  verification shares the upload budget rather than receiving a fresh timeout.
+  Existing HTTPX phase timeouts remain additional bounds. An internal async exchange
+  retains the synchronous public interface and reuses the existing owned loop and
+  shared four-slot native DNS resolver. Cancellation propagates after cleanup is
+  attempted; cleanup cannot extend the original budget or convert failure to success.
+- HTTP 409 and HTTP 400 with the existing decoded `Duplicate` marker still require
+  exact stored-object bytes, with `x-upsert: false`. Verification errors, differing
+  bytes and oversized existing objects fail closed; existing safe error codes remain.
+  A completely received 2xx HTTP acknowledgement retains the existing success
+  semantics; this change does not invent a provider JSON acknowledgement schema.
+- A timeout, malformed reply or failed cleanup never returns upload success. The
+  build therefore cannot return a publishable response after an ambiguous write.
+  A remote server can nevertheless commit before the client fails or cancels;
+  physical orphan reconciliation and fenced backend publication remain required.
+  If the complete manifest reached Storage but its reply failed, a later build
+  retry can recover only through existing full manifest/index/page verification.
+
+The deadline governs cooperative HTTP I/O and cleanup, not an OS-level process kill.
+Native DNS cannot be forcibly stopped; at most four calls can outlive awaiters,
+shared with the hosted VLM, and process shutdown still depends on native completion.
+Existing deletion grace/reconciliation requirements are not weakened. No live
+Supabase write, hosted inference, real index publication or deployment was tested.
+
+Final targeted command (after the same-shell A: bootstrap):
+
+```powershell
+services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_storage_transport.py services/ai/tests/test_storage.py -q
+```
+
+Result: **143 passed, zero failures/skips**, exit 0, one existing FAISS/NumPy
+deprecation warning; pytest 6.77 s, monitored wrapper 8.01 s. Coverage includes
+acknowledgement boundaries, bad headers/encoding, misleading lengths, bounded error
+replies, duplicate equality/charset/failures, absolute send/body/cleanup deadlines,
+cancellation, blocked native DNS, authentication and source/vector checksum failures.
+Final review also guarded the 400-marker decoder against unusable text charsets:
+HTTPX recognizes some Python codecs that `bytes.decode` cannot safely use as text.
+Declared UTF-16 duplicate replies remain supported; unusable codecs fail safely.
+Three actual renderer/FAISS tests use explicit synthetic embeddings and a simulated
+remote commit plus truncated reply at index/page/manifest stages; they establish
+failure/recovery mechanics, not inference accuracy. Earlier 79-case transport,
+52-case Storage and 141-case combined runs also passed before the final additions;
+these overlap the final count and must not be added to it.
+
+Runs used installed dependencies sequentially with ignored A:-local logs/receipts
+under `.local/validation/response-security/storage-deadlines-*`. The final run's
+minimum available RAM/commit was about **3.34 / 1.55 GiB**; no resource stop fired.
+Full AI/API, builds, browser/SQL, installations and live/GPU checks were not repeated.
+Previously recorded dependency advisories and application/V3 release gates remain.
+
 ## Private AI response and request bounds (2026-11-27)
 
 Source inspection confirmed that hosted VLM `client.post()` eagerly buffered its

@@ -1,5 +1,4 @@
 """Storage credential compatibility; all keys and HTTP responses are fixtures."""
-from contextlib import contextmanager
 from dataclasses import replace
 from urllib.parse import unquote, urlsplit
 
@@ -15,7 +14,7 @@ from pixelrag_ai.storage import SupabaseObjectStore
 from test_engine import OWNER, setup_engine
 
 
-class TrackingStream(httpx.SyncByteStream):
+class TrackingStream(httpx.AsyncByteStream):
     """Explicit raw transport fixture; never an actual Storage service."""
 
     def __init__(self, chunks):
@@ -23,66 +22,58 @@ class TrackingStream(httpx.SyncByteStream):
         self.reads = 0
         self.closed = False
 
-    def __iter__(self):
+    async def __aiter__(self):
         for chunk in self.chunks:
             self.reads += 1
             if isinstance(chunk, BaseException):
                 raise chunk
             yield chunk
 
-    def close(self):
+    async def aclose(self):
         self.closed = True
 
 
 def download_fixture(monkeypatch, chunks, headers=(), status=200):
-    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"))
     ref = StorageRef(bucket="documents", key="owner/document/original.pdf")
     raw = TrackingStream(chunks)
     responses = []
 
-    @contextmanager
-    def stream(method, url, **kwargs):
-        assert method == "GET"
-        assert kwargs["headers"]["Accept-Encoding"] == "identity"
-        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
-        assert kwargs["timeout"] == 60
-        response = httpx.Response(status, headers=headers, stream=raw, request=httpx.Request(method, url))
+    def stream(request):
+        assert request.method == "GET"
+        assert request.headers["Accept-Encoding"] == "identity"
+        assert all(value == 60 for value in request.extensions["timeout"].values())
+        response = httpx.Response(status, headers=headers, stream=raw)
         responses.append(response)
-        try:
-            yield response
-        finally:
-            response.close()
+        return response
 
-    monkeypatch.setattr(httpx, "stream", stream)
+    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"),
+                                httpx.MockTransport(stream))
     return store, ref, raw, responses
 
 
 @pytest.mark.parametrize("secret", ["sb_secret_fixture-server-key", "fixture-legacy-service-role-jwt"])
 def test_storage_reads_and_writes_use_key_appropriate_headers(secret, monkeypatch):
-    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key=secret))
     ref = StorageRef(bucket="documents", key="owner/document/original.pdf")
-    calls = []
-
-    @contextmanager
-    def stream(method, url, **kwargs):
+    calls, clients, actual_client = [], [], httpx.AsyncClient
+    def capture_client(**kwargs):
         assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
-        calls.append((method, kwargs["headers"]))
-        response = httpx.Response(200, stream=TrackingStream([b"%PDF-fixture"]), request=httpx.Request(method, url))
-        try:
-            yield response
-        finally:
-            response.close()
-
-    def post(url, **kwargs):
-        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
-        calls.append(("POST", kwargs["headers"]))
-        return httpx.Response(200, request=httpx.Request("POST", url))
-
-    monkeypatch.setattr(httpx, "stream", stream)
-    monkeypatch.setattr(httpx, "post", post)
+        client = actual_client(**kwargs)
+        clients.append(client)
+        return client
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    def stream(request):
+        calls.append((request.method, request.headers))
+        assert request.headers["accept-encoding"] == "identity"
+        if request.method == "POST":
+            assert request.headers["x-upsert"] == "false"
+            assert request.content == b"%PDF-fixture"
+            assert request.headers["content-type"] == "application/pdf"
+        return httpx.Response(200, stream=TrackingStream([b"%PDF-fixture"] if request.method == "GET" else []))
+    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key=secret), httpx.MockTransport(stream))
     assert store.get(ref, 100) == b"%PDF-fixture"
     store.put(ref, b"%PDF-fixture", "application/pdf")
     assert [method for method, _ in calls] == ["GET", "POST"]
+    assert clients and all(client.is_closed for client in clients)
     for _, headers in calls:
         assert headers["apikey"] == secret
         if secret.startswith("sb_secret_"):
@@ -237,23 +228,18 @@ def test_real_storage_reader_preserves_engine_artifact_checksum_rejection(setup_
     hit = engine.retrieve(query).hits[0]
     streams = []
 
-    @contextmanager
-    def stream(method, url, **kwargs):
-        assert kwargs["headers"]["Accept-Encoding"] == "identity"
-        bucket, key = unquote(urlsplit(url).path).split("/object/", 1)[1].split("/", 1)
+    def stream(request):
+        assert request.headers["Accept-Encoding"] == "identity"
+        bucket, key = unquote(urlsplit(str(request.url)).path).split("/object/", 1)[1].split("/", 1)
         body = memory.data[(bucket, key)]
         if (corrupt == "image" and (bucket, key) == (hit.image.bucket, hit.image.key)) or (corrupt == "vectors" and key.endswith("/index.faiss")):
             body = b"corrupt explicit artifact fixture"
         raw = TrackingStream([body])
         streams.append(raw)
-        response = httpx.Response(200, headers={"Content-Length": str(len(body))}, stream=raw, request=httpx.Request(method, url))
-        try:
-            yield response
-        finally:
-            response.close()
+        return httpx.Response(200, headers={"Content-Length": str(len(body))}, stream=raw)
 
-    monkeypatch.setattr(httpx, "stream", stream)
-    engine.store = SupabaseObjectStore(replace(engine.settings, supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"))
+    engine.store = SupabaseObjectStore(replace(engine.settings, supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"),
+                                      httpx.MockTransport(stream))
     with pytest.raises(EngineError) as error:
         engine.source_bytes(OWNER, hit) if corrupt == "image" else engine.retrieve(query)
     assert error.value.code == "artifact_checksum_mismatch"
@@ -262,13 +248,13 @@ def test_real_storage_reader_preserves_engine_artifact_checksum_rejection(setup_
 
 @pytest.mark.parametrize("status", [200, 409, 503])
 def test_storage_put_closes_response_on_success_conflict_or_failure(monkeypatch, status):
-    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"))
     ref = StorageRef(bucket="documents", key="owner/document/original.pdf")
     raw = TrackingStream([b"unused fixture reply"])
-    response = httpx.Response(status, stream=raw, request=httpx.Request("POST", store._url(ref)))
-    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
-    if status == 409:
-        monkeypatch.setattr(store, "get", lambda *args: b"different fixture object")
+    response = httpx.Response(status, stream=raw)
+    def provider(request):
+        return response if request.method == "POST" else httpx.Response(200, content=b"diff")
+    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key="sb_secret_fixture-server-key"),
+                                httpx.MockTransport(provider))
     if status == 200:
         store.put(ref, b"fixture", "application/pdf")
     else:
@@ -276,6 +262,38 @@ def test_storage_put_closes_response_on_success_conflict_or_failure(monkeypatch,
             store.put(ref, b"fixture", "application/pdf")
         assert error.value.code == ("artifact_conflict" if status == 409 else "storage_unavailable")
     assert raw.closed and response.is_closed
+
+
+@pytest.mark.parametrize("stage", ["index", "page", "manifest"])
+def test_ambiguous_remote_write_never_returns_a_published_build(setup_engine, stage):
+    """A remote write may commit despite a broken reply; no inference is real here."""
+    engine, memory, embedder, request = setup_engine
+    writes = []
+    def provider(sent):
+        bucket, key = unquote(urlsplit(str(sent.url)).path).split("/object/", 1)[1].split("/", 1)
+        if sent.method == "GET":
+            value = memory.data.get((bucket, key))
+            return httpx.Response(404) if value is None else httpx.Response(200, content=value)
+        assert sent.headers["x-upsert"] == "false"
+        memory.data[(bucket, key)] = sent.content  # Explicit fixture: remote side committed.
+        writes.append(key)
+        current = "manifest" if key.endswith("/manifest.json") else "index" if key.endswith("/index.faiss") else "page"
+        if current == stage:
+            return httpx.Response(200, headers={"Content-Length": "99"}, stream=TrackingStream([b"truncated"]))
+        return httpx.Response(200, content=b"ack")
+    engine.store = SupabaseObjectStore(replace(engine.settings, supabase_url="https://project.supabase.co",
+                                             supabase_key="sb_secret_fixture-server-key"), httpx.MockTransport(provider))
+    with pytest.raises(EngineError) as caught:
+        engine.build(request)
+    assert caught.value.code == "storage_unavailable"
+    if stage != "manifest":
+        assert not any(key.endswith("/manifest.json") for key in writes)
+    else:
+        # A later retry may recover only through the engine's existing complete
+        # manifest/index/page checksum verification, never by trusting the failed ack.
+        result = engine.build(request)
+        assert len(result.pages) == 2 and embedder.calls == 1
+    assert not list(engine.settings.work_dir.iterdir())
 
 
 def test_secret_env_alias_precedence_and_legacy_fallback(monkeypatch):
@@ -288,8 +306,8 @@ def test_secret_env_alias_precedence_and_legacy_fallback(monkeypatch):
 
 @pytest.mark.parametrize("key", ["", "REPLACE_WITH_SERVER_KEY", "sb_publishable_fixture-public-key"])
 def test_missing_or_public_storage_credentials_fail_before_network(key, monkeypatch):
-    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key=key))
-    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: pytest.fail("unauthorized storage request"))
+    store = SupabaseObjectStore(Settings(supabase_url="https://project.supabase.co", supabase_key=key),
+                                httpx.MockTransport(lambda _: pytest.fail("unauthorized storage request")))
     with pytest.raises(EngineError) as error:
         store.put(StorageRef(bucket="documents", key="owner/document/original.pdf"), b"fixture", "application/pdf")
     assert error.value.code == "configuration_missing"

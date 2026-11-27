@@ -1,4 +1,4 @@
-"""Bound resolver work for the synchronous hosted-provider bridge.
+"""Bound resolver work for the synchronous private HTTP bridges.
 
 CPython's default per-loop executor is joined by Runner.close(), potentially long
 after an HTTP deadline. A small shared resolver pool outlives individual loops;
