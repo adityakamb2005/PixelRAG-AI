@@ -43,6 +43,11 @@ ownership are in [AGENTS.md](AGENTS.md).
 
 Requires Node.js 24 and npm; no Python/GPU/provider account is needed for these checks.
 
+On Windows, first run `. .\scripts\dev-environment.ps1` in each development terminal
+to place supported caches/temp files on A: and inspect resource warnings. See
+[development storage](docs/development-environment.md). Do not launch expensive
+validation when the host lacks RAM, commit space or system-drive headroom.
+
 ```powershell
 npm ci
 npm run validate

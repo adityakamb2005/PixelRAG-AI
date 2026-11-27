@@ -10,6 +10,7 @@ __pycache__/
 *.tsbuildinfo
 .next/
 coverage/
+.eslintcache
 dist/
 .local/
 .worktrees/

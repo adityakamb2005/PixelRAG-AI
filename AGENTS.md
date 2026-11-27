@@ -50,7 +50,58 @@ project when independent tasks benefit; coordinate path ownership first.
 - Log IDs, stages, durations and safe error codes, not text/images/signed URLs/secrets.
 
 ## Completion
+
+### Permanent Git commit policy
+
+This policy applies to every future PixelRAG-AI development session.
+
+- Every completed logical development task must end with a reviewed, appropriately
+  validated local Git commit. Do not defer completed and validated implementation
+  work to a separate checkpoint.
+- Review the working tree, tracked diffs and relevant untracked files. Preserve
+  existing work and stage only task-relevant files explicitly by path; never use
+  `git add .` or `git add -A`.
+- Run validation appropriate to the change and resource constraints. Before each
+  commit inspect `git diff --cached`, run `git diff --cached --check`, and verify
+  the staged file list contains no secrets, private documents, model weights,
+  embeddings, generated caches or unrelated changes. Preserve all repository
+  security, evidence and ownership requirements; never bypass Git hooks.
+- Use descriptive conventional commit messages and keep commits logically scoped.
+  Do not amend existing commits or rewrite history without explicit authorization.
+- If material defects or required validation blockers remain, report them precisely
+  and leave the affected work uncommitted. Preserve that work for continuation;
+  do not describe it as completed or validated.
+- After every task report the commit hash and message, validation actually executed
+  (including failures, skips and blockers), and final Git status. If no commit was
+  created, state why.
+- Do not push without explicit user authorization. A request to commit does not
+  authorize a push.
+
+### Windows Development Storage and Resource Constraints
+
+1. All controllable PixelRAG-AI development writes must target A:.
+2. Before dependency, test or build commands, initialize the current PowerShell process
+   with `. .\scripts\dev-environment.ps1` (use the absolute path from another directory).
+   Each new terminal/tool process needs initialization; child processes inherit it.
+3. Keep caches, temporary files, logs, validation copies and private artifacts out of Git.
+4. Avoid unnecessary parallelism and duplicate installations; reuse existing A: caches
+   and verified model snapshots.
+5. Check A:/C: free space, physical RAM and system commit before expensive work.
+   Cache relocation does not repair RAM/commit exhaustion.
+6. Do not start Docker without explicit authorization.
+7. Do not change Windows system settings, registry, pagefile, persistent environment
+   or system directories without explicit authorization. Do not perform destructive
+   cleanup or delete unrelated files.
+8. Distinguish environmental blockers from implementation failures.
+9. Preserve the original architecture, scope, features, models, contracts and security.
+10. Maintain the INR 0 infrastructure budget.
+
+See docs/development-environment.md for supported variables, remaining C: dependencies
+and commands requiring explicit output paths.
+
 Run npm ci then npm run validate at repository root. Run npm run test:runtime after
 installing the API test virtualenv to exercise repository/worker SQL. Run workstream tests
 as features land. Report exactly which checks ran and external checks still pending.
 Keep foundation checks distinct from functional, GPU and deployed security validation.
+For storage/bootstrap-only changes use lightweight checks; do not repeat installs,
+full builds or memory-intensive SQL/browser suites merely to test path redirection.

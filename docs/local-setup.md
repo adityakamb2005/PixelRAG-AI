@@ -4,6 +4,18 @@ Use Node 24, Python 3.12 and uv 0.13.6. Native Windows supports the CPU tests/we
 the official Qwen profile targets Linux CUDA. No model is automatically downloaded.
 All commands below start at the repository root unless a directory change is shown.
 
+On this Windows checkout initialize **each terminal/tool process** before dependency,
+test or build commands:
+
+```powershell
+. .\scripts\dev-environment.ps1
+```
+
+The bootstrap redirects supported development storage to A:, reuses existing caches
+and reports resource warnings. It does not install dependencies or start services.
+Read [Windows storage and resource constraints](development-environment.md), especially
+the remaining C: interpreter dependencies and memory/commit limits, before proceeding.
+
 ## Configuration
 The intended existing project has passed live schema verification after migrations
 0001/0002. Do not rerun those migrations. Real model/VLM readiness remains separate;
