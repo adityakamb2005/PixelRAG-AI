@@ -1,10 +1,50 @@
 # PixelRAG integration evidence
 
-Latest evidence update: 2026-11-02 (Asia/Calcutta). **Live Supabase/API and real free
-T4 visual retrieval and isolated VLM generation are verified. Hosted application answers and the complete application
-PDF-to-citation milestone remain untested. No public deployment was performed.** Existing architecture, UI,
+Latest local evidence update: 2026-11-27 (Asia/Calcutta). **Historical evidence covers
+live Supabase/API and real free T4 visual retrieval and isolated VLM generation.
+The November 27 audit could not reconfirm live DB/JWKS/Storage connectivity.
+Hosted application answers and the complete PDF-to-citation milestone remain
+untested. No public deployment was performed.** Existing architecture, UI,
 migrations and earlier commits were preserved. The current coordinated dependency
 remediation and remaining GPU advisories are recorded in [runtime security](runtime-security.md).
+
+## Private AI boundary hardening (2026-11-27, base 88dd7e3)
+
+Existing uncommitted A: development-environment changes were preserved and reviewed.
+The bootstrap now handles commit counters above Int32 range and describes its
+Docker behavior without asserting an unobserved engine state. No installation,
+runtime relocation or Windows system setting was changed.
+
+Hosted VLM replies now stream under a 1 MiB envelope cap and absolute provider HTTP
+deadline, with bounded cleanup and a four-slot resolver budget that avoids waiting
+on a cancelled DNS thread during per-request loop shutdown. Storage downloads use
+identity encoding, strict declared/actual byte checks before growth and bounded
+chunks. A pre-JSON ASGI guard limits private build/retrieve/answer requests to
+16 KiB / 128 KiB / 4 MiB, retaining service authentication and safe error envelopes.
+See [limits, rationale and remaining scope](runtime-security.md).
+
+No OpenAPI/schema/dependency/model pin was changed. Tests use explicit fixtures;
+no live Supabase/provider request, GPU inference or improved grounding result was
+produced. Source-image preparation is outside the provider HTTP deadline, Storage
+GET still uses its existing per-phase timeout, and Storage POST acknowledgement
+buffering remains follow-up work. Historical V2 failure and pending V3/production
+GPU-to-VLM-to-clicked-citation gates are unchanged. Prior November audit findings
+in Next.js, API OpenTelemetry and the GPU lock remain unresolved and their upgrades
+are deliberately deferred from this assignment.
+
+Final local checks for this follow-up: **AI 483 passed / 2 Windows permission skips**,
+**API 144 passed**, **script/environment tests 14 passed**. The AI/API suites ran
+serially with A:-local logs and resource monitoring and did not cross their stop
+floors. The final AI run includes resolver, cleanup and event-loop lifecycle
+regressions plus maximum-schema wire-bound tests. All inference/provider/Storage
+responses in these checks remain explicit fixtures. Full command scope, limits,
+warnings and deferred checks are in the runtime-security record above.
+
+The focused final review covered all 19 changed/new files and found no additional
+material implementation defect. It added the permanent Git completion policy,
+confirmed installed Next.js SWC cache semantics and repeated lightweight integrity
+checks; unchanged AI/API suites were not rerun. Storage transport follow-up remains
+separate, as described in the runtime-security record.
 
 ## Security and local integration follow-up (base 1f8d1df)
 

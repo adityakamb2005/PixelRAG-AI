@@ -1,9 +1,146 @@
 # Runtime security and inference release gates
 
-Updated 2026-11-02 (Asia/Calcutta); follows the [completed sprint](sprint-2026-11-01.md).
+Latest follow-up: 2026-11-27 (Asia/Calcutta); earlier dated measurements below retain
+their historical scope. Follows the [completed sprint](sprint-2026-11-01.md).
 The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTTP
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
+
+## Private AI response and request bounds (2026-11-27)
+
+Source inspection confirmed that hosted VLM `client.post()` eagerly buffered its
+reply without a size cap; its HTTPX timeout was per phase. AI Storage downloads
+decoded chunks and grew the retained buffer before checking the limit. Private AI
+requests had no pre-JSON wire cap. These implementation gaps are now addressed
+without changing the OpenAPI document, models, ownership checks or dependency locks.
+
+| Boundary | Bound and behavior |
+| --- | --- |
+| VLM response | **1,048,576 bytes** for the entire provider envelope; identity encoding only. A 16,000-character answer doubly escaped through provider JSON remains below 400 KiB even with supplementary Unicode, leaving room for citation/usage metadata. Output tokens and answer schema stay unchanged. |
+| Response reads | Declared sizes are checked before reading. Duplicate, malformed and mismatched lengths fail safely; omitted lengths still enforce actual bytes. Chunks are at most **65,536 bytes** and checked before extending the buffer. Unexpected compression is rejected before decoded iteration. |
+| Provider HTTP deadline | Existing `VLM_TIMEOUT_SECONDS` (1–90 s) is an absolute asyncio deadline around connect/send/headers/body. Response/client cleanup gets only the remaining original budget. The synchronous hosted interface is retained with an internal async client; no fire-and-forget provider task is created. |
+| Resolver budget | A shared **four-slot/four-thread** resolver avoids waiting for a per-request default-executor DNS thread during event-loop shutdown. Slots remain held until native resolution actually finishes, including after the HTTP awaiter times out. Saturation fails safely instead of growing a queue or spawning unlimited threads. |
+| Storage GET | Caller-selected existing artifact size limits remain authoritative. Identity raw bytes, strict headers, bounded chunks, exact-length checks and context cleanup now protect downloads before allocation growth. Existing owner/source hashes remain checked by the engine. |
+| Private build request | **16 KiB**: accommodates the 1,024-character source key, identifiers and digest, including escaped Unicode. |
+| Private retrieval request | **128 KiB**: accommodates the 8,000-character query, ten canonical 64-hex fingerprints and identifiers. |
+| Private answer request | **4 MiB**: accommodates 20 × 16,000 history characters, an 8,000-character question and ten 1,024-character source keys even at 12 escaped wire bytes per supplementary character, plus metadata. |
+
+These request caps are operational wire ceilings, not changes to field schemas.
+Unbounded whitespace and noncanonical overlong fingerprint strings cannot bypass
+them. ASGI middleware retains no body buffer and checks every event before
+downstream JSON parsing can append it. Bad/ambiguous framing returns safe **400**,
+oversize **413**, unsupported request encoding **415**; existing schema validation
+remains **422**. Valid private requests still require the internal service token.
+Disconnects during body receive stop parsing without sending a response; cancellation
+propagates. This receive guard does not monitor a client after a complete body has
+already dispatched synchronous inference work.
+Mounted private URL prefixes preserve the endpoint's effective cap.
+
+Provider status failures, invalid JSON, refusals, truncation, unknown citations and
+size/encoding failures retain safe errors. Actual page-image authorization, hashes,
+prompt history and citation allowlists are unchanged. These controls establish no
+semantic correctness: the genuine V2 grounding failure remains preserved and V3
+has no new GPU result.
+
+The HTTP deadline does not include synchronous source-image authorization/loading
+before the provider exchange, nor preempt arbitrary native CPU work. Native DNS
+calls cannot be forcibly killed; at most four remain, and process shutdown can still
+depend on the OS resolver. Cooperative cancellation is required of the trusted HTTP
+transport. Storage **GET** retains its existing 60-second per-phase policy rather
+than claiming an absolute download deadline. Storage **POST acknowledgements remain
+eagerly buffered**; this assignment adds explicit close but does not claim that all
+Storage exchanges are bounded. A bounded upload-acknowledgement reader is follow-up
+work. No live provider or Supabase operation was used for these tests.
+
+Regression coverage uses deterministic HTTP/ASGI fixtures: normal/exact-limit bodies,
+missing/lying/duplicate/malformed lengths, compression, overflow before append,
+truncation, interrupted streams, cancellation, response/client closure, stalled
+headers/body/cleanup and blocked DNS. Timeout tests advance the deadline through the
+event loop rather than relying on sleeps or network timing. Real renderer/FAISS
+fixtures also retain image/vector checksum-failure checks. These are implementation
+tests, not inference evidence.
+
+The existing A: environment work was reviewed and preserved. Two minimal corrections
+use Int64 arithmetic for commit counters above 2 GiB and avoid asserting an unobserved
+Docker state in console text. Tests cover the overflow regression. Supported caches,
+temp files and test logs stay on A:; Windows/runtime dependencies on C: remain.
+See [development storage](development-environment.md).
+
+### Still-open dependency and external gates
+
+The earlier **2026-11-27 audit**, before this assignment, found API
+`opentelemetry-api==1.45.1` (AI already uses 1.45.2) and one affected frontend runtime
+package, Next.js 16.4.3, with seven moderate advisories. The former seven development
+findings were absent from that fresh npm result. See the maintainer
+[OpenTelemetry advisory](https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-mf5v-w3w3-f6cg)
+and [Next.js cookie advisory](https://github.com/vercel/next.js/security/advisories/GHSA-f3mh-rxg3-f5g2).
+Pinned Torch/Transformers findings remain open. No dependency was upgraded and no
+online advisory query was rerun in this assignment; do not reuse older clean-audit
+claims as current release approval. Security remediation, fresh installs, frontend/
+Docker builds, browser/SQL suites and GPU acceptance remain separate work.
+
+### Executed validation for the boundary changes
+
+Every command was preceded in the same PowerShell process by
+`. .\scripts\dev-environment.ps1 -Quiet`. Existing installed dependencies were used.
+Logs and resource receipts are ignored under `.local/validation/response-security`.
+The full AI/API commands ran serially under a private monitoring wrapper: at least
+1 GiB free RAM/commit was required to start, with a 512 MiB RAM/commit, 128 MiB C:
+and 5 GiB A: stop floor. These are per-run guardrails, not general build guarantees.
+
+| Exact underlying command (repository root) | Exit / actual result |
+| --- | --- |
+| `services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_vlm_transport.py services/ai/tests/test_request_limits.py -q` | 0; **69 passed** (31 VLM transport and 38 private-body cases), including the final maximum-payload regressions. |
+| `services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_storage.py -q` | 0; **49 passed**. |
+| `services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests/test_api_vlm.py -q` | 0; **60 passed**. |
+| `services/ai/.venv/Scripts/python.exe -m pytest services/ai/tests -q` | 0; final run **483 passed, 2 skipped**, two third-party deprecation warnings. Windows symlink permission skips remain. |
+| `services/api/.venv/Scripts/python.exe -m pytest services/api/tests -q` | 0; **144 passed**. |
+| `services/api/.venv/Scripts/python.exe -m unittest discover -s scripts/tests -v` | 0; **14 passed**, including the Int64 counter regression. |
+| Cached Node 24: `--test tests/foundation/documentation.test.mjs` | 0; **1 passed**. |
+| Cached Node 24: `scripts/check-private-artifacts.mjs`; `git diff --check` | Both exit 0. Tracked artifact guard: **183 files, zero blocked**. |
+
+The final full AI run completed in 82.2 s wall time (pytest: 80.59 s); minimum
+available physical RAM was about 2.92 GiB and commit about 1.65 GiB. The API run
+completed in 14.05 s; neither monitor aborted. The full AI run was repeated after
+review found the owned Runner left a closed current loop; that cleanup was corrected
+and regression-tested before the final passing result. Targeted results overlap
+with full-suite counts and must not be added to them.
+
+A separate Git inventory including untracked, nonignored files checked **191 paths**
+with zero blocked private artifacts. A limited private-key/common-token pattern scan
+of all **19 changed/new files** found no matches; it is not a comprehensive secret
+audit. SHA-256 checks of the original retrieval/evaluation reports and both genuine
+generation reports found all **four unchanged**, without printing their contents.
+
+No failed test remains in these executed suites. No clean installation, frontend
+build, Docker build/start, browser suite, SQL harness, model download, GPU inference,
+live Supabase access or live VLM call was attempted. Those checks remain deferred;
+the C: and commit warnings still apply despite the successful bounded CPU runs.
+
+### Focused final review and Git checkpoint (2026-11-27)
+
+All 19 changed/new files were reviewed, including the eight previously untracked
+files. No additional material implementation defect was found, so the AI/bootstrap
+code and its existing passing test evidence remain unchanged. The permanent Git
+completion policy is now in `AGENTS.md`: reviewed, appropriately validated logical
+tasks end in scoped local commits; explicit push authorization remains separate.
+Reviewed local checkpoints: `21a1ad8` (development environment and Git policy),
+`aeb2877` (AI boundary security and regressions). No push was performed.
+
+The installed Next.js 16.4.3 download helper uses `NEXT_SWC_PATH` as the SWC archive
+cache directory. A tiny offline probe confirmed the configured A: path without a
+download or build. Documentation links, whitespace, the tracked/untracked artifact
+inventory and four historical report hashes passed again. A limited credential
+pattern scan found no matches; it is not a comprehensive secret audit. The complete
+AI/API suites were not repeated because their implementation was unchanged. Logs
+and the safe review summary remain ignored under `.local`.
+
+The next Storage milestone starts at `SupabaseObjectStore.put`: replace the eager
+upload acknowledgement read with bounded identity streaming and an absolute HTTP
+deadline. Preserve success handling, both duplicate forms (409, or 400 containing
+`Duplicate`), and exact existing-object comparison before accepting an immutable
+retry. Add header/size/deadline/interruption/cleanup regressions, then extend the
+deadline policy to GET. This review did not implement that separate milestone.
 
 ## Patched CPU and image dependencies
 
