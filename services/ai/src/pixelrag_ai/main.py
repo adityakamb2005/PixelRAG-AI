@@ -10,6 +10,7 @@ from .embedding import OfficialPixelRAGEmbedder
 from .engine import VisualEngine
 from .errors import EngineError
 from .models import AnswerRequest, AnswerResponse, BuildRequest, BuildResponse, RetrieveRequest, RetrieveResponse
+from .request_limits import PrivateRequestBodyLimit
 from .storage import SupabaseObjectStore
 from .vlm import HostedVLM
 
@@ -19,6 +20,7 @@ def create_app(settings: Settings | None = None, engine: VisualEngine | None = N
     engine = engine or VisualEngine(settings, SupabaseObjectStore(settings), OfficialPixelRAGEmbedder(settings))
     vlm = vlm or HostedVLM(settings, engine)
     application = FastAPI(title="PixelRAG AI private service", docs_url=None, redoc_url=None, openapi_url=None)
+    application.add_middleware(PrivateRequestBodyLimit)
 
     def service_auth(authorization: str | None = Header(default=None)) -> None:
         if not settings.service_token or "REPLACE_" in settings.service_token:

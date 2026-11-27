@@ -5,6 +5,13 @@ import httpx
 
 from .config import Settings
 from .errors import EngineError
+from .http_limits import (
+    READ_CHUNK_SIZE,
+    ResponseLimitError,
+    append_chunk,
+    check_response_headers,
+    finish_body,
+)
 from .models import StorageRef
 
 
@@ -32,23 +39,27 @@ class SupabaseObjectStore:
 
     def get(self, ref: StorageRef, max_bytes: int) -> bytes:
         try:
-            with httpx.stream("GET", self._url(ref), headers=self._headers(), timeout=60, follow_redirects=False, trust_env=False) as response:
+            with httpx.stream("GET", self._url(ref), headers=self._headers() | {"Accept-Encoding": "identity"}, timeout=60, follow_redirects=False, trust_env=False) as response:
                 if response.status_code == 404:
                     raise EngineError("artifact_not_found", "Requested private artifact is unavailable.", 404)
                 response.raise_for_status()
-                if int(response.headers.get("Content-Length", "0")) > max_bytes:
-                    raise EngineError("artifact_too_large", "Private artifact exceeds its size limit.", 413)
+                declared = check_response_headers(response.headers, max_bytes)
                 data = bytearray()
-                for chunk in response.iter_bytes():
-                    data.extend(chunk)
-                    if len(data) > max_bytes:
-                        raise EngineError("artifact_too_large", "Private artifact exceeds its size limit.", 413)
-                return bytes(data)
+                # Raw identity bytes avoid decoder inflation. Limit yielded chunks,
+                # and validate each one before growing the retained artifact buffer.
+                for chunk in response.iter_raw(chunk_size=min(READ_CHUNK_SIZE, max_bytes + 1)):
+                    append_chunk(data, chunk, max_bytes, declared)
+                return finish_body(data, declared)
+        except ResponseLimitError as exc:
+            if exc.code == "response_too_large":
+                raise EngineError("artifact_too_large", "Private artifact exceeds its size limit.", 413) from exc
+            raise EngineError("storage_unavailable", "Private storage response is invalid.", 502, True) from exc
         except httpx.HTTPError as exc:
             raise EngineError("storage_unavailable", "Private storage request failed.", 502, True) from exc
 
     def put(self, ref: StorageRef, data: bytes, content_type: str) -> None:
         headers = self._headers() | {"Content-Type": content_type, "x-upsert": "false"}
+        response = None
         try:
             response = httpx.post(self._url(ref), headers=headers, content=data, timeout=60, follow_redirects=False, trust_env=False)
             if response.status_code == 409 or (response.status_code == 400 and "Duplicate" in response.text):
@@ -59,3 +70,6 @@ class SupabaseObjectStore:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise EngineError("storage_unavailable", "Private storage upload failed.", 502, True) from exc
+        finally:
+            if response is not None:
+                response.close()

@@ -250,17 +250,16 @@ def test_provider_client_ignores_implicit_proxy_environment(setup_engine, monkey
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://proxy.invalid:3128")
     monkeypatch.setenv("NO_PROXY", "")
-    actual_client, clients = httpx.Client, []
+    actual_client, clients = httpx.AsyncClient, []
     def capture_client(*args, **kwargs):
+        def provider(request):
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+                "content": "Fixture only.", "answer_status": "insufficient_evidence", "citation_ids": []})}}]})
+        kwargs["transport"] = httpx.MockTransport(provider)
         client = actual_client(*args, **kwargs)
         clients.append(client)
-        def post(url, **options):
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
-                "content": "Fixture only.", "answer_status": "insufficient_evidence", "citation_ids": []})}}]},
-                request=httpx.Request("POST", url))
-        monkeypatch.setattr(client, "post", post)
         return client
-    monkeypatch.setattr(httpx, "Client", capture_client)
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
     HostedVLM(settings, engine).answer(request)
     assert len(clients) == 1 and clients[0].trust_env is False
     assert clients[0]._mounts == {} and clients[0].is_closed
