@@ -75,40 +75,47 @@ class Repository:
     async def reserve(
         self, owner: UUID, operation: str, key: UUID, request_hash: str, resources: dict
     ):
-        async with self.pool.acquire() as conn, conn.transaction():
-            inserted = await conn.fetchrow(
-                """insert into public.idempotency_requests
-                (owner_id,operation,key,request_sha256,resource_ids) values($1,$2,$3,$4,$5::jsonb)
-                on conflict(owner_id,operation,key) do nothing returning id""",
-                owner,
-                operation,
-                key,
-                request_hash,
-                encoded(resources),
-            )
-            if inserted:
-                return None
-            row = await conn.fetchrow(
-                """select * from public.idempotency_requests
-                where owner_id=$1 and operation=$2 and key=$3 for update""",
-                owner,
-                operation,
-                key,
-            )
-            if row["request_sha256"] != request_hash:
-                raise conflict("Idempotency key was used with a different request.")
-            if row["status"] == "in_progress":
-                raise conflict("This request is still in progress.")
-            body = json.loads(row["response_body"])
-            if row["response_status"] >= 400:
-                error = body["error"]
-                raise APIError(
-                    row["response_status"],
-                    error["code"],
-                    error["message"],
-                    error.get("retryable", False),
+        # Expiry can remove a terminal row between an insert's conflict check and
+        # the locked replay read. Retry the reservation, never assume ownership or
+        # perform the operation without a newly inserted reservation.
+        for _ in range(3):
+            async with self.pool.acquire() as conn, conn.transaction():
+                inserted = await conn.fetchrow(
+                    """insert into public.idempotency_requests
+                    (owner_id,operation,key,request_sha256,resource_ids) values($1,$2,$3,$4,$5::jsonb)
+                    on conflict(owner_id,operation,key) do nothing returning id""",
+                    owner,
+                    operation,
+                    key,
+                    request_hash,
+                    encoded(resources),
                 )
-            return body
+                if inserted:
+                    return None
+                row = await conn.fetchrow(
+                    """select * from public.idempotency_requests
+                    where owner_id=$1 and operation=$2 and key=$3 for update""",
+                    owner,
+                    operation,
+                    key,
+                )
+                if row is None:
+                    continue
+                if row["request_sha256"] != request_hash:
+                    raise conflict("Idempotency key was used with a different request.")
+                if row["status"] == "in_progress":
+                    raise conflict("This request is still in progress.")
+                body = json.loads(row["response_body"])
+                if row["response_status"] >= 400:
+                    error = body["error"]
+                    raise APIError(
+                        row["response_status"],
+                        error["code"],
+                        error["message"],
+                        error.get("retryable", False),
+                    )
+                return body
+        raise APIError(409, "conflict", "The request changed concurrently. Retry with the same idempotency key.", True)
 
     async def finish(
         self, owner: UUID, operation: str, key: UUID, body: Any, status: int, conn=None

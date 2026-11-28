@@ -358,6 +358,76 @@ async def test_actual_sql_crash_recovery_fails_stale_turns_without_failing_fresh
     assert ai.calls == ["/internal/v1/indexes/build"]
 
 
+async def test_actual_sql_terminal_idempotency_retention_preserves_active_and_unresolved_requests(system):
+    """Actual expiry SQL; age fixtures use INSERTs so production touch triggers stay enabled."""
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    now = datetime.now(timezone.utc)
+    old, recent, expired, future = now - timedelta(hours=25), now - timedelta(hours=23), now - timedelta(hours=1), now + timedelta(hours=1)
+    cases = {}
+    async def seed(name, operation="create_message", status="completed", resources=None,
+                   updated=old, expires=expired, identity=owner, key=None):
+        key = key or uuid4()
+        body = {"cached": name} if status == "completed" else APIError(404, "not_found", "Resource not found.").body()
+        row = await pool.fetchrow("""INSERT INTO idempotency_requests
+            (owner_id,operation,key,request_sha256,status,resource_ids,response_status,response_body,
+             created_at,updated_at,expires_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9,$10,$11)
+            RETURNING id""", identity, operation, key, "a" * 64, status, json.dumps(resources or {}),
+            None if status == "in_progress" else 200 if status == "completed" else 404,
+            None if status == "in_progress" else json.dumps(body), now - timedelta(hours=50), updated, expires)
+        cases[name] = (row["id"], key)
+        return key
+    reusable = await seed("completed_upload", "upload_document", resources={"document_id": str(uuid4())})
+    await seed("completed_message")
+    await seed("failed_message", status="failed", resources={"assistant_id": str(uuid4())})
+    await seed("reconciled_upload", "upload_document", "failed")
+    await seed("active_upload", "upload_document", "in_progress", {"document_id": str(uuid4())})
+    await seed("active_message", status="in_progress")
+    await seed("unresolved_upload", "upload_document", "failed", {"document_id": str(uuid4())})
+    await seed("unrecognized_upload_resources", "upload_document", "failed", {"unknown": str(uuid4())})
+    await seed("recent_terminal", updated=recent)
+    await seed("future_expiry", expires=future)
+    await seed("recent_deletion", "upload_document", "failed", updated=recent)
+    # Same external key is unrelated in another owner scope; its recent cached
+    # response must survive when the expired original owner row is removed.
+    await seed("foreign_recent", "upload_document", updated=recent, identity=foreign, key=reusable)
+    assert await queue.expire_requests() == 4
+    removed = {"completed_upload", "completed_message", "failed_message", "reconciled_upload"}
+    for name, (row_id, _) in cases.items():
+        assert await pool.fetchval("SELECT EXISTS(SELECT 1 FROM idempotency_requests WHERE id=$1)", row_id) is (name not in removed)
+    # Retained replay/digest protection remains stable; only the expired owner's
+    # completed key can become a new reservation, with a fresh resource identity.
+    assert await repo.reserve(foreign, "upload_document", reusable, "a" * 64, {}) == {"cached": "foreign_recent"}
+    with pytest.raises(APIError) as mismatch:
+        await repo.reserve(foreign, "upload_document", reusable, "b" * 64, {})
+    assert mismatch.value.status == 409
+    fresh_resources = {"document_id": str(uuid4())}
+    assert await repo.reserve(owner, "upload_document", reusable, "b" * 64, fresh_resources) is None
+    renewed = await pool.fetchrow("SELECT * FROM idempotency_requests WHERE owner_id=$1 AND operation='upload_document' AND key=$2", owner, reusable)
+    assert renewed["id"] != cases["completed_upload"][0]
+    assert renewed["status"] == "in_progress" and json.loads(renewed["resource_ids"]) == fresh_resources
+    assert await queue.expire_requests() == 0
+    assert not storage.objects and ai.calls == []
+    assert await pool.fetchval("SELECT count(*) FROM documents WHERE owner_id=ANY($1::uuid[])", [owner, foreign]) == 0
+
+
+async def test_actual_sql_idempotency_expiry_is_bounded_and_does_not_remove_active_work(system):
+    pool, owner, foreign, repo, storage, ai, queue, client = system
+    stamp = datetime.now(timezone.utc) - timedelta(hours=25)
+    await pool.executemany("""INSERT INTO idempotency_requests
+        (owner_id,operation,key,request_sha256,status,response_status,response_body,created_at,updated_at,expires_at)
+        VALUES($1,'create_message',$2,$3,'completed',200,'{}'::jsonb,$4,$4,$4)""",
+        [(owner if number % 2 == 0 else foreign, uuid4(), "f" * 64, stamp) for number in range(101)])
+    await pool.execute("""INSERT INTO idempotency_requests
+        (owner_id,operation,key,request_sha256,created_at,updated_at,expires_at)
+        VALUES($1,'upload_document',$2,$3,$4,$4,$4)""", owner, uuid4(), "f" * 64, stamp)
+    assert await queue.expire_requests() == 100
+    assert await pool.fetchval("SELECT count(*) FROM idempotency_requests WHERE owner_id=ANY($1::uuid[])", [owner, foreign]) == 2
+    assert await queue.expire_requests() == 1
+    assert await queue.expire_requests() == 0
+    assert await pool.fetchval("SELECT count(*) FROM idempotency_requests WHERE owner_id=ANY($1::uuid[]) AND status='in_progress'", [owner, foreign]) == 1
+    assert not storage.objects and ai.calls == []
+
+
 @pytest.mark.parametrize("terminal", [False, True])
 async def test_actual_sql_recent_requeued_or_failed_ingest_keeps_cleanup_grace(system, terminal):
     """A transport failure does not prove the remote AI build stopped writing."""

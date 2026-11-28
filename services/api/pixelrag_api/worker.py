@@ -361,6 +361,22 @@ class Queue:
                     encoded(error.body()),
                 )
 
+    async def expire_requests(self) -> int:
+        # Expiry is a bounded cache-maintenance operation, never permission to
+        # abandon active work or forget a failed upload's unresolved artifacts.
+        # The updated_at guard retains terminal/deletion responses >=24h even
+        # when the original reservation's expires_at has already passed.
+        async with self.pool.acquire() as conn, conn.transaction():
+            removed = await conn.fetch("""with expired as (
+                select r.id,r.owner_id from public.idempotency_requests r
+                where r.status in ('completed','failed') and r.expires_at<=now()
+                and r.updated_at<=now()-interval '24 hours'
+                and (r.operation<>'upload_document' or r.status='completed' or r.resource_ids='{}'::jsonb)
+                order by r.expires_at,r.id limit 100 for update skip locked
+            ) delete from public.idempotency_requests r using expired e
+                where r.owner_id=e.owner_id and r.id=e.id returning r.id""")
+            return len(removed)
+
 
 class Worker:
     def __init__(self, queue: Queue, ai: AI, storage: Storage):
@@ -373,6 +389,7 @@ class Worker:
         for stage, operation in (
             ("recover_messages", self.queue.recover_messages),
             ("reconcile_uploads", lambda: self.queue.reconcile_uploads(self.storage)),
+            ("expire_requests", self.queue.expire_requests),
         ):
             started = time.monotonic()
             try:

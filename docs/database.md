@@ -180,6 +180,15 @@ signed URLs or raw PDF bytes in idempotency response JSON. Migration reversals o
 real data require a reviewed forward migration and backup; no destructive rollback
 script is supplied.
 
+The worker now prunes at most 100 terminal keys per maintenance tick, using
+`FOR UPDATE SKIP LOCKED` and matching owner/row IDs. Both `expires_at` and at least
+24 hours since the latest terminal/deletion update must pass. Every in-progress
+key and every failed upload with nonempty resource reservations is retained.
+Reservation retries a disappearing conflict row up to three times, and never
+authorizes work without a newly inserted reservation. Isolated SQL checks cover
+retention, owner-scoped replay and batch boundaries; the single-connection harness
+does not establish real concurrent PostgreSQL race behavior.
+
 Deletion retains idempotency keys and request digests through their retention
 window while clearing cached response content/resource IDs. A deleted document's
 upload replay and deleted conversation's turn replay become stable 404 results;

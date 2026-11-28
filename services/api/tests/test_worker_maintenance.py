@@ -13,30 +13,32 @@ import pixelrag_api.worker as worker_module
 
 def worker_fixture():
     queue = SimpleNamespace(recover_messages=AsyncMock(), reconcile_uploads=AsyncMock(),
+                            expire_requests=AsyncMock(return_value=0),
                             claim=AsyncMock(return_value={"id": uuid4()}))
     worker = Worker(queue, object(), object())
     worker.process = AsyncMock()
     return worker, queue
 
 
-@pytest.mark.parametrize("failed_stage", ["recover_messages", "reconcile_uploads", "both"])
+@pytest.mark.parametrize("failed_stage", ["recover_messages", "reconcile_uploads", "expire_requests", "all"])
 async def test_maintenance_failure_does_not_block_claim_and_recovers_on_next_tick(caplog, failed_stage):
     worker, queue = worker_fixture()
-    for stage in ("recover_messages", "reconcile_uploads"):
-        if failed_stage in {stage, "both"}:
+    for stage in ("recover_messages", "reconcile_uploads", "expire_requests"):
+        if failed_stage in {stage, "all"}:
             getattr(queue, stage).side_effect = [RuntimeError("PRIVATE credential/url detail"), None]
     with caplog.at_level(logging.WARNING, logger="pixelrag_worker"):
         assert await worker.tick() is True
         assert await worker.tick() is True
     assert queue.recover_messages.await_count == queue.reconcile_uploads.await_count == 2
+    assert queue.expire_requests.await_count == 2
     assert queue.claim.await_count == worker.process.await_count == 2
     queue.reconcile_uploads.assert_awaited_with(worker.storage)
     worker.process.assert_awaited_with(queue.claim.return_value)
     assert "PRIVATE" not in caplog.text
     failures = [record for record in caplog.records if record.message == "maintenance_failed"]
-    assert len(failures) == (2 if failed_stage == "both" else 1)
+    assert len(failures) == (3 if failed_stage == "all" else 1)
     assert {record.stage for record in failures} == (
-        {"recover_messages", "reconcile_uploads"} if failed_stage == "both" else {failed_stage})
+        {"recover_messages", "reconcile_uploads", "expire_requests"} if failed_stage == "all" else {failed_stage})
     assert all(record.safe_code == "MAINTENANCE_FAILED" and record.duration_seconds >= 0 for record in failures)
 
 
@@ -46,11 +48,12 @@ async def test_idle_tick_still_runs_recovery_without_processing_a_job():
     assert await worker.tick() is False
     queue.recover_messages.assert_awaited_once_with()
     queue.reconcile_uploads.assert_awaited_once_with(worker.storage)
+    queue.expire_requests.assert_awaited_once_with()
     queue.claim.assert_awaited_once_with()
     worker.process.assert_not_awaited()
 
 
-@pytest.mark.parametrize("cancelled_stage", ["recover_messages", "reconcile_uploads"])
+@pytest.mark.parametrize("cancelled_stage", ["recover_messages", "reconcile_uploads", "expire_requests"])
 async def test_maintenance_cancellation_stops_tick_and_does_not_claim(cancelled_stage, caplog):
     worker, queue = worker_fixture()
     getattr(queue, cancelled_stage).side_effect = asyncio.CancelledError()
@@ -60,6 +63,8 @@ async def test_maintenance_cancellation_stops_tick_and_does_not_claim(cancelled_
     worker.process.assert_not_awaited()
     if cancelled_stage == "recover_messages":
         queue.reconcile_uploads.assert_not_awaited()
+    if cancelled_stage != "expire_requests":
+        queue.expire_requests.assert_not_awaited()
     assert not any(record.message == "maintenance_failed" for record in caplog.records)
 
 
