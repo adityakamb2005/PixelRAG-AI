@@ -366,6 +366,28 @@ class Worker:
     def __init__(self, queue: Queue, ai: AI, storage: Storage):
         self.queue, self.ai, self.storage = queue, ai, storage
 
+    async def tick(self) -> bool:
+        # A transient failure in one recovery sweep must not terminate the worker
+        # or prevent independent durable jobs from being claimed. Each sweep is
+        # retryable on the next tick; cancellation remains a process shutdown.
+        for stage, operation in (
+            ("recover_messages", self.queue.recover_messages),
+            ("reconcile_uploads", lambda: self.queue.reconcile_uploads(self.storage)),
+        ):
+            started = time.monotonic()
+            try:
+                await operation()
+            except Exception:
+                log.warning("maintenance_failed", extra={
+                    "stage": stage, "safe_code": "MAINTENANCE_FAILED",
+                    "duration_seconds": round(time.monotonic() - started, 6),
+                })
+        job = await self.queue.claim()
+        if job:
+            await self.process(job)
+            return True
+        return False
+
     async def _heartbeat(self, job: dict) -> None:
         while True:
             await asyncio.sleep(self.queue.settings.job_lease_seconds / 3)
@@ -469,12 +491,7 @@ async def run():
         worker = Worker(queue, AI(settings, client), Storage(settings, client))
         try:
             while True:
-                await queue.recover_messages()
-                await queue.reconcile_uploads(worker.storage)
-                job = await queue.claim()
-                if job:
-                    await worker.process(job)
-                else:
+                if not await worker.tick():
                     await asyncio.sleep(2)
         finally:
             await pool.close()
