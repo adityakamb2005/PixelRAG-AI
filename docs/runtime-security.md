@@ -6,6 +6,29 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## Next.js security patch (2026-11-28, base b85f224)
+
+The [maintainer security release](https://nextjs.org/blog/november-2026-security-release)
+and [16.4.5 release](https://github.com/vercel/next.js/releases/tag/v16.4.5) identify
+**16.4.5** as the patched release for the seven outstanding November advisories.
+Next.js and matching eslint-config-next changed **16.4.3 -> 16.4.5**. npm
+regenerated the lock; only the Next/@next package family changed (12 lock records,
+including optional platform bindings). No unrelated pins or auth code changed.
+The essential incremental install changed five installed packages, ignored scripts
+and reused the existing A: environment; no clean install or forced peer override.
+Existing ESLint/legacy-plugin peer-range warnings remain compatibility warnings.
+
+Both web runtime and full `npm audit` returned **zero findings**, exit 0. Sequential
+Node 24 checks passed: **56 unit tests**, TypeScript noEmit and ESLint with zero
+warnings allowed. Three new SSR transport cases exercise actual NextRequest/Response
+cookie refresh, Supabase getUser validation, private/no-store caching and HTTPS
+Secure/SameSite policy. These use explicit auth fixtures, not live user sessions.
+The monitored unit run stayed above resource stop floors (minimum RAM about
+2.25 GiB, commit 4.18 GiB). Receipts are ignored under `.local/validation/next-patch`
+and `.local/validation/response-security/next-security-*`. Production/browser checks
+are recorded separately when run; these unit/audit results do not establish live
+deployment or exploitability of the earlier framework version in this app.
+
 ## API OpenTelemetry patch (2026-11-28, base 0bfbc4e)
 
 The maintainer's [GHSA-mf5v-w3w3-f6cg advisory](https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-mf5v-w3w3-f6cg)
