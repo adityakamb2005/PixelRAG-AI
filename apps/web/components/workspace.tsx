@@ -45,7 +45,9 @@ import { cn } from "@/lib/utils";
 import { rememberConversation, rememberedConversation } from "@/lib/conversation-location";
 import { ChatPanel } from "@/components/chat-panel";
 import { PdfViewer } from "@/components/pdf-viewer";
-type Pane = "library" | "chat" | "sources";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { desktopWorkspaceMatches, useDesktopWorkspace } from "@/lib/use-desktop-workspace";
+type Pane = "chat" | "sources";
 type Edit = {
   kind: "document" | "conversation";
   mode: "rename" | "delete";
@@ -103,6 +105,9 @@ export function Workspace({
   const [active, setActive] = useState<Conversation | null>(null);
   const [target, setTarget] = useState<SourceTarget | null>(null);
   const [pane, setPane] = useState<Pane>("chat");
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const closeLibrary = useCallback(() => setLibraryOpen(false), []);
+  const desktop = useDesktopWorkspace(closeLibrary);
   const [search, setSearch] = useState("");
   const [libraryTab, setLibraryTab] = useState<"documents" | "conversations">(
     "documents",
@@ -115,6 +120,7 @@ export function Workspace({
     key: string;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const libraryFocusRef = useRef<HTMLButtonElement>(null);
   const documentsRef = useRef(documents);
   useEffect(() => {
     documentsRef.current = documents;
@@ -269,6 +275,7 @@ export function Workspace({
     rememberConversation(chat?.id ?? null);
     setTarget((old) => chat?.scope_available && old && chat.document_ids.includes(old.documentId) ? old : null);
     setPane("chat");
+    closeLibrary();
   }
   async function action(label: string, task: () => Promise<void>) {
     if (busy) return;
@@ -403,114 +410,15 @@ export function Workspace({
   const filteredConversations = conversations.filter((chat) =>
     chat.title.toLowerCase().includes(search.toLowerCase()),
   );
-  return (
-    <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
-      <a
-        href="#chat"
-        className="sr-only z-50 focus:not-sr-only focus:absolute focus:bg-card focus:p-3"
-      >
-        Skip to conversation
-      </a>
-      <header className="flex h-16 shrink-0 items-center justify-between border-b bg-card px-5">
-        <Brand compact />
-        <div className="hidden items-center gap-2 text-xs text-muted-foreground md:flex">
-          <span className="size-1.5 rounded-full bg-success" />
-          Private workspace
-        </div>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleTheme}
-            aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
-          >
-            {theme === "dark" ? <Sun /> : <Moon />}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={signOut}
-            disabled={!!busy}
-            aria-label="Sign out"
-          >
-            <LogOut />
-          </Button>
-          <span
-            className="ml-2 grid size-8 place-items-center rounded-full border bg-muted text-xs font-semibold"
-            title={user.email}
-          >
-            {user.email?.slice(0, 2).toUpperCase() || "ME"}
-          </span>
-        </div>
-      </header>
-      <nav
-        className="flex shrink-0 gap-1 border-b bg-card p-2 xl:hidden"
-        aria-label="Workspace panels"
-      >
-        {(
-          [
-            ["library", Library, "Library"],
-            ["chat", MessageSquare, "Chat"],
-            ["sources", FileText, "Sources"],
-          ] as const
-        ).map(([name, Icon, label]) => (
-          <Button
-            key={name}
-            variant={pane === name ? "secondary" : "ghost"}
-            size="sm"
-            className="flex-1"
-            onClick={() => setPane(name)}
-            aria-current={pane === name ? "page" : undefined}
-          >
-            <Icon />
-            {label}
-          </Button>
-        ))}
-      </nav>
-      {error && (
-        <div
-          className="flex shrink-0 items-center gap-3 border-b border-destructive/20 bg-destructive/5 px-5 py-3 text-sm text-destructive"
-          role="alert"
-        >
-          <span className="flex-1">{error}</span>
-          {error.includes("session expired") && (
-            <Button variant="outline" size="sm" onClick={reauthenticate}>Sign in again</Button>
-          )}
-          {uploadFailure && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!!busy}
-              onClick={() => upload(uploadFailure.file, uploadFailure.key)}
-            >
-              Retry upload
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            onClick={() => setError("")}
-            aria-label="Dismiss error"
-          >
-            <X />
-          </Button>
-        </div>
-      )}
-      <div className="workspace-grid min-h-0 flex-1">
-        <aside
-          aria-label="Document library"
-          className={cn(
-            "workspace-pane min-h-0 flex-col border-r bg-card",
-            pane === "library" ? "flex" : "pane-hidden",
-          )}
-        >
+  const libraryContent = (
+    <>
           <div className="border-b p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-[.12em] text-muted-foreground">
                 Your workspace
               </h2>
               <Button
+                ref={libraryFocusRef}
                 variant="ghost"
                 size="icon"
                 className="size-7"
@@ -638,6 +546,7 @@ export function Workspace({
                         onClick={() => {
                           setTarget({ documentId: doc.id, page: 1 });
                           setPane("sources");
+                          closeLibrary();
                         }}
                       >
                         <span
@@ -866,7 +775,124 @@ export function Workspace({
               Select up to 10 ready documents to chat.
             </p>
           </div>
-        </aside>
+    </>
+  );
+  return (
+    <Sheet open={libraryOpen && !desktop} onOpenChange={setLibraryOpen}>
+    <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
+      <a
+        href="#chat"
+        className="sr-only z-50 focus:not-sr-only focus:absolute focus:bg-card focus:p-3"
+      >
+        Skip to conversation
+      </a>
+      <header className="flex h-16 shrink-0 items-center justify-between border-b bg-card px-5">
+        <Brand compact />
+        <div className="hidden items-center gap-2 text-xs text-muted-foreground md:flex">
+          <span className="size-1.5 rounded-full bg-success" />
+          Private workspace
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={toggleTheme}
+            aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
+          >
+            {theme === "dark" ? <Sun /> : <Moon />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={signOut}
+            disabled={!!busy}
+            aria-label="Sign out"
+          >
+            <LogOut />
+          </Button>
+          <span
+            className="ml-2 grid size-8 place-items-center rounded-full border bg-muted text-xs font-semibold"
+            title={user.email}
+          >
+            {user.email?.slice(0, 2).toUpperCase() || "ME"}
+          </span>
+        </div>
+      </header>
+      <nav
+        className="flex shrink-0 gap-1 border-b bg-card p-2 xl:hidden"
+        aria-label="Workspace panels"
+      >
+        <SheetTrigger asChild>
+          <Button variant={libraryOpen ? "secondary" : "ghost"} size="sm" className="flex-1">
+            <Library /> Library
+          </Button>
+        </SheetTrigger>
+        {(
+          [
+            ["chat", MessageSquare, "Chat"],
+            ["sources", FileText, "Sources"],
+          ] as const
+        ).map(([name, Icon, label]) => (
+          <Button
+            key={name}
+            variant={pane === name ? "secondary" : "ghost"}
+            size="sm"
+            className="flex-1"
+            onClick={() => setPane(name)}
+            aria-current={pane === name ? "page" : undefined}
+          >
+            <Icon />
+            {label}
+          </Button>
+        ))}
+      </nav>
+      {error && (
+        <div
+          className="flex shrink-0 items-center gap-3 border-b border-destructive/20 bg-destructive/5 px-5 py-3 text-sm text-destructive"
+          role="alert"
+        >
+          <span className="flex-1">{error}</span>
+          {error.includes("session expired") && (
+            <Button variant="outline" size="sm" onClick={reauthenticate}>Sign in again</Button>
+          )}
+          {uploadFailure && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!!busy}
+              onClick={() => upload(uploadFailure.file, uploadFailure.key)}
+            >
+              Retry upload
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            onClick={() => setError("")}
+            aria-label="Dismiss error"
+          >
+            <X />
+          </Button>
+        </div>
+      )}
+      <div className="workspace-grid min-h-0 flex-1">
+        {desktop ? (
+          <aside aria-label="Document library" className="workspace-pane flex min-h-0 flex-col border-r bg-card">
+            {libraryContent}
+          </aside>
+        ) : (
+          <SheetContent onCloseAutoFocus={(event) => {
+            if (desktopWorkspaceMatches()) {
+              event.preventDefault();
+              libraryFocusRef.current?.focus({ preventScroll: true });
+            }
+          }}>
+            <SheetTitle className="absolute left-4 top-5 text-sm font-semibold">Document library</SheetTitle>
+            <SheetDescription className="sr-only">Upload documents, choose a conversation, and manage your private library.</SheetDescription>
+            {libraryContent}
+          </SheetContent>
+        )}
         <section
           id="chat"
           aria-label="AI conversation"
@@ -955,7 +981,10 @@ export function Workspace({
                 variant="ghost"
                 size="sm"
                 className="mt-5 xl:hidden"
-                onClick={() => setPane("library")}
+                onClick={() => {
+                  if (desktop) libraryFocusRef.current?.focus();
+                  else setLibraryOpen(true);
+                }}
               >
                 Open your library
                 <ArrowUpRight />
@@ -1040,5 +1069,6 @@ export function Workspace({
         </DialogContent>
       </Dialog>
     </div>
+    </Sheet>
   );
 }

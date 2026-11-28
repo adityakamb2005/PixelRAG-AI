@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
@@ -41,9 +41,21 @@ const auth = {
     signOut: vi.fn().mockResolvedValue({ error: null }),
   },
 } as unknown as SupabaseClient;
+let desktop = true;
+const viewportListeners = new Set<() => void>();
+function setDesktop(value: boolean) {
+  desktop = value;
+  for (const listener of viewportListeners) listener();
+}
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
-  vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false }));
+  desktop = true;
+  viewportListeners.clear();
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    get matches() { return query === "(min-width: 1280px)" && desktop; },
+    addEventListener: (_: string, listener: () => void) => viewportListeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => viewportListeners.delete(listener),
+  })));
   vi.spyOn(ApiClient.prototype, "documents").mockResolvedValue({
     items: [doc],
     next_cursor: null,
@@ -59,6 +71,64 @@ const restoredChat: Conversation = {
   id: restoredId, title: "Restored conversation", document_ids: ["doc"], scope_available: true,
   created_at: doc.created_at, updated_at: doc.updated_at,
 };
+
+function workspace() {
+  return render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
+}
+
+it("opens a narrow library Sheet with trapped keyboard focus and Escape restoration", async () => {
+  desktop = false;
+  workspace();
+  const trigger = screen.getByRole("button", { name: "Library" });
+  expect(screen.queryByRole("complementary", { name: "Document library" })).not.toBeInTheDocument();
+  await userEvent.click(trigger);
+  const sheet = await screen.findByRole("dialog", { name: "Document library" });
+  await waitFor(() => expect(sheet).toContainElement(document.activeElement as HTMLElement));
+  within(sheet).getByRole("button", { name: "Close library" }).focus();
+  await userEvent.tab();
+  expect(sheet).toContainElement(document.activeElement as HTMLElement);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
+it("closes the library Sheet on document selection without losing the selected source", async () => {
+  desktop = false;
+  workspace();
+  await userEvent.click(screen.getByRole("button", { name: "Open your library" }));
+  const sheet = await screen.findByRole("dialog", { name: "Document library" });
+  await userEvent.click(await within(sheet).findByText(doc.title));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByText("Isolated source: doc")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Library" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Close library" }));
+  expect(screen.getByText("Isolated source: doc")).toBeInTheDocument();
+});
+
+it("preserves ready-document scope selection across Sheet close and reopen", async () => {
+  desktop = false;
+  workspace();
+  await userEvent.click(screen.getByRole("button", { name: "Library" }));
+  await userEvent.click(await screen.findByLabelText(`Include ${doc.title} in new chat`));
+  await userEvent.click(screen.getByRole("button", { name: "Close library" }));
+  await userEvent.click(screen.getByRole("button", { name: "Library" }));
+  expect(await screen.findByLabelText(`Include ${doc.title} in new chat`)).toBeChecked();
+  expect(screen.getByRole("button", { name: /^New conversation/ })).toBeEnabled();
+});
+
+it("closes the Sheet when desktop panes appear and transfers focus to the library", async () => {
+  desktop = false;
+  workspace();
+  await userEvent.click(screen.getByRole("button", { name: "Library" }));
+  await screen.findByRole("dialog", { name: "Document library" });
+  await act(async () => setDesktop(true));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("complementary", { name: "Document library" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh library" })).toHaveFocus());
+  await act(async () => setDesktop(false));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
 
 it("restores an authorized conversation outside the first list page after reload", async () => {
   window.history.replaceState(null, "", `/?view=notes&conversation=${restoredId}#sources`);
