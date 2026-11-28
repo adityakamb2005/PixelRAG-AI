@@ -6,6 +6,25 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## API HTTP exception privacy (2026-11-28)
+
+The public API now bounds unexpected HTTP failure propagation outside its CORS/body
+middleware. Before headers it returns the existing safe retryable 500 envelope and
+retains approved-origin CORS policy through one shared origin predicate. After
+headers, or if sending that error fails, only a constant sanitized exception can
+reach Uvicorn; private causes are suppressed. Observed disconnects receive no
+fallback, cancellation propagates, and expected auth/validation/DB handlers remain.
+No HTTP contract, ownership, dependency or schema changed.
+
+Targeted related suites passed **85** tests; the full API suite passed **205**,
+zero failures/skips/warnings, exit 0 (5.31 s). An existing worker test used an
+ordinary exception as a shutdown fixture; maintenance resilience correctly catches
+that now. The fixture uses cancellation instead, preserving its proxy/redirect and
+resource-cleanup assertions. This corrected the initial targeted 84-pass/one-failure
+run. The final monitor did not abort; receipt
+`.local/validation/response-security/api-sprint-final.json`. These are isolated
+HTTP/worker tests, not live deployed authorization or inference evidence.
+
 ## Worker event and startup privacy (2026-11-28)
 
 The worker entrypoint configures a dedicated JSON handler instead of promoting the

@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException
 from .auth import JWTVerifier
 from .config import Settings
 from .errors import APIError
+from .failure_boundary import APIFailureBoundary, origin_is_allowed
 from .gateways import AI, Storage
 from .models import (
     Accepted,
@@ -57,9 +58,7 @@ class RuntimeCORSMiddleware(CORSMiddleware):
         self.settings = settings
 
     def is_allowed_origin(self, origin: str) -> bool:
-        return origin in {
-            value.strip() for value in self.settings().cors_origins.split(",")
-        }
+        return origin_is_allowed(origin, self.settings().cors_origins)
 
 
 class BodyLimit:
@@ -185,6 +184,10 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
         expose_headers=["Retry-After"],
+    )
+    api.add_middleware(
+        APIFailureBoundary,
+        allowed_origin=lambda origin: origin_is_allowed(origin, api.state.resources["config"].cors_origins),
     )
     @api.exception_handler(APIError)
     async def api_error(request, error):

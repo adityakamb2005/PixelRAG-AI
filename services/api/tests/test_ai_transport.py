@@ -1,4 +1,5 @@
 """Internal transport isolation only; no live GPU/provider or database calls."""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -28,12 +29,12 @@ async def test_service_clients_ignore_environment_proxy_routes(settings, monkeyp
         async with app.router.lifespan_context(app):
             assert app.state.resources["ai"].client is clients[0]
     else:
-        class StopProbe(Exception):
-            pass
-        queue = MagicMock(recover_messages=AsyncMock(side_effect=StopProbe))
+        # Recovery failures are now retried independently; cancellation remains
+        # the intentional shutdown signal and must still close both resources.
+        queue = MagicMock(recover_messages=AsyncMock(side_effect=asyncio.CancelledError))
         monkeypatch.setattr(worker, "Settings", lambda: settings)
         monkeypatch.setattr(worker, "Queue", lambda *_: queue)
-        with pytest.raises(StopProbe):
+        with pytest.raises(asyncio.CancelledError):
             await worker.run()
     assert len(clients) == 1
     assert clients[0].trust_env is False and clients[0].follow_redirects is False
