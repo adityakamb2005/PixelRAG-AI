@@ -45,8 +45,9 @@ import { cn } from "@/lib/utils";
 import { rememberConversation, rememberedConversation } from "@/lib/conversation-location";
 import { ChatPanel } from "@/components/chat-panel";
 import { PdfViewer } from "@/components/pdf-viewer";
+import { PaneSeparator, useWorkspaceWidths } from "@/components/workspace-resize";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { desktopWorkspaceMatches, useDesktopWorkspace } from "@/lib/use-desktop-workspace";
+import { useDesktopWorkspace } from "@/lib/use-desktop-workspace";
 type Pane = "chat" | "sources";
 type Edit = {
   kind: "document" | "conversation";
@@ -107,7 +108,9 @@ export function Workspace({
   const [pane, setPane] = useState<Pane>("chat");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const closeLibrary = useCallback(() => setLibraryOpen(false), []);
-  const desktop = useDesktopWorkspace(closeLibrary);
+  const layoutContainer = useRef<HTMLDivElement>(null);
+  const widths = useWorkspaceWidths(layoutContainer, closeLibrary);
+  const desktop = useDesktopWorkspace(closeLibrary) && widths.fits;
   const [search, setSearch] = useState("");
   const [libraryTab, setLibraryTab] = useState<"documents" | "conversations">(
     "documents",
@@ -819,7 +822,7 @@ export function Workspace({
         </div>
       </header>
       <nav
-        className="flex shrink-0 gap-1 border-b bg-card p-2 xl:hidden"
+        className={cn("flex shrink-0 gap-1 border-b bg-card p-2", desktop && "hidden")}
         aria-label="Workspace panels"
       >
         <SheetTrigger asChild>
@@ -876,14 +879,19 @@ export function Workspace({
           </Button>
         </div>
       )}
-      <div className="workspace-grid min-h-0 flex-1">
+      <div
+        ref={layoutContainer}
+        className="workspace-grid min-h-0 flex-1"
+        data-layout={desktop ? "desktop" : "tabs"}
+        style={desktop ? { gridTemplateColumns: `${widths.library}px 8px minmax(360px, 1fr) 8px ${widths.sources}px` } : undefined}
+      >
         {desktop ? (
-          <aside aria-label="Document library" className="workspace-pane flex min-h-0 flex-col border-r bg-card">
+          <aside id="document-library" aria-label="Document library" className="workspace-pane flex min-h-0 flex-col border-r bg-card">
             {libraryContent}
           </aside>
         ) : (
           <SheetContent onCloseAutoFocus={(event) => {
-            if (desktopWorkspaceMatches()) {
+            if (layoutContainer.current?.dataset.layout === "desktop") {
               event.preventDefault();
               libraryFocusRef.current?.focus({ preventScroll: true });
             }
@@ -893,6 +901,8 @@ export function Workspace({
             {libraryContent}
           </SheetContent>
         )}
+        {desktop && <PaneSeparator pane="library" value={widths.library} minimum={200} maximum={widths.libraryMax}
+          onResize={(value) => widths.resize("library", value)} />}
         <section
           id="chat"
           aria-label="AI conversation"
@@ -980,7 +990,7 @@ export function Workspace({
               <Button
                 variant="ghost"
                 size="sm"
-                className="mt-5 xl:hidden"
+                className={cn("mt-5", desktop && "hidden")}
                 onClick={() => {
                   if (desktop) libraryFocusRef.current?.focus();
                   else setLibraryOpen(true);
@@ -992,7 +1002,10 @@ export function Workspace({
             </div>
           )}
         </section>
+        {desktop && <PaneSeparator pane="sources" value={widths.sources} minimum={400} maximum={widths.sourcesMax}
+          onResize={(value) => widths.resize("sources", value)} />}
         <section
+          id="sources"
           aria-label="Source viewer"
           className={cn(
             "workspace-pane min-h-0 min-w-0 flex-col border-l bg-muted/70",

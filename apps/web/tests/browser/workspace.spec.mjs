@@ -98,7 +98,12 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   await authenticate(context);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Library", exact: true }).click();
+  const library = page.getByRole("button", { name: "Library", exact: true });
+  await library.click();
+  await expect(page.getByRole("dialog", { name: "Document library" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(library).toBeFocused();
+  await library.click();
   await page.getByRole("button", { name: "Chats", exact: true }).click();
   await page
     .getByRole("button", { name: "Browser fixture conversation", exact: true })
@@ -130,6 +135,54 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   await page.getByRole("button", { name: "Back to chat" }).click();
   await expect(page.getByLabel("Ask about your documents")).toBeVisible();
   await expect(page.getByLabel("Ask about your documents")).toBeFocused();
+});
+
+test("desktop resizing has 44px pointer targets, keyboard bounds and persisted widths", async ({ page, context }) => {
+  await authenticate(context);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Upload PDF", exact: true })).toBeVisible();
+  const library = page.getByRole("separator", { name: "Resize document library" });
+  const sources = page.getByRole("separator", { name: "Resize source viewer" });
+  const expected = [];
+  for (const [separator, delta, edge] of [[library, 24, "left"], [sources, -16, "right"]]) {
+    const target = await separator.locator("[data-resize-hit]").boundingBox();
+    const gutter = await separator.boundingBox();
+    expect(target.width).toBeGreaterThanOrEqual(44);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+    expect(gutter.width).toBe(8);
+    // The expanded target occupies blank header padding, not another control.
+    for (const button of await page.getByRole("button").all()) {
+      const box = await button.boundingBox();
+      if (!box) continue;
+      const overlap = Math.min(target.x + target.width, box.x + box.width) > Math.max(target.x, box.x) &&
+        Math.min(target.y + target.height, box.y + box.height) > Math.max(target.y, box.y);
+      expect(overlap).toBe(false);
+    }
+    const before = Number(await separator.getAttribute("aria-valuenow"));
+    const x = edge === "left" ? target.x + 2 : target.x + target.width - 2;
+    expect(edge === "left" ? x < gutter.x : x > gutter.x + gutter.width).toBe(true);
+    await page.mouse.move(x, target.y + target.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + delta, target.y + target.height / 2);
+    await page.mouse.up();
+    const value = before + (edge === "left" ? delta : -delta);
+    await expect(separator).toHaveAttribute("aria-valuenow", String(value));
+    expected.push(value);
+  }
+  await page.reload();
+  await expect(library).toHaveAttribute("aria-valuenow", String(expected[0]));
+  await expect(sources).toHaveAttribute("aria-valuenow", String(expected[1]));
+  await library.focus();
+  await page.keyboard.press("Home");
+  await expect(library).toHaveAttribute("aria-valuenow", "200");
+  await page.keyboard.press("End");
+  await expect(library).toHaveAttribute("aria-valuenow", "320");
+  await sources.focus();
+  await page.keyboard.press("Home");
+  await expect(sources).toHaveAttribute("aria-valuenow", "400");
+  expect(await page.getByRole("region", { name: "AI conversation" }).evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(360);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 test("tablet restores a conversation and its scoped citation without horizontal workspace scrolling", async ({ page, context }) => {
   await authenticate(context);

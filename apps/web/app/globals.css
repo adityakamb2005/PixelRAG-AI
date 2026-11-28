@@ -129,6 +129,12 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: 244px minmax(360px, 1fr) minmax(400px, 43%);
 }
+.workspace-grid[data-layout="tabs"] {
+  display: flex;
+}
+.workspace-grid[data-layout="tabs"] .pane-hidden {
+  display: none;
+}
 .pane-hidden {
   display: none;
 }

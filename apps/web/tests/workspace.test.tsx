@@ -51,6 +51,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   desktop = true;
   viewportListeners.clear();
+  localStorage.removeItem("pixelrag-pane-widths");
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
     get matches() { return query === "(min-width: 1280px)" && desktop; },
     addEventListener: (_: string, listener: () => void) => viewportListeners.add(listener),
@@ -128,6 +129,25 @@ it("closes the Sheet when desktop panes appear and transfers focus to the librar
   await waitFor(() => expect(screen.getByRole("button", { name: "Refresh library" })).toHaveFocus());
   await act(async () => setDesktop(false));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("uses tabbed navigation when the available container cannot fit all minimum panes", async () => {
+  let resize!: ResizeObserverCallback;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  workspace();
+  expect(screen.getAllByRole("separator")).toHaveLength(2);
+  await act(async () => resize([{ contentRect: { width: 900 } } as ResizeObserverEntry], {} as ResizeObserver));
+  expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+  expect(screen.queryByRole("complementary", { name: "Document library" })).not.toBeInTheDocument();
+  const trigger = screen.getByRole("button", { name: "Library" });
+  await userEvent.click(trigger);
+  expect(await screen.findByRole("dialog", { name: "Document library" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
 });
 
 it("restores an authorized conversation outside the first list page after reload", async () => {
