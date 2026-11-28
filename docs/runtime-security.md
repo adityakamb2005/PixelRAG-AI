@@ -6,6 +6,24 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## Worker event and startup privacy (2026-11-28)
+
+The worker entrypoint configures a dedicated JSON handler instead of promoting the
+root logger to INFO. Known job/maintenance/fatal events retain canonical job IDs,
+allowlisted stages/codes and finite nonnegative durations. Raw message arguments,
+exception/stack text, unknown fields and invalid metadata cannot enter the output.
+Output-stream failure emits only a constant diagnostic. Root/HTTPX/httpcore logger
+levels remain unchanged. Unexpected startup/run failures emit `WORKER_FAILED` and
+exit 1 without a raw top-level traceback; interruption/cancellation exits 130.
+
+Final worker logging/maintenance/reliability validation: **56 passed**, zero skips
+or warnings, exit 0. Twenty-three cases exercise actual handler output and the
+entrypoint without credentials, services or a real worker. One initial hostile
+fixture triggered pytest's unrelated message formatter; the test was corrected to
+exercise the configured handler, with separate logger/propagation checks retained.
+The final monitored run did not abort; receipt
+`.local/validation/response-security/worker-safe-logging-final.json`.
+
 ## Private HTTP event redaction (2026-11-28)
 
 AI requests now emit one JSON completion event with a generated request ID,

@@ -14,6 +14,7 @@ from .config import Settings
 from .errors import APIError, missing
 from .gateways import AI, Storage
 from .repository import encoded
+from .worker_logging import configure_worker_logging
 
 log = logging.getLogger("pixelrag_worker")
 
@@ -514,6 +515,17 @@ async def run():
             await pool.close()
 
 
+def main() -> int:
+    configure_worker_logging()
+    try:
+        asyncio.run(run())
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        return 130
+    except Exception:
+        log.error("worker_failed", extra={"stage": "runtime", "safe_code": "WORKER_FAILED"})
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    asyncio.run(run())
+    raise SystemExit(main()) from None
