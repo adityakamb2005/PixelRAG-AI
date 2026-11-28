@@ -6,6 +6,31 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## Private HTTP event redaction (2026-11-28)
+
+AI requests now emit one JSON completion event with a generated request ID,
+allowlisted operation/method, HTTP status, outcome and duration. Raw paths, query
+strings, headers, incoming correlation IDs, documents, prompts and provider replies
+are excluded. Error envelopes and body-limit rejections share the generated ID.
+Only the dedicated logger is configured; HTTPX/root debug logging is not enabled.
+
+Unhandled exceptions before response start return the existing safe 500 envelope
+instead of reaching Uvicorn as a private traceback. Failures after response start,
+including failure while sending the fallback error, propagate only a constant
+sanitized exception with the original exception chain suppressed. Cancellation
+still propagates; disconnects and response completion are distinct outcomes. This
+does not change authentication, source provenance, payload limits or model behavior.
+
+The final complete AI run passed **589 tests, two existing Windows symlink skips**,
+with two existing Starlette/FAISS deprecation warnings (61.57 s pytest, exit 0).
+Twelve new telemetry cases cover real ASGI/error/authorization/limit behavior and
+formatted traceback privacy; no inference is claimed. Earlier targeted telemetry
+and limit tests passed 49 before the final fallback-send regression; counts overlap.
+The monitored complete run had minimum RAM about 3.52 GiB and commit 4.48 GiB,
+without a stop. Receipt: `.local/validation/response-security/sprint-ai-observability-full.json`.
+Deployment collectors, provider access and genuine application grounding remain
+separate gates.
+
 ## Next.js security patch (2026-11-28, base b85f224)
 
 The [maintainer security release](https://nextjs.org/blog/november-2026-security-release)

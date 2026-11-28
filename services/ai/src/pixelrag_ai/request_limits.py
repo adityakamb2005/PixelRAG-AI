@@ -98,7 +98,7 @@ class PrivateRequestBodyLimit:
             response_started = replaced = True
             await JSONResponse(status_code=error.status, content={"error": {
                 "code": error.code, "message": error.message,
-                "request_id": str(uuid4()), "retryable": False,
+                "request_id": scope.get("state", {}).get("request_id") or str(uuid4()), "retryable": False,
             }})(scope, receive, send)
 
         try:
