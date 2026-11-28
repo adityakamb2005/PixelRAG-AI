@@ -187,3 +187,54 @@ status for artifacts only. Official CUDA wheel metadata was rechecked against al
 model loading/embeddings, L4 memory/latency and hosted VLM generation remain unrun.
 See [the current audit](implementation-status.md) and
 [exact first-test commands](cloud-gpu.md) for remaining requirements.
+
+## GPU dependency review and V3 gates, 2026-11-28
+
+Production and historical Colab profiles remain unchanged. This source/advisory
+review identifies candidates for a separate compatibility experiment; it does not
+authorize deployment or claim that either candidate runs the pinned Qwen models.
+
+| Dependency | Existing profile | Smallest reviewed candidate and evidence |
+| --- | --- | --- |
+| Torch | Production 2.9.1+cu129; Colab system 2.11.0+cu130 | **2.13.0**. The [weights-only checkpoint advisory](https://github.com/pytorch/pytorch/security/advisories/GHSA-63cw-57p8-fm3p) fixes the older loader issue in 2.10.0, but the [JIT advisory](https://github.com/advisories/GHSA-rrmf-rvhw-rf47) includes versions through 2.12.1 and lists 2.13.0 as patched. Merely moving to 2.10/2.11 does not clear the current records. |
+| torchvision/CUDA | Production 0.24.1/cu129; Colab 0.26.0/cu130 | The [official pairing table](https://github.com/pytorch/vision#installation) pairs Torch 2.13 with torchvision **0.28** and permits Python 3.12/3.13. [Published 2.13.0 installation choices](https://pytorch.org/get-started/previous-versions/#v2130) pair **0.28.0** and offer cu126/cu130/cu132, not the existing cu129 selection. A new CUDA/driver/base-image review is required before selecting a wheel profile. |
+| Transformers | 4.57.1 in both reviewed locks | **5.10.0**, a candidate rather than an in-place patch. Published fixes include [5.3.0 attention-kernel loading](https://github.com/advisories/GHSA-29pf-2h5f-8g72), [5.5.0 LightGlue initialization](https://github.com/advisories/GHSA-fgcw-684q-jj6r), and [5.10.0 chat-template path traversal](https://github.com/advisories/GHSA-xrqw-3rrv-vx5w). The [custom-generation advisory](https://github.com/advisories/GHSA-x9r9-c232-4q39) lists an affected interval through 5.8.1 and no explicit patched-version field; that omission is not a general safety guarantee. |
+
+A focused public OSV batch queried 12 direct package/version pairs using the
+existing audit functions. Torch 2.9.1+cu129/2.10.0/2.11.0/2.12.1 and Transformers
+4.57.1/5.3.0/5.5.0 returned advisory IDs. Torch 2.13.0/2.15.0 and Transformers
+5.10.0/5.11.0/5.16.1 returned none at this check. IDs can be aliases; these results
+are neither a full transitive-profile audit nor proof of runtime compatibility or
+wheel availability. An empty query result alone does not establish that a queried
+version exists; candidate wheel choices must also match the official release table.
+No packages, wheels or weights were installed/downloaded, no locks regenerated,
+and no inference or new GPU accuracy measurement was performed for this review.
+
+The [tagged Transformers 5.10 Qwen implementation](https://github.com/huggingface/transformers/blob/v5.10.0/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
+still defines `Qwen3VLForConditionalGeneration`, its `.model` wrapper and
+`last_hidden_state` output used by the adapter. This is source-level continuity,
+not an executed import/processor/forward test. Its [dependency table](https://github.com/huggingface/transformers/blob/v5.10.0/src/transformers/dependency_versions_table.py)
+requires `huggingface-hub>=1.5.0,<2.0`, incompatible with the existing **0.36.2**
+GPU/Colab pin. The profile compilers deliberately retain production constraints;
+changing only `transformers` would therefore be insufficient. A future isolated,
+hash-pinned candidate must review Hub/cache behavior and all transitive changes,
+Qwen processor inputs, last-token pooling, dtype, SDPA and the pinned upstream
+cuDNN/Conv3d branch. Production Python 3.12/BF16 and Colab Python 3.13/FP16 remain
+distinct acceptance targets, with the original embedding and generation revisions.
+
+Before a genuine V3 run:
+
+1. Retain the current dependency-lock checksum and fail-closed runtime checks.
+   `colab_t4.preflight` requires the reviewed Torch 2.11/torchvision 0.26 pair;
+   `colab_vlm.run` requires Transformers 4.57.1. Do not bypass either check or
+   relabel a new dependency stack as the existing experiment profile.
+2. Verify the private report pair and actual rank-one image/PDF/page hashes through
+   `select_source`; never select a page from relevance labels. Verify the generation
+   snapshot manifest and enough free T4 memory before loading weights.
+3. Compare full-page 1 MP and 2 MP with the same V3 prompt, query, model and
+   512-token budget. An optional crop must be explicitly manual, retain original
+   page/bounding-box/pixel/encoder provenance and stay separate from retrieval scores.
+4. Export each immutable report, including failed/truncated outputs, and independently
+   inspect node/root/left-right relationships and uncertainty. Preserve the genuine
+   failed V2 answer. Experiment citation IDs are not authenticated application
+   citations; V3 accuracy and the application-to-GPU-to-VLM milestone remain unverified.
