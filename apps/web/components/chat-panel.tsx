@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import {
   ArrowUp,
+  ArrowDown,
   ArrowUpRight,
   FileText,
   Loader2,
@@ -47,6 +48,7 @@ export function ChatPanel({
     uncertain: boolean;
   } | null>(null);
   const [scopeBlocked, setScopeBlocked] = useState(false);
+  const [newMessages, setNewMessages] = useState(false);
   const scopeAvailable = conversation.scope_available && !scopeBlocked;
   const scroll = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
@@ -54,6 +56,13 @@ export function ChatPanel({
   const shouldFollow = useRef(true);
   const loadedPages = useRef(1);
   const historyVersion = useRef(0);
+  const observedMessages = useRef(new Map<string, Message["status"]>());
+  const observeMessages = useCallback((items: Message[], historyOnly = false) => {
+    const arrived = items.some((item) => item.role === "assistant" && item.status !== "pending" &&
+      observedMessages.current.get(item.id) !== item.status);
+    if (arrived && !historyOnly && !shouldFollow.current) setNewMessages(true);
+    for (const item of items) observedMessages.current.set(item.id, item.status);
+  }, []);
   const refresh = useCallback(async (shouldApply: () => boolean = () => true) => {
     const version = ++historyVersion.current;
     const items: Message[] = [];
@@ -66,11 +75,12 @@ export function ChatPanel({
       if (!next) break;
     }
     if (alive.current && version === historyVersion.current && shouldApply()) {
+      observeMessages(items);
       setMessages(items);
       setCursor(next);
       setHistoryReady(true);
     }
-  }, [api, conversation.id]);
+  }, [api, conversation.id, observeMessages]);
   useEffect(() => {
     alive.current = true;
     refresh()
@@ -115,10 +125,10 @@ export function ChatPanel({
     setPending(true);
     setError("");
     setSubmitted(content);
-    shouldFollow.current = true;
     try {
       const result = await api.ask(conversation.id, content, key);
       if (!alive.current) return;
+      observeMessages([result.user_message, result.assistant_message]);
       setMessages((items) => {
         const ids = new Set([
           result.user_message.id,
@@ -178,6 +188,7 @@ export function ChatPanel({
       const result = await api.messages(conversation.id, cursor);
       if (alive.current && version === historyVersion.current) {
         loadedPages.current++;
+        observeMessages(result.items, true);
         setMessages((items) => [
           ...items,
           ...result.items.filter(
@@ -207,13 +218,16 @@ export function ChatPanel({
     <>
       <div
         ref={scroll}
+        tabIndex={-1}
         onScroll={() => {
-          if (scroll.current)
+          if (scroll.current) {
             shouldFollow.current =
               scroll.current.scrollHeight -
                 scroll.current.scrollTop -
                 scroll.current.clientHeight <
               100;
+            if (shouldFollow.current) setNewMessages(false);
+          }
         }}
         className="min-h-0 flex-1 overflow-auto px-5 py-7 md:px-8"
         aria-label="Message history"
@@ -386,6 +400,25 @@ export function ChatPanel({
           )}
         </div>
       </div>
+      {newMessages && (
+        <div className="flex shrink-0 justify-center px-5 pb-2" role="status">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Show new messages"
+            onClick={() => {
+              shouldFollow.current = true;
+              setNewMessages(false);
+              if (scroll.current) {
+                scroll.current.scrollTop = scroll.current.scrollHeight;
+                scroll.current.focus({ preventScroll: true });
+              }
+            }}
+          >
+            <ArrowDown /> New messages
+          </Button>
+        </div>
+      )}
       <div className="shrink-0 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2 md:px-8">
         {!scopeAvailable && (
           <p

@@ -41,6 +41,70 @@ function fixture() {
   };
   return { methods, api: methods as unknown as ApiClient };
 }
+
+function historyPosition(top: number) {
+  const history = screen.getByLabelText("Message history");
+  Object.defineProperties(history, {
+    scrollHeight: { configurable: true, value: 1000 },
+    clientHeight: { configurable: true, value: 300 },
+    scrollTop: { configurable: true, writable: true, value: top },
+  });
+  fireEvent.scroll(history);
+  return history;
+}
+
+it.each(["button", "scroll"])("preserves reading position and exposes a new-answer affordance until dismissed by %s", async (action) => {
+  const { methods, api } = fixture();
+  let finish!: (value: unknown) => void;
+  methods.ask.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={vi.fn()} onUnauthorized={vi.fn()} />);
+  await screen.findByText("Start with a question.");
+  await userEvent.type(screen.getByLabelText("Ask about your documents"), "Explain");
+  const beforeSend = action === "button" ? historyPosition(100) : null;
+  await userEvent.click(screen.getByRole("button", { name: "Send question" }));
+  const history = beforeSend ?? historyPosition(100);
+  expect(history.scrollTop).toBe(100);
+  const focused = document.activeElement;
+  await act(async () => { finish({ user_message: message("user"), assistant_message: message("assistant") }); });
+  const notice = await screen.findByRole("button", { name: "Show new messages" });
+  expect(history.scrollTop).toBe(100);
+  expect(document.activeElement).toBe(focused);
+  if (action === "button") {
+    await userEvent.click(notice);
+    expect(history.scrollTop).toBe(1000);
+    expect(history).toHaveFocus();
+  } else {
+    history.scrollTop = 700;
+    fireEvent.scroll(history);
+  }
+  expect(screen.queryByRole("button", { name: "Show new messages" })).not.toBeInTheDocument();
+});
+
+it("follows new answers only when already near the end of the history", async () => {
+  const { methods, api } = fixture();
+  methods.ask.mockResolvedValue({ user_message: message("user"), assistant_message: message("assistant") });
+  render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={vi.fn()} onUnauthorized={vi.fn()} />);
+  await screen.findByText("Start with a question.");
+  const history = historyPosition(700);
+  await userEvent.type(screen.getByLabelText("Ask about your documents"), "Explain");
+  await userEvent.click(screen.getByRole("button", { name: "Send question" }));
+  await screen.findByText("The page shows a rotation.");
+  expect(history.scrollTop).toBe(1000);
+  expect(screen.queryByRole("button", { name: "Show new messages" })).not.toBeInTheDocument();
+});
+
+it("does not report explicitly loaded history as a newly arrived answer", async () => {
+  const { methods, api } = fixture();
+  methods.messages.mockResolvedValueOnce({ items: [message("assistant")], next_cursor: "older-page" })
+    .mockResolvedValueOnce({ items: [message("assistant", { id: "older", content: "Earlier answer." })], next_cursor: null });
+  render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={vi.fn()} onUnauthorized={vi.fn()} />);
+  await screen.findByText("The page shows a rotation.");
+  const history = historyPosition(100);
+  await userEvent.click(screen.getByRole("button", { name: "Load more messages" }));
+  await screen.findByText("Earlier answer.");
+  expect(history.scrollTop).toBe(100);
+  expect(screen.queryByRole("button", { name: "Show new messages" })).not.toBeInTheDocument();
+});
 it("navigates to the actual cited page ID and 1-based page number", async () => {
   const { methods, api } = fixture();
   const onCitation = vi.fn();
@@ -245,12 +309,15 @@ it("preserves loaded history pages and polls a pending message beyond the first 
       fireEvent.click(screen.getByRole("button", { name: "Load more messages" }));
     });
     expect(screen.getByText("Preparing your answer…")).toBeInTheDocument();
+    const history = historyPosition(100);
     await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
     expect(screen.getByText("First history page")).toBeInTheDocument();
     expect(screen.getByText("Later page answer completed")).toBeInTheDocument();
     expect(screen.queryByText("Preparing your answer…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more messages" })).not.toBeInTheDocument();
     expect(methods.messages.mock.calls.filter(([, cursor]) => cursor === "later")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Show new messages" })).toBeInTheDocument();
+    expect(history.scrollTop).toBe(100);
   } finally {
     vi.useRealTimers();
   }
