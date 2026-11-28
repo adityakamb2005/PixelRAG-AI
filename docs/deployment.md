@@ -112,12 +112,14 @@ when recovering an uncertain outcome; inspect document/job state before another 
 
 Run the opt-in [two-user live security probes](../tests/integration/README.md), then
 the [real AVL evaluation](../evaluation/README.md). A ready owned PDF/page and two
-real user access tokens are required. No permitted PDF was found in the repository,
-attachments, or under matching Trees filenames in Downloads/Documents during this
-inspection. Supply a permitted PDF plus annotated expected pages privately before
-the evaluation. Include LL/RR/LR/RL, balance factors, B-Tree insertion and heap
-questions only where that content actually occurs. Record actual latency, source
-pages and human citation/answer checks. No benchmark or real retrieval result exists yet.
+real user access tokens are required. Keep the permitted PDF and relevance labels
+private. Include LL/RR/LR/RL, balance factors, B-Tree insertion and heap questions
+only where that content actually occurs. The permitted original Advanced Trees
+PDF and its 20 rendered pages have been hash-verified locally, and the
+isolated free-T4 experiment retrieved LL page 7 at rank one. Follow the current
+[application runbook](application-e2e.md) and [recorded evidence](implementation-status.md);
+actual hosted application answers/clicked citations remain unverified. Record measured
+source/answer results.
 
 ## Hosting configuration
 
@@ -144,8 +146,8 @@ Authorization and signed-URL capture in proxies/error monitors. Collector integr
 is hosting-specific and remains unconfigured; no monitoring account is inferred.
 
 Set shared ingress/IP rate limits and provider spend caps before public access.
-Test backups and restoration for database and private objects, including manifest/index
-integrity. The worker reconciles interrupted work, but full orphan-object/account
+Follow the [operations and restore procedure](operations.md), including separate
+private object backups and manifest/index integrity. The worker reconciles interrupted work, but full orphan-object/account
 cleanup still needs implementation and a tested schedule. Do not delete objects based
 only on an old listing: active builds, immutable versions and delayed remote writes
 must be accounted for. Treat that reconciliation as an open release gate.

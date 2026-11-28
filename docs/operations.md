@@ -1,0 +1,89 @@
+# Operations and recovery
+
+Prepared 2026-11-28. These procedures are release requirements, not evidence that
+backups, a restore, monitoring or a deployed GPU service have run. Keep the INR 0
+budget; do not assume a paid backup feature or provision a new project automatically.
+
+## Liveness, readiness and alerts
+
+- API `/healthz` and private AI `/healthz` report process liveness only. They do
+  not establish DB, Storage, model, GPU or hosted-provider readiness. Preserve the
+  canonical HTTP contract instead of treating a liveness reply as an admission gate.
+- On the intended target, separately verify DB/schema/RLS/private buckets with the
+  read-only verifier, authenticated two-user operations and the real application
+  runbook. Model-file/dependency preflight is necessary but cannot replace a real
+  embedding/query/provider call. Do not consume queued jobs against an unready AI.
+- Collect queue age, expired leases, attempt/failure counts and deleting-document
+  age from trusted monitoring with read-only DB access. Alert on repeated safe
+  maintenance failure codes, stalled jobs, 5xx, provider deadlines and GPU OOM.
+  Hosting collectors/alert delivery still require target-specific setup and testing.
+- Keep AI/worker ingress private, HTTPS at the public proxy, exact CORS/Auth
+  redirects, owner/IP rate limits and reviewed outbound DB/JWKS/Storage/VLM hosts.
+  Compose's network is not an egress allowlist; configure that boundary at the host.
+
+## Private logging
+
+Keep both supplied Uvicorn commands' `--no-access-log`. Never enable raw URI,
+request/response body, Authorization, cookie, signed URL, document or provider text
+capture at a proxy or collector. Do not enable HTTPX/SDK debug logging globally.
+
+AI HTTP events use generated request IDs, finite operation/method names, status,
+outcome and duration. They never copy incoming correlation IDs, raw paths, query
+strings, headers or bodies. Error envelopes share that request ID; a request can
+be correlated without disclosing its question. A private completion event proves
+an HTTP outcome, not that a generated answer is grounded. Retain only the approved
+safe fields; restrict log access/retention and test failure/disconnect redaction.
+
+The worker emits allowlisted job, lease, maintenance and fatal events as JSON, with
+canonical job IDs, stage, safe code and finite duration when available. Its logger
+does not enable root/HTTPX INFO output or render arbitrary message arguments and
+tracebacks. `WORKER_FAILED` plus exit 1 means startup/runtime failed; exit 130 means
+interruption/cancellation. Alert on repeated maintenance failures even while jobs
+continue to be processed; their recovery work remains outstanding.
+
+## Backup contents and consistency
+
+Supabase [database backups](https://supabase.com/docs/guides/platform/backups)
+exclude Storage object bytes. Free projects should use reviewed manual exports;
+automatic backups/PITR must not be assumed available. Follow the current official
+[CLI backup/restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
+for platform-managed roles/schemas and separately exported settings. No backup
+command or remote operation was executed for this runbook.
+
+For a future authorized rehearsal:
+
+1. Record the Git revision, migration state, model/profile pins and backup time.
+   Pause incoming writes and the worker through the intended operational controls;
+   preserve durable jobs. A client timeout is not proof that a remote write stopped.
+2. Export the application DB, required Auth identities/relationships and reviewed
+   role/grant/RLS customizations. Export all three private buckets' actual objects:
+   `documents`, `page-images`, `retrieval-artifacts`. Preserve exact keys, sizes and
+   SHA-256 values; retain index manifests and the original PDF/page mapping.
+3. Use an encrypted private A: destination for controllable local writes. Keep
+   credential files separate from exports; never put secrets in command arguments,
+   logs, Git or this runbook. Retain an authorized encrypted copy outside the host.
+4. Reconcile the object inventory against the database/manifest references and
+   record missing/late objects. Do not label separately taken DB/object snapshots
+   atomic. Do not delete apparent orphans while builds, retries or delayed writes
+   can still reference/recreate their shared page keys.
+
+## Restore acceptance
+
+Restore only into an explicitly authorized isolated target, with API ingress and
+workers disabled until validation completes. Review platform-schema handling and
+role grants before applying the export; do not blindly rerun successful migrations
+or drop existing data. DB restore does not recreate Auth/provider/network settings
+or restore deleted object bytes by itself.
+
+Verify owner relationships, schema/grants/RLS, private bucket permissions and actual
+object hashes before allowing reads. Load only trusted generated FAISS artifacts;
+verify manifest, vector and page-image checksums and the original page numbers.
+Run two-user authorization, source signing/expiry, conversation/citation history and
+restart/reclaim/deletion probes. Start exactly one worker only after genuine private
+AI readiness. Record observed restore time/data loss and failures; until a rehearsal
+passes, RTO/RPO and restore capability are unverified.
+
+Full orphan/account deletion remains a release gate. Existing page keys are shared
+across retries, and an in-flight build may commit late. A durable tombstone/fence
+and an authorized account-write freeze are needed before destructive account-wide
+cleanup; deleting Auth rows alone conflicts with the intentional RESTRICT FKs.
