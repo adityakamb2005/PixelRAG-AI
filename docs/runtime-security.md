@@ -1,10 +1,47 @@
 # Runtime security and inference release gates
 
-Latest follow-up: 2026-11-27 (Asia/Calcutta); earlier dated measurements below retain
+Latest follow-up: 2026-11-28 (Asia/Calcutta); earlier dated measurements below retain
 their historical scope. Follows the [completed sprint](sprint-2026-11-01.md).
 The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTTP
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
+
+## API OpenTelemetry patch (2026-11-28, base 0bfbc4e)
+
+The maintainer's [GHSA-mf5v-w3w3-f6cg advisory](https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-mf5v-w3w3-f6cg)
+lists `opentelemetry-api<=1.45.1` as affected and **1.45.2** as the first patched
+version. The [1.45.2 release](https://github.com/open-telemetry/opentelemetry-python/releases/tag/v1.45.2)
+adds a 512-character `traceparent` bound and fixes the parser's regex behavior.
+This remediates the dependency; it does not establish that a vulnerable carrier
+was reachable in a deployed PixelRAG instance.
+
+The API lock and native API virtualenv changed **1.45.1 -> 1.45.2**. FastAPI
+0.162.0 requires `opentelemetry-api>=1.44.0`; a scoped uv constraint pins the minimum
+patched release without making telemetry an application-level direct dependency.
+uv **0.13.6** regenerated `services/api/uv.lock`, including artifact SHA-256 hashes.
+All **32 other package records** are identical; only this installed dependency
+changed, with no editable-project rebuild, clean installation or unrelated upgrade.
+The AI lock already has 1.45.2 and was not changed. Architecture, contracts, model
+pins and historical inference evidence remain unchanged.
+
+Executed sequentially after the A: bootstrap:
+
+| Check | Actual result |
+| --- | --- |
+| `uv lock --project services/api --upgrade-package opentelemetry-api==1.45.2` | Exit 0; exactly one package update. The initial offline attempt lacked cached registry metadata; online resolution succeeded without manual lock edits. |
+| `uv sync --project services/api --locked --extra test --no-install-project --inexact` | Exit 0; only OpenTelemetry replaced in the existing environment. |
+| `uv lock --project services/api --check --offline` | Exit 0; declaration/lock consistency. |
+| `uv pip check --python services/api/.venv/Scripts/python.exe` | Exit 0; all **33 installed packages** compatible. Independent metadata comparison confirms all **32 registry packages** match the lock. |
+| `services/api/.venv/Scripts/python.exe -m pytest services/api/tests/test_trace_context.py services/api/tests/test_routes.py services/api/tests/test_auth.py -q` | Exit 0; **32 passed**, zero failures/skips/warnings, 1.64 s. Includes six black-box trace-context cases: normal round trip, 512/513/4096-character future-version boundaries and malformed whitespace/newline carriers. No exploit latency benchmark or live service call. |
+| `services/api/.venv/Scripts/python.exe scripts/audit-python-locks.py` | Exit 0; complete OSV CPU/build-lock audit, **43 distinct package/version pairs, zero findings**. Scope: API lock 32, API build backend 1, AI CPU lock 27, AI build tools 5; overlaps deduplicated. GPU locks are excluded. |
+
+API tests ran under resource monitoring with no stop triggered; minimum available
+RAM was about **3.44 GiB**, commit **4.75 GiB**, and C: free **8.73 GiB**. Private
+consistency/audit receipts are ignored under `.local/validation/opentelemetry-patch`;
+the test receipt is `.local/validation/response-security/api-otel-patch.json`.
+The broader API/AI, SQL, browser, frontend/Docker build and GPU suites were not run
+for this one-package patch. Previously recorded frontend/GPU findings and genuine
+application-to-GPU-to-VLM validation remain outside this change. No push occurred.
 
 ## Storage transport completion (2026-11-27, base 257bfb9)
 
