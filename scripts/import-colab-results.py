@@ -160,7 +160,7 @@ def verify_reports(raw_bytes: bytes, eval_bytes: bytes, expected_pages: int = 20
     return {"retrieval": raw, "evaluation": evaluation, "receipt": {
         "reports_consistent": True, "retrieval_sha256": sha(raw_bytes), "evaluation_sha256": sha(eval_bytes),
         "dependency_profile": dependencies,
-        "execution_provenance": "user-confirmed Colab execution; local report consistency checks",
+        "execution_provenance": "local report consistency checks only",
         "artifact_bytes_verified": False, "vlm_or_application_citations_verified": False, "summary": summary}}
 
 

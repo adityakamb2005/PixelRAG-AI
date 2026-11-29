@@ -105,6 +105,7 @@ def test_valid_pair_preserves_raw_bytes_and_accepts_negative_ll_outcome():
     raw_bytes, eval_bytes = reports()
     verified = evidence.verify_reports(raw_bytes, eval_bytes)
     assert verified["receipt"]["reports_consistent"] is True
+    assert verified["receipt"]["execution_provenance"] == "local report consistency checks only"
     assert verified["receipt"]["retrieval_sha256"] == digest(raw_bytes)
     assert verified["receipt"]["evaluation_sha256"] == digest(eval_bytes)
     assert verified["receipt"]["artifact_bytes_verified"] is False

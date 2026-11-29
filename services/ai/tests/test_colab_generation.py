@@ -67,6 +67,7 @@ def test_consistent_report_is_bound_to_actual_ranking_and_does_not_upgrade_scope
     assert receipt["snapshot_bytes_verified_locally"] is False
     assert receipt["production_pipeline_verified"] is False
     assert receipt["inference_executed_by_importer"] is False
+    assert receipt["execution_provenance"] == "local report consistency and source checks only"
     assert receipt["human_grounding_review"] == "pending"
     assert receipt["prompt_attribution"]["basis"].startswith("inferred_from_451338c")
 
@@ -195,6 +196,26 @@ def test_new_reports_require_exact_reviewed_dependency_identity(inputs, example,
     v3_report(report, inputs)
     report["dependency_profile"][field] = "unreviewed"
     with pytest.raises(generation.EvidenceError, match="generation_dependency_profile_mismatch"):
+        verify(report, pdf, inputs)
+
+
+def test_unrecognized_prompt_with_absent_digest_is_rejected(inputs, example):
+    report, pdf = example
+    report["prompt"] = {"version": "unknown", "sha256": None}
+    with pytest.raises(generation.EvidenceError, match="generation_prompt_mismatch"):
+        verify(report, pdf, inputs)
+
+
+@pytest.mark.parametrize("historical_version", [None, "visual-grounding-v1", "visual-grounding-v2"])
+def test_current_profile_cannot_drop_view_provenance_using_historical_prompt(inputs, example, historical_version):
+    report, pdf = example
+    v3_report(report, inputs)
+    del report["generation_variant"], report["image_input"]
+    if historical_version is None:
+        del report["prompt"]
+    else:
+        report["prompt"] = {"version": historical_version, "sha256": generation.SYSTEM_PROMPT_HISTORY[historical_version]}
+    with pytest.raises(generation.EvidenceError, match="generation_prompt"):
         verify(report, pdf, inputs)
 
 

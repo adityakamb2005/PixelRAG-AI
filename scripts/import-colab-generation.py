@@ -90,12 +90,16 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
             prompt = report["prompt"]
             require(isinstance(prompt, dict) and set(prompt) == {"version", "sha256"}
                     and isinstance(prompt["version"], str)
-                    and SYSTEM_PROMPT_HISTORY.get(prompt["version"]) == prompt["sha256"],
+                    and prompt["version"] in SYSTEM_PROMPT_HISTORY
+                    and SYSTEM_PROMPT_HISTORY[prompt["version"]] == prompt["sha256"],
                     "generation_prompt_mismatch")
             attribution = {**prompt, "basis": "recorded_in_report"}
         else:
+            require(report["profile"] == experiment.LEGACY_PROFILE, "generation_prompt_missing")
             attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
                            "basis": "inferred_from_451338c_not_recorded_in_report"}
+        if report["profile"] == experiment.PROFILE:
+            require(attribution["version"] == "visual-grounding-v3", "generation_prompt_profile_mismatch")
         max_pixels = experiment.MAX_PIXELS
         image_input = None
         if attribution["version"] == "visual-grounding-v3":
@@ -175,7 +179,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         "generation_report_sha256": sha(data), "generation_report_consistent": True,
         "dependency_profile": dependencies,
         "source_pdf_and_image_verified_locally": True,
-        "execution_provenance": "user-confirmed Colab execution; local report consistency and source checks",
+        "execution_provenance": "local report consistency and source checks only",
         "inference_executed_by_importer": False, "snapshot_bytes_verified_locally": False,
         "model_manifest_byte_variant": variants[report["model_pin_sha256"]], "prompt_attribution": attribution,
         "production_pipeline_verified": False, "hosted_vlm_verified": False,
