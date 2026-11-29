@@ -238,3 +238,39 @@ Before a genuine V3 run:
    inspect node/root/left-right relationships and uncertainty. Preserve the genuine
    failed V2 answer. Experiment citation IDs are not authenticated application
    citations; V3 accuracy and the application-to-GPU-to-VLM milestone remain unverified.
+
+### Candidate correction and T4 wheel checks, 2026-11-29
+
+Use **Transformers 5.10.1** as the first non-yanked 5.10 candidate for isolated
+testing. PyPI marks both 5.10.0 artifacts yanked because the release was built
+from a stale branch. Its advisory patch threshold still applies. Version 5.10.1
+requires Hub >=1.5.0,<2.0 and tokenizers >=0.22.0,<=0.23.0. Its tagged source
+contains the Qwen3VL processor, model and conditional generation classes.
+[5.10.0 release status](https://pypi.org/project/transformers/5.10.0/),
+[5.10.1 release metadata](https://pypi.org/pypi/transformers/5.10.1/json),
+[Qwen model source](https://github.com/huggingface/transformers/blob/v5.10.1/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py).
+
+For **Linux x86_64, CUDA 13.0**, four PEP 658 metadata files matched the digests
+in the official wheel indexes. Torch 2.13.0+cu130 and torchvision 0.28.0+cu130
+each have CPython 3.12 and 3.13 manylinux_2_28 wheels. Their metadata pairs vision
+with Torch 2.13.0 and pins cuDNN-cu13 9.20.0.48 and Triton 3.7.1 for Torch on
+these targets. The tagged Torch release architecture map includes SM75 for CUDA
+13.0 on x86_64. The Tesla T4 is SM75. Check the candidate host's actual driver
+(CUDA 13.x requires driver series 580 or later), compiled architectures and
+available memory before testing with FP16. The Linux L4/BF16 and free T4/FP16
+profiles require separate execution checks.
+[Torch wheel index](https://download.pytorch.org/whl/cu130/torch/),
+[torchvision wheel index](https://download.pytorch.org/whl/cu130/torchvision/),
+[tagged architecture map](https://github.com/pytorch/pytorch/blob/v2.13.0/torch/cuda/__init__.py),
+[NVIDIA device capabilities](https://developer.nvidia.com/cuda/gpus),
+[driver requirements](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
+
+The November 29 direct OSV query returned 5 records for production Torch,
+1 for Colab Torch and 12 for pinned Transformers, including aliases. It returned
+zero for Torch 2.13.0 with and without the cu130 local version, torchvision
+0.28.0, and Transformers 5.10.0 and 5.10.1. The local receipt
+`.local/validation/response-security/colab-gpu-candidate-nov29.json` records
+these eight queries, wheel metadata and source hashes. A candidate lock with
+updated Hub and CUDA dependencies, its full advisory audit, runtime imports,
+processor/embedding and VLM validation remain open. The existing production and
+Colab pins continue to describe the environments previously recorded.
