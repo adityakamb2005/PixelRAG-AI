@@ -27,7 +27,7 @@ from starlette.exceptions import HTTPException
 
 from .auth import JWTVerifier
 from .config import Settings
-from .errors import APIError
+from .errors import APIError, conflict
 from .failure_boundary import APIFailureBoundary, origin_is_allowed
 from .gateways import AI, Storage
 from .models import (
@@ -245,6 +245,8 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
         # Pooler authentication circuit breakers can use XX000 instead of a
         # connection-class SQLSTATE. Never return or log their raw messages.
         state = error.sqlstate or ""
+        if state == "PR001":
+            return JSONResponse(conflict("Account writes are unavailable.").body(), status_code=409)
         unavailable = state[:2] in {"08", "53", "28"} or state == "57P03"
         if state == "XX000":
             unavailable = any(
@@ -371,6 +373,8 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
                     r["config"].owner_storage_quota_bytes,
                 )
             except Exception as error:
+                if isinstance(error, asyncpg.PostgresError) and error.sqlstate == "PR001":
+                    error = conflict("Account writes are unavailable.")
                 safe = (
                     error
                     if isinstance(error, APIError)
@@ -631,6 +635,8 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
                 hits,
             )
         except Exception as error:
+            if isinstance(error, asyncpg.PostgresError) and error.sqlstate == "PR001":
+                error = conflict("Account writes are unavailable.")
             safe = (
                 error
                 if isinstance(error, APIError)

@@ -1,4 +1,4 @@
--- Read-only catalog/bucket checks. Run as the migration owner after both migrations.
+-- Read-only catalog/bucket checks. Run as the migration owner after migration 0003.
 -- No application content, credentials, object paths or signed URLs are selected.
 do $$
 declare
@@ -6,6 +6,7 @@ declare
   tables constant text[] := array['documents','document_pages','processing_jobs',
     'conversations','conversation_documents','messages','citations','idempotency_requests'];
   index_name text;
+  role_name text;
 begin
   foreach table_name in array tables loop
     if not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -33,6 +34,34 @@ begin
       raise exception 'Missing owner SELECT policy: %', table_name;
     end if;
   end loop;
+  foreach role_name in array array['anon','authenticated','service_role'] loop
+    if has_function_privilege(role_name, 'pixelrag_private.freeze_account(uuid)', 'EXECUTE')
+      or has_function_privilege(role_name, 'pixelrag_private.require_writable_owner()', 'EXECUTE')
+      or has_table_privilege(role_name, 'pixelrag_private.account_write_gates',
+                             'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      or has_schema_privilege(role_name, 'pixelrag_private', 'CREATE') then
+      raise exception 'Account write gate grants are too broad for %', role_name;
+    end if;
+    if has_schema_privilege(role_name, 'pixelrag_private', 'USAGE') <> (role_name='service_role')
+      or has_table_privilege(role_name, 'pixelrag_private.account_write_gates', 'SELECT') <> (role_name='service_role')
+      or has_function_privilege(role_name, 'pixelrag_private.admit_write(uuid)', 'EXECUTE') <> (role_name='service_role') then
+      raise exception 'Account write gate access differs for %', role_name;
+    end if;
+  end loop;
+  if not (select relrowsecurity from pg_class where oid='pixelrag_private.account_write_gates'::regclass)
+    or exists (
+      select 1 from (
+        select unnest(tables) as rel, 'account_admission' as trg
+        union all select 'documents', 'account_publication'
+        union all select unnest(array['processing_jobs','messages','idempotency_requests']), 'account_progress'
+      ) expected where not exists (
+        select from pg_trigger t where t.tgrelid=('public.' || expected.rel)::regclass
+          and t.tgname=expected.trg and t.tgenabled in ('O','A') and not t.tgisinternal
+          and t.tgfoid='pixelrag_private.require_writable_owner()'::regprocedure
+      )
+    ) then
+    raise exception 'Account write gate is incomplete or disabled';
+  end if;
   -- Eight composite ownership FKs protect pages, jobs, scope, messages and citations.
   if (select count(*) from pg_constraint c
     where c.contype = 'f' and c.connamespace = 'public'::regnamespace

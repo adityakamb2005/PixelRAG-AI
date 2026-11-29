@@ -9,7 +9,7 @@ No private PDF, model download, provider secret, Docker daemon or GPU is needed.
 Install the API test virtualenv, then run `npm run test:runtime` at root for actual
 asyncpg calls into API/repository/worker SQL through a loopback PGlite socket. This
 executes upload -> ready -> chat/citation -> deletion with named mock auth/storage/AI,
-plus stale-lease/retry behavior. Both numbered migrations run. Single serialized
+plus stale-lease/retry behavior. All numbered migrations run in order. Single serialized
 connection and test-only immediate pool termination are wire-emulation limitations;
 real multi-connection lock/restart behavior needs real PostgreSQL integration.
 
@@ -54,7 +54,7 @@ services/api/.venv/Scripts/python.exe -m pytest -q --asyncio-mode=auto -o asynci
 ```
 
 The suite initializes its own disposable loopback cluster with SCRAM and a
-random role/password, applies the two migrations over test Supabase schemas and
+random role/password, applies the numbered migrations over test Supabase schemas and
 stops its own server. All data is synthetic. Omitting the binary setting skips
 the native tests. Separate sessions exercise skip-locked claims, reclaim and
 backoff, heartbeat expiry during a document lock wait, deletion racing

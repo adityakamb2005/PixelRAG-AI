@@ -26,7 +26,7 @@ def worker_fixture():
 
 async def test_claim_continues_if_candidate_is_no_longer_due(settings):
     owner, stale_doc, next_doc, job_id = (uuid4() for _ in range(4))
-    connection = MagicMock(execute=AsyncMock())
+    connection = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(return_value=True))
     pool = MagicMock()
     pool.acquire.return_value.__aenter__.return_value = connection
     connection.fetchrow = AsyncMock(side_effect=[

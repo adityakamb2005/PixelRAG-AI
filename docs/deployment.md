@@ -33,24 +33,27 @@ the VLM key belongs to AI only, database access to API/worker only, public value
 
 ## Apply and verify the intended Supabase database
 
-For the existing project, the user reports both migrations have now succeeded.
-Live read-only catalog verification has now passed too. Do not rerun them. Use only
-the read-only verification step for the existing project. The fresh-apply procedure
-is retained for new databases.
+The existing project was verified through migration 0002. Preserve that history.
+Migration 0003 adds the private account write gate and is pending live rollout.
+Before deploying the updated API or worker, confirm the target and backup, then
+apply only the reviewed outstanding migration with separate release authorization.
+Run the current verifier after 0003. The full sequence below is for a fresh database.
 
 The target project for this integration is `buqndechebpkatgaqugv`. In its Dashboard,
 verify that project reference before using **Connect** to obtain a supported direct
 or session-pooler connection. A publishable/secret REST key cannot apply SQL. Use a
 migration-owner database login. Do not use the transaction pooler for migration work.
 
-Review both existing files: `0001_initial.sql` creates eight application tables,
+`0001_initial.sql` creates eight application tables,
 constraints, triggers, owner read policies and three private buckets; it revokes
 browser mutation rights and adds a restrictive Storage guard. It must run once on
 a fresh project without colliding application tables or bucket names. `0002_runtime_guards.sql`
 depends on those tables and adds pending-turn uniqueness/recovery indexes and the
 message timestamp default. Neither migration drops user data; neither is rerunnable.
 They each contain their own transaction. Do not wrap them in another transaction or
-rerun 0001 to recover from an error in 0002.
+rerun 0001 to recover from an error in 0002. `0003_account_write_gate.sql`
+adds the private schema, operator freeze function and admission triggers.
+Keep `pixelrag_private` out of PostgREST's exposed schemas.
 
 Install a PostgreSQL client. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and
 `PGPASSWORD` privately in that terminal from the verified Dashboard connection;
@@ -79,13 +82,16 @@ psql -X --set=ON_ERROR_STOP=on --file=infrastructure/migrations/0001_initial.sql
 if ($LASTEXITCODE -ne 0) { throw 'Initial migration failed; stop and inspect safely.' }
 psql -X --set=ON_ERROR_STOP=on --file=infrastructure/migrations/0002_runtime_guards.sql
 if ($LASTEXITCODE -ne 0) { throw 'Runtime guards failed; do not reapply the initial migration.' }
+psql -X --set=ON_ERROR_STOP=on --file=infrastructure/migrations/0003_account_write_gate.sql
+if ($LASTEXITCODE -ne 0) { throw 'Account write gate migration failed.' }
 psql -X --set=ON_ERROR_STOP=on --single-transaction --file=scripts/verify-database.sql
 if ($LASTEXITCODE -ne 0) { throw 'Database verification failed.' }
 ```
 
 The read-only verifier checks required tables/RLS, browser and service grants,
 composite ownership FKs, runtime indexes, idempotency uniqueness, enqueue privileges,
-private buckets and the restrictive Storage policy. It selects no document content.
+private buckets, the restrictive Storage policy and account write gate grants and
+enabled triggers. It selects no document content.
 It is a deployment sanity check, not a replacement for behavior tests with real
 users or a migration-history system. Keep the success/exit-code receipt without
 credentials. If 0001 is confirmed applied and 0002 failed, diagnose and apply only

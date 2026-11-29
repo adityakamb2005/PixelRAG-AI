@@ -248,6 +248,20 @@ and a restrictive Storage policy. The second depends on `messages` and
 destructive DROP/TRUNCATE operations; both are transactional and intended for a
 fresh schema. Do not rerun either blindly against an already configured project.
 
+Migration `0003_account_write_gate.sql` adds private owner-scoped write admission.
+Apply it once after 0002 and before upgrading the worker. Ordinary writes hold a
+shared owner gate through commit. To begin separately authorized offboarding,
+the migration owner executes `SELECT pixelrag_private.freeze_account($1::uuid)`
+with a bound, verified Auth user ID in a standalone transaction. Commit the
+freeze before draining documents. A repeat freeze preserves the first timestamp.
+The API and worker may read the gate and request admission. Only the operator
+can freeze an account. The triggers fence new content, ingest progress and late
+publication while allowing terminal failures and durable deletion work.
+
+Freeze alone leaves read sessions, signed capabilities and external writes
+already in flight to reconcile. Keep the Auth identity and source reservations
+until the private object inventory and late-write windows have been checked.
+
 After authenticated SQL access is available and migration execution succeeds, run
 [the catalog verification SQL](../scripts/verify-database.sql). It checks application
 tables, owner constraints, indexes, RLS/grants, queue/idempotency guards and private

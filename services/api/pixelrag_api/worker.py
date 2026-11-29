@@ -107,6 +107,8 @@ class Queue:
             async with self.pool.acquire() as conn, conn.transaction():
                 doc = await conn.fetchrow("""select d.* from public.documents d
                     where exists(select 1 from public.processing_jobs j where j.document_id=d.id and j.owner_id=d.owner_id
+                    and (j.kind='delete' or not exists(select 1 from pixelrag_private.account_write_gates g
+                         where g.owner_id=d.owner_id and g.frozen_at is not null))
                     and ((j.status='queued' and j.available_at<=statement_timestamp()) or
                          (j.status in ('rendering','embedding','indexing') and j.lease_expires_at<=statement_timestamp())))
                     order by d.created_at,d.id for update of d skip locked limit 1""")
@@ -124,6 +126,10 @@ class Queue:
                     # The first statement may have seen a job another transaction
                     # renewed or completed just before the document lock was taken.
                     continue
+                if job["kind"] == "ingest" and not await conn.fetchval(
+                    "select pixelrag_private.admit_write($1)", doc["owner_id"],
+                ):
+                    continue  # Freeze committed after the candidate snapshot.
                 if job["attempt"] >= job["max_attempts"]:
                     await self._terminal(conn, job, "ATTEMPTS_EXHAUSTED")
                     continue
@@ -198,6 +204,10 @@ class Queue:
             not doc
             or not current
             or (doc["status"] == "deleting") != (job["kind"] == "delete")
+        ):
+            raise LostLease()
+        if job["kind"] == "ingest" and not await conn.fetchval(
+            "select pixelrag_private.admit_write($1)", job["owner_id"],
         ):
             raise LostLease()
         return doc

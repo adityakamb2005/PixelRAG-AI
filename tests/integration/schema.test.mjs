@@ -208,7 +208,7 @@ test('restore gate rejects lost rows, incomplete page maps and missing owned or 
   }
 });
 
-test('deployment verifier accepts both migrations and rejects public buckets and browser writes', async () => {
+test('deployment verifier detects exposed buckets, excessive grants and disabled write gates', async () => {
   const sql = await readFile(new URL('../../scripts/verify-database.sql', import.meta.url), 'utf8');
   await db.exec(sql);
   await db.exec("UPDATE storage.buckets SET public=true WHERE id='documents'");
@@ -217,6 +217,12 @@ test('deployment verifier accepts both migrations and rejects public buckets and
   await db.exec('GRANT UPDATE ON public.documents TO authenticated');
   try { await assert.rejects(db.exec(sql), /privileges are too broad/); }
   finally { await db.exec('REVOKE UPDATE ON public.documents FROM authenticated'); }
+  await db.exec('GRANT EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) TO service_role');
+  try { await assert.rejects(db.exec(sql), /write gate grants/); }
+  finally { await db.exec('REVOKE EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) FROM service_role'); }
+  await db.exec('ALTER TABLE public.processing_jobs DISABLE TRIGGER account_progress');
+  try { await assert.rejects(db.exec(sql), /write gate is incomplete/); }
+  finally { await db.exec('ALTER TABLE public.processing_jobs ENABLE TRIGGER account_progress'); }
 });
 
 test('migration executes and creates all eight owner-scoped RLS tables', async () => {

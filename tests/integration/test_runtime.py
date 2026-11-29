@@ -466,6 +466,34 @@ async def test_actual_sql_upload_failure_cannot_finish_a_different_document_rese
     assert await pool.fetchval('SELECT status FROM idempotency_requests WHERE owner_id=$1 AND key=$2', owner, key) == 'in_progress'
 
 
+async def test_actual_sql_frozen_session_denies_new_upload_and_late_answer_but_allows_deletion(system):
+    pool, owner, other, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    document = accepted.json()['document']['id']
+    await Worker(queue, ai, storage).process(await queue.claim())
+    conversation = UUID((await client.post('/v1/conversations', json={'document_ids': [document]})).json()['id'])
+    user, assistant, key = uuid4(), uuid4(), uuid4()
+    await repo.reserve(owner, 'create_message', key, 'a' * 64,
+                       {'conversation_id': conversation, 'user_id': user, 'assistant_id': assistant})
+    await repo.start_turn(owner, conversation, Question(content='Fixture question'), user, assistant, key)
+    await pool.fetchval('select pixelrag_private.freeze_account($1)', owner)
+
+    denied = await upload(client)
+    assert denied.status_code == 409 and denied.json()['error']['code'] == 'conflict'
+    assert storage.uploads == 1
+    answer = {'model': 'fixture-only', 'answer_status': 'insufficient_evidence', 'content': 'Fixture.', 'citation_ids': []}
+    with pytest.raises(asyncpg.PostgresError) as denied:
+        await repo.complete_turn(owner, conversation, user, assistant, key, answer, [])
+    assert denied.value.sqlstate == 'PR001'
+    await repo.fail_turn(owner, assistant, key, APIError(409, 'conflict', 'Account writes are unavailable.'))
+    assert await pool.fetchval('select status from messages where id=$1', assistant) == 'failed'
+    assert (await client.delete(f'/v1/documents/{document}')).status_code == 202
+    cleanup = await queue.claim()
+    assert cleanup['kind'] == 'delete'
+    await Worker(queue, ai, storage).process(cleanup)
+    assert not storage.objects
+
+
 async def test_actual_sql_terminal_idempotency_retention_preserves_active_and_unresolved_requests(system):
     """Actual expiry SQL; age fixtures use INSERTs so production touch triggers stay enabled."""
     pool, owner, foreign, repo, storage, ai, queue, client = system
