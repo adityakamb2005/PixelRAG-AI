@@ -43,15 +43,19 @@ function pdfFixture() {
     "<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>",
   ];
   for (let page = 1; page <= 3; page++) {
-    const content = `BT /F1 20 Tf 40 720 Td (BROWSER FIXTURE - PAGE ${page}) Tj 0 -40 Td /F1 12 Tf (Test PDF navigation only. Not real retrieval evidence.) Tj ET`;
+    const links = page === 3 ? " 0 -40 Td (Go to fixture page two) Tj 0 -30 Td (Safe external fixture link) Tj 0 -30 Td (Unsafe link stays inert) Tj" : "";
+    const content = `BT /F1 20 Tf 40 720 Td (BROWSER FIXTURE - PAGE ${page}) Tj 0 -40 Td /F1 12 Tf (Test PDF navigation only. Not real retrieval evidence.) Tj${links} ET`;
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 9 0 R >> >> /Contents ${page * 2 + 2} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 9 0 R >> >> /Contents ${page * 2 + 2} 0 R ${page === 3 ? "/Annots [10 0 R 11 0 R 12 0 R]" : ""} >>`,
     );
     objects.push(
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     );
   }
   objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  objects.push("<< /Type /Annot /Subtype /Link /Rect [40 630 250 650] /Border [0 0 0] /Dest [5 0 R /Fit] >>");
+  objects.push("<< /Type /Annot /Subtype /Link /Rect [40 600 250 620] /Border [0 0 0] /A << /S /URI /URI (https://example.invalid/pixelrag-fixture) >> >>");
+  objects.push("<< /Type /Annot /Subtype /Link /Rect [40 570 250 590] /Border [0 0 0] /A << /S /URI /URI (javascript:alert\\(1\\)) >> >>");
   let output = "%PDF-1.7\n";
   const offsets = [0];
   objects.forEach((obj, index) => {

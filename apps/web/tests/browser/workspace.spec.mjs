@@ -184,6 +184,41 @@ test("desktop resizing has 44px pointer targets, keyboard bounds and persisted w
   expect(await page.getByRole("region", { name: "AI conversation" }).evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(360);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("PDF text and safe link layers follow original pages without executing active links", async ({ page, context }) => {
+  await authenticate(context);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const errors = [];
+  let externalRequests = 0;
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("https://example.invalid/**", (route) => { externalRequests++; return route.abort(); });
+  await page.goto("/?conversation=22222222-2222-4222-8222-222222222222");
+  const citation = page.getByRole("button", { name: /Open Browser fixture.*page 3/ });
+  if (!(await citation.count())) {
+    await page.getByLabel("Ask about your documents").fill("Show a PDF accessibility fixture");
+    await page.getByLabel("Ask about your documents").press("Enter");
+  }
+  await citation.first().click();
+  const text = page.getByRole("document", { name: "Selectable original PDF text, page 3" });
+  await expect(text).toContainText("BROWSER FIXTURE - PAGE 3");
+  const links = page.getByRole("group", { name: "PDF link annotations, page 3" });
+  await expect(links.getByRole("link")).toHaveCount(2);
+  const external = links.getByRole("link", { name: "https://example.invalid/pixelrag-fixture" });
+  await expect(external).toHaveAttribute("target", "_blank");
+  await expect(external).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(external).toHaveAttribute("referrerpolicy", "no-referrer");
+  await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
+  expect(externalRequests).toBe(0);
+  await links.getByRole("link", { name: /Go to linked PDF page|Go to fixture page two/ }).click();
+  await expect(page.getByLabel("PDF page number")).toHaveValue("2");
+  await expect(page.getByRole("document", { name: "Selectable original PDF text, page 2" })).toContainText("BROWSER FIXTURE - PAGE 2");
+  await expect(page.getByRole("img", { name: /Original PDF page 2/ })).toBeVisible();
+  await expect(page.getByRole("document", { name: "Selectable original PDF text, page 3" })).toHaveCount(0);
+  await citation.first().click();
+  await expect(page.getByLabel("PDF page number")).toHaveValue("3");
+  await expect(page.getByRole("document", { name: "Selectable original PDF text, page 3" })).toContainText("BROWSER FIXTURE - PAGE 3");
+  expect(errors).toEqual([]);
+});
 test("tablet restores a conversation and its scoped citation without horizontal workspace scrolling", async ({ page, context }) => {
   await authenticate(context);
   await page.setViewportSize({ width: 1024, height: 768 });

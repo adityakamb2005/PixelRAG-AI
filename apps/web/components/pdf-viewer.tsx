@@ -4,6 +4,8 @@ import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
   RenderTask,
+  TextLayer,
+  AnnotationLayer,
 } from "pdfjs-dist";
 import {
   ArrowLeft,
@@ -26,6 +28,7 @@ import {
   type SignedAsset,
 } from "@/lib/api/client";
 import type { SourceTarget } from "@/components/workspace";
+import { pdfLinkService, safePdfLinks } from "@/lib/pdf-links";
 
 const PDF_BYTE_LIMIT = 52_428_800;
 
@@ -75,15 +78,21 @@ export function PdfViewer({
   onPage: (page: number) => void;
   onBack: () => void;
 }) {
-  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [loadedSource, setLoadedSource] = useState<{ key: string; pdf: PDFDocumentProxy } | null>(null);
   const [asset, setAsset] = useState<SignedAsset | null>(null);
   const [loading, setLoading] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState("");
+  const [layerError, setLayerError] = useState("");
+  const [renderedKey, setRenderedKey] = useState("");
   const [zoom, setZoom] = useState(1);
   const [reload, setReload] = useState(0);
   const [width, setWidth] = useState(500);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const pageFrame = useRef<HTMLDivElement>(null);
+  const textHost = useRef<HTMLDivElement>(null);
+  const annotationHost = useRef<HTMLDivElement>(null);
+  const pageChange = useRef(onPage);
   const container = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const selectedId = target?.documentId;
@@ -91,6 +100,10 @@ export function PdfViewer({
   const citedPageId = target?.pageId;
   const citedPageNumber = citedPageId ? page : undefined;
   const unavailable = record && record.status !== "ready";
+  const sourceKey = `${selectedId}/${citedPageId ?? ""}/${citedPageNumber ?? ""}/${reload}`;
+  const pdf = loadedSource?.key === sourceKey ? loadedSource.pdf : null;
+  const renderKey = `${sourceKey}/${page}/${width}/${zoom}`;
+  useEffect(() => { pageChange.current = onPage; }, [onPage]);
   useEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -110,7 +123,7 @@ export function PdfViewer({
     const abort = new AbortController();
     // Reset the prior imperative PDF.js resource while its replacement loads.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPdf(null);
+    setLoadedSource(null);
     setAsset(null);
     setError("");
     if (!selectedId || unavailable) {
@@ -164,7 +177,8 @@ export function PdfViewer({
       if (!signed || !data) throw new Error("Source is unavailable");
       const pdfjs = await import("pdfjs-dist");
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-      // PDF JavaScript and active content are never executed by the canvas viewer.
+      // PDF.js 6.4 has no isEvalSupported option/dynamic-eval renderer path.
+      // Document scripting is not enabled; interactive layers below disable actions/forms.
       loadingTask = pdfjs.getDocument({
         data,
         enableXfa: false,
@@ -175,7 +189,7 @@ export function PdfViewer({
         await loadingTask.destroy();
         return;
       }
-      setPdf(loaded);
+      setLoadedSource({ key: sourceKey, pdf: loaded });
       setAsset(signed);
     }
     load()
@@ -197,7 +211,7 @@ export function PdfViewer({
       abort.abort();
       void loadingTask?.destroy();
     };
-  }, [api, selectedId, unavailable, reload, citedPageId, citedPageNumber]);
+  }, [api, selectedId, unavailable, reload, citedPageId, citedPageNumber, sourceKey]);
   useEffect(() => {
     if (!asset) return;
     const delay = Math.max(
@@ -211,11 +225,18 @@ export function PdfViewer({
     return () => clearTimeout(timer);
   }, [asset]);
   useEffect(() => {
-    if (!pdf || !canvas.current || width < 50) return;
+    const textContainer = textHost.current;
+    const annotationContainer = annotationHost.current;
+    if (!pdf || !canvas.current || !textContainer || !annotationContainer || width < 50) return;
     let cancelled = false;
     let task: RenderTask | undefined;
+    let textTask: TextLayer | undefined;
+    let annotationTask: AnnotationLayer | undefined;
+    let textNode: HTMLDivElement | undefined;
+    let annotationNode: HTMLDivElement | undefined;
     setRendering(true);
-    async function render() {
+    setLayerError("");
+    async function render(textContainer: HTMLDivElement, annotationContainer: HTMLDivElement) {
       // A stale or inconsistent source must never display a different page under
       // the cited page number. PDF.js and citation metadata use one-based pages.
       if (!Number.isInteger(page) || page < 1 || page > pdf!.numPages)
@@ -231,14 +252,61 @@ export function PdfViewer({
       element.height = Math.floor(viewport.height * ratio);
       element.style.width = `${viewport.width}px`;
       element.style.height = `${viewport.height}px`;
+      const frame = pageFrame.current;
+      if (!frame) return;
+      frame.style.width = `${viewport.width}px`;
+      frame.style.height = `${viewport.height}px`;
+      frame.style.setProperty("--total-scale-factor", String(viewport.scale * source.userUnit));
+      frame.style.setProperty("--scale-round-x", "1px");
+      frame.style.setProperty("--scale-round-y", "1px");
       task = source.render({
         canvas: element,
         viewport,
         transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
       });
       await task.promise;
+      if (cancelled) return;
+      setRenderedKey(renderKey);
+      try {
+        const pdfjs = await import("pdfjs-dist");
+        if (cancelled) return;
+        // Each render owns fresh nodes. A delayed previous task may only mutate
+        // detached nodes, never text/links labelled as the newly selected page.
+        textNode = document.createElement("div");
+        textNode.className = "textLayer";
+        annotationNode = document.createElement("div");
+        annotationNode.className = "annotationLayer";
+        textContainer.replaceChildren(textNode);
+        annotationContainer.replaceChildren(annotationNode);
+        textTask = new pdfjs.TextLayer({ textContentSource: source.streamTextContent({ includeMarkedContent: true }),
+          container: textNode, viewport });
+        await textTask.render();
+        if (cancelled) return;
+        const [annotations, links] = await Promise.all([
+          source.getAnnotations({ intent: "display" }),
+          pdfLinkService(pdf!, page, (number) => {
+            pageChange.current(number);
+            heading.current?.focus({ preventScroll: true });
+          }, () => !cancelled),
+        ]);
+        if (cancelled) return;
+        const annotationViewport = viewport.clone({ dontFlip: true });
+        annotationTask = new pdfjs.AnnotationLayer({ div: annotationNode, viewport: annotationViewport, page: source,
+          linkService: links, annotationStorage: undefined, accessibilityManager: undefined, annotationCanvasMap: undefined,
+          annotationEditorUIManager: undefined, structTreeLayer: undefined, commentManager: undefined });
+        await annotationTask.render({ div: annotationNode, viewport: annotationViewport, page: source,
+          annotations: safePdfLinks(annotations), linkService: links, renderForms: false, enableScripting: false, hasJSActions: false });
+        if (!cancelled) {
+          for (const link of annotationNode.querySelectorAll("a")) {
+            if (!link.textContent?.trim() && !link.getAttribute("aria-label"))
+              link.setAttribute("aria-label", link.title || "Go to linked PDF page");
+          }
+        }
+      } catch {
+        if (!cancelled) setLayerError("Selectable text or PDF links could not be loaded. The original page remains visible.");
+      }
     }
-    render()
+    render(textContainer, annotationContainer)
       .catch((err) => {
         if (!cancelled && err?.name !== "RenderingCancelledException")
           setError(
@@ -251,8 +319,12 @@ export function PdfViewer({
     return () => {
       cancelled = true;
       task?.cancel();
+      textTask?.cancel();
+      annotationTask?.destroy();
+      if (textNode && textContainer.firstChild === textNode) textContainer.replaceChildren();
+      if (annotationNode && annotationContainer.firstChild === annotationNode) annotationContainer.replaceChildren();
     };
-  }, [pdf, page, width, zoom]);
+  }, [pdf, page, width, zoom, renderKey]);
   return (
     <>
       <div className="flex h-16 shrink-0 items-center gap-3 border-b bg-card/70 px-5">
@@ -275,7 +347,7 @@ export function PdfViewer({
                 : "The evidence, in full view"}
           </p>
         </div>
-        {asset && (
+        {asset && pdf && (
           <Button variant="ghost" size="icon" asChild>
             <a
               href={asset.url}
@@ -444,13 +516,13 @@ export function PdfViewer({
                 Opening original PDF…
               </p>
             )}
-            <canvas
-              ref={canvas}
-              hidden={!pdf || loading}
-              className="mx-auto bg-white shadow-md"
-              aria-label={`Original PDF page ${page}${record ? ` of ${record.title}` : ""}`}
-              role="img"
-            />
+            <div ref={pageFrame} hidden={!pdf || loading || renderedKey !== renderKey} className="relative mx-auto bg-white shadow-md">
+              <canvas ref={canvas} aria-label={`Original PDF page ${page}${record ? ` of ${record.title}` : ""}`} role="img" />
+              <div ref={textHost} className="absolute inset-0" role="document" aria-label={`Selectable original PDF text, page ${page}`} />
+              <div ref={annotationHost} className="pointer-events-none absolute inset-0" role="group" aria-label={`PDF link annotations, page ${page}`} />
+            </div>
+            {layerError && <p role="status" className="mt-3 text-xs text-muted-foreground">{layerError}</p>}
+            <p className="sr-only" aria-live="polite">{renderedKey === renderKey && pdf ? `Original PDF page ${page} of ${pdf.numPages}` : ""}</p>
             {rendering && !loading && (
               <span
                 role="status"

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { PdfViewer } from "@/components/pdf-viewer";
@@ -8,18 +8,45 @@ const mocks = vi.hoisted(() => ({
   getDocument: vi.fn(),
   destroy: vi.fn(),
   render: vi.fn(),
+  textRender: vi.fn(),
+  textCancel: vi.fn(),
+  annotationRender: vi.fn(),
+  annotationDestroy: vi.fn(),
+  annotations: vi.fn(),
 }));
 vi.mock("pdfjs-dist", () => ({
   GlobalWorkerOptions: { workerSrc: "" },
   getDocument: mocks.getDocument,
+  TextLayer: class {
+    constructor(private options: { container: HTMLElement }) {}
+    render() { return mocks.textRender(this.options); }
+    cancel() { mocks.textCancel(); }
+  },
+  AnnotationLayer: class {
+    render(options: Record<string, unknown>) { return mocks.annotationRender(options); }
+    destroy() { mocks.annotationDestroy(); }
+  },
+}));
+vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => ({
+  EventBus: class {},
+  PDFLinkService: class { setDocument() {} setViewer() {} },
 }));
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.render.mockReturnValue({ promise: Promise.resolve(), cancel: vi.fn() });
   mocks.getPage.mockResolvedValue({
-    getViewport: () => ({ width: 600, height: 800 }),
+    getViewport: () => ({ width: 600, height: 800, scale: 1, clone() { return this; } }),
+    userUnit: 1,
+    streamTextContent: vi.fn().mockReturnValue({}),
+    getAnnotations: mocks.annotations,
     render: mocks.render,
   });
+  mocks.annotations.mockResolvedValue([]);
+  mocks.textRender.mockImplementation(({ container }: { container: HTMLElement }) => {
+    container.textContent = "Embedded text fixture";
+    return Promise.resolve();
+  });
+  mocks.annotationRender.mockResolvedValue(undefined);
   mocks.getDocument.mockReturnValue({
     promise: Promise.resolve({ numPages: 5, getPage: mocks.getPage }),
     destroy: mocks.destroy,
@@ -78,9 +105,7 @@ it("authorizes citation page membership before loading and rendering exact origi
   await waitFor(() => expect(mocks.getPage).toHaveBeenCalledWith(3));
   expect(methods.pages).toHaveBeenCalledWith("doc");
   expect(methods.asset).toHaveBeenCalledWith("doc");
-  expect(
-    screen.getByRole("img", { name: "Original PDF page 3" }),
-  ).toBeVisible();
+  expect(await screen.findByRole("img", { name: "Original PDF page 3" })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Next page" }));
   expect(onPage).toHaveBeenCalledWith(4);
   await userEvent.click(screen.getByRole("button", { name: "Refresh source" }));
@@ -204,4 +229,73 @@ it("cancels an in-flight canvas render and destroys the PDF when its source is c
   await waitFor(() => expect(cancel).toHaveBeenCalled());
   expect(mocks.destroy).toHaveBeenCalled();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
+});
+
+it("renders original text and safe PDF links for the authorized page with active content disabled", async () => {
+  const { api } = fixture();
+  const onPage = vi.fn();
+  mocks.annotations.mockResolvedValue([
+    { id: "internal", annotationType: 2, rect: [0, 0, 100, 20], dest: [1, { name: "Fit" }] },
+    { id: "unsafe", annotationType: 2, rect: [0, 20, 100, 40], url: "javascript:alert(1)" },
+    { id: "form", annotationType: 20, rect: [0, 40, 100, 60] },
+  ]);
+  mocks.annotationRender.mockImplementation((options: {
+    div: HTMLElement; annotations: Record<string, unknown>[];
+    linkService: { goToDestination: (value: unknown[]) => Promise<void> };
+  }) => {
+    for (const item of options.annotations) {
+      const link = document.createElement("a");
+      link.href = "#fixture";
+      link.onclick = (event) => { event.preventDefault(); void options.linkService.goToDestination(item.dest as unknown[]); };
+      options.div.append(link);
+    }
+    return Promise.resolve();
+  });
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 3, pageId: "page3" }} onPage={onPage} onBack={vi.fn()} />);
+  expect(await screen.findByRole("document", { name: "Selectable original PDF text, page 3" })).toHaveTextContent("Embedded text fixture");
+  const link = await screen.findByRole("link", { name: "Go to linked PDF page" });
+  expect(mocks.getDocument).toHaveBeenCalledWith(expect.objectContaining({ enableXfa: false, disableAutoFetch: true }));
+  expect(mocks.annotationRender).toHaveBeenCalledWith(expect.objectContaining({
+    renderForms: false, enableScripting: false, hasJSActions: false,
+    annotations: [expect.objectContaining({ id: "internal" })],
+  }));
+  await userEvent.click(link);
+  await waitFor(() => expect(onPage).toHaveBeenCalledWith(2));
+});
+
+it("cancels text and destroys annotation layers when the authorized source is cleared", async () => {
+  const { api } = fixture();
+  const props = { api, onPage: vi.fn(), onBack: vi.fn() };
+  const view = render(<PdfViewer {...props} target={{ documentId: "doc", page: 1 }} />);
+  await waitFor(() => expect(mocks.annotationRender).toHaveBeenCalled());
+  view.rerender(<PdfViewer {...props} target={null} />);
+  expect(mocks.textCancel).toHaveBeenCalled();
+  expect(mocks.annotationDestroy).toHaveBeenCalled();
+  expect(screen.queryByRole("document")).not.toBeInTheDocument();
+});
+
+it("keeps the original canvas visible when optional accessibility rendering fails safely", async () => {
+  const { api } = fixture();
+  mocks.textRender.mockRejectedValue(new Error("PRIVATE fixture parser detail"));
+  render(<PdfViewer api={api} target={{ documentId: "doc", page: 1 }} onPage={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByText("Selectable text or PDF links could not be loaded. The original page remains visible.");
+  expect(screen.getByRole("img", { name: "Original PDF page 1" })).toBeVisible();
+  expect(document.body).not.toHaveTextContent("PRIVATE");
+});
+
+it("keeps delayed old text out of the newly selected original page", async () => {
+  const { api } = fixture();
+  let finish!: () => void;
+  mocks.textRender.mockImplementationOnce(({ container }: { container: HTMLElement }) =>
+    new Promise<void>((resolve) => { finish = () => { container.textContent = "STALE page one text"; resolve(); }; }));
+  const props = { api, onPage: vi.fn(), onBack: vi.fn() };
+  const view = render(<PdfViewer {...props} target={{ documentId: "doc", page: 1 }} />);
+  await waitFor(() => expect(mocks.textRender).toHaveBeenCalledTimes(1));
+  view.rerender(<PdfViewer {...props} target={{ documentId: "doc", page: 2 }} />);
+  expect(screen.queryByRole("img", { name: "Original PDF page 1" })).not.toBeInTheDocument();
+  const current = await screen.findByRole("document", { name: "Selectable original PDF text, page 2" });
+  await waitFor(() => expect(current).toHaveTextContent("Embedded text fixture"));
+  await act(async () => finish());
+  expect(current).not.toHaveTextContent("STALE");
+  expect(mocks.textCancel).toHaveBeenCalled();
 });
