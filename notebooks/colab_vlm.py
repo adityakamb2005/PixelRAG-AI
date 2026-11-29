@@ -57,7 +57,11 @@ def digest(path: Path) -> str:
 def regular(path: Path, limit: int) -> bytes:
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
         raise ProbeError("unsafe_or_oversized_input")
-    return path.read_bytes()
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ProbeError("unsafe_or_oversized_input")
+    return data
 
 
 def select_source(inputs: Path, pages: Path | None = None) -> tuple[Path, dict]:
@@ -77,10 +81,10 @@ def select_source(inputs: Path, pages: Path | None = None) -> tuple[Path, dict]:
     # verify_reports validates ordering, page/row and image metadata against pages.
     path = (inputs / hit["image"]["path"] if pages is None
             else pages / Path(hit["image"]["path"]).name)
-    regular(path, 52_428_800)
-    if path.parent.is_symlink() or digest(path) != hit["image"]["sha256"]:
+    image_bytes = regular(path, 52_428_800)
+    if path.parent.is_symlink() or hashlib.sha256(image_bytes).hexdigest() != hit["image"]["sha256"]:
         raise ProbeError("source_image_checksum_mismatch")
-    with Image.open(path) as image:
+    with Image.open(io.BytesIO(image_bytes)) as image:
         if (image.format != "PNG" or image.size != (hit["image"]["width"], hit["image"]["height"])
                 or image.width * image.height > 25_000_000):
             raise ProbeError("source_image_mapping_mismatch")
@@ -165,9 +169,10 @@ def prepare_image(image: Path, source: dict, variant: str = DEFAULT_VARIANT,
     mode = GENERATION_VARIANTS[variant]["mode"]
     if (mode == "manual_crop") != (crop is not None):
         raise ProbeError("crop_variant_mismatch")
-    if digest(image) != source["image"]["sha256"]:
+    image_bytes = regular(image, 52_428_800)
+    if hashlib.sha256(image_bytes).hexdigest() != source["image"]["sha256"]:
         raise ProbeError("source_image_checksum_mismatch")
-    with Image.open(image) as original:
+    with Image.open(io.BytesIO(image_bytes)) as original:
         width, height = original.size
         if (width, height) != (source["image"]["width"], source["image"]["height"]):
             raise ProbeError("source_image_mapping_mismatch")

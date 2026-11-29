@@ -99,6 +99,11 @@ selected PNG. It excludes the PDF, vectors, FAISS bytes, weights, credentials an
 previous answers. It is still **private document material**. Each attempt uses a
 fresh UUID directory, preserving previous exports.
 
+The builder checks the SHA-256 of the exact report and PNG bytes written to the
+archive. It enforces the notebook's 12 MiB upload and 16 MiB expanded limits
+before creating the export. Use the default ignored `.local/colab/vlm/` path
+for exports inside the checkout, or specify a private destination outside it.
+
 1. Open `notebooks/pixelrag_colab_vlm.ipynb` in the existing Colab account.
 2. Select a free T4 runtime and run all cells. Upload the printed private ZIP once
    when prompted; compare its printed hash with the local receipt.

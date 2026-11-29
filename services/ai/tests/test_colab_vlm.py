@@ -2,6 +2,7 @@
 import copy
 from contextlib import nullcontext
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -126,9 +127,64 @@ def test_bundle_requires_original_pdf_hash_and_keeps_private_payload_out_of_sour
         assert "inputs/pages/page-12.png" in names and "inputs/pages/page-7.png" not in names
         assert "inputs/retrieval.json" in names and "notebooks/vlm-model-pin.json" in names
         assert "notebooks/deps/colab-t4-py313-legacy-v1.lock" in names
+        assert "services/ai/src/pixelrag_ai/vlm.py" in names
+        assert "services/ai/src/pixelrag_ai/main.py" not in names
         assert not any(name.endswith((".pdf", ".faiss", ".npz", ".safetensors")) or ".env" in name for name in names)
     assert receipt["inference_executed"] is False
     assert builder.prepare(inputs, pdf, destination)["archive"] != receipt["archive"]
+
+
+@pytest.mark.parametrize("filename", ["retrieval.json", "evaluation.json", "pages/page-12.png"])
+def test_bundle_rechecks_the_bytes_it_writes_after_selection(inputs, tmp_path, monkeypatch, filename):
+    builder = load_script("prepare-colab-vlm")
+    pdf = tmp_path / "permitted.pdf"
+    pdf.write_bytes(b"%PDF-synthetic identity only")
+    destination = tmp_path / "exports"
+    def select_then_change(*args):
+        result = vlm.select_source(*args)
+        (inputs / filename).write_bytes(b"unexpected private replacement")
+        return result
+
+    monkeypatch.setattr(builder, "select_source", select_then_change)
+    with pytest.raises(ValueError, match="bundle_input_changed"):
+        builder.prepare(inputs, pdf, destination)
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize(("limit", "error", "code"), [
+    ("MAX_EXPANDED", vlm.ProbeError, "unsafe_or_oversized_input"),
+    ("MAX_ARCHIVE", ValueError, "bundle_exceeds_upload_limit"),
+])
+def test_bundle_fails_before_creating_output_when_notebook_limits_are_exceeded(inputs, tmp_path, monkeypatch, limit, error, code):
+    builder = load_script("prepare-colab-vlm")
+    pdf = tmp_path / "permitted.pdf"
+    pdf.write_bytes(b"%PDF-synthetic identity only")
+    destination = tmp_path / "exports"
+    monkeypatch.setattr(builder, limit, 1024)
+    with pytest.raises(error, match=code):
+        builder.prepare(inputs, pdf, destination)
+    assert not destination.exists()
+
+
+def test_bundle_rejects_public_checkout_output_before_reading_private_inputs(tmp_path, monkeypatch):
+    builder = load_script("prepare-colab-vlm")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    destination = tmp_path / "docs/exports"
+    with pytest.raises(ValueError, match="in_checkout_destination_must_be_private"):
+        builder.prepare(tmp_path / "missing", tmp_path / "missing.pdf", destination)
+    assert not destination.exists()
+
+
+def test_regular_input_reads_at_most_one_extra_byte_if_size_changes(tmp_path, monkeypatch):
+    path = tmp_path / "small"
+    path.write_bytes(b"x")
+    later = io.BytesIO(b"longer replacement")
+    read = Mock(wraps=later.read)
+    monkeypatch.setattr(later, "read", read)
+    monkeypatch.setattr(Path, "open", lambda *args: later)
+    with pytest.raises(vlm.ProbeError, match="oversized_input"):
+        vlm.regular(path, 4)
+    read.assert_called_once_with(5)
 
 
 def test_generation_pin_is_distinct_from_embedding_and_no_gpu_execution_outputs():
