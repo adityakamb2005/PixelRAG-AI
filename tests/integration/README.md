@@ -41,7 +41,28 @@ Remove the variables from the invoking process after the controlled run.
 `deployment.test.mjs` checks private ingress, privilege/resource configuration and
 locked builds. Compose syntax can be checked without a running Docker daemon.
 
+## Native PostgreSQL concurrency suite (local only)
+
+Point `PIXELRAG_TEST_PG_BIN` to a trusted local PostgreSQL binary directory
+containing `postgres`, `pg_ctl` and `initdb`. On Windows the following uses the
+reviewed 17.12 test binaries if available in the ignored A: cache.
+
+```powershell
+. .\scripts\dev-environment.ps1
+$env:PIXELRAG_TEST_PG_BIN = (Resolve-Path .local/validation/postgres-17.12/dist/bin).Path
+services/api/.venv/Scripts/python.exe -m pytest -q --asyncio-mode=auto -o asyncio_default_fixture_loop_scope=function tests/integration/test_postgres_races.py
+```
+
+The suite initializes its own disposable loopback cluster with SCRAM and a
+random role/password, applies the two migrations over test Supabase schemas and
+stops its own server. All data is synthetic. Omitting the binary setting skips
+the native tests. Separate sessions exercise skip-locked claims, reclaim and
+backoff, heartbeat expiry during a document lock wait, deletion racing
+publication and simultaneous same-key reservations. PGlite remains the ordinary
+single-connection workflow harness.
+
 ## Opt-in live security checks
+
 `npm run test:live` requires an existing ready document/page owned by test user A,
 an unrelated test user B, and these process environment variables:
 

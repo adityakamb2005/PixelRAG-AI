@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from pixelrag_api.worker import Worker
+from pixelrag_api.worker import Queue, Worker
 import pixelrag_api.worker as worker_module
 
 
@@ -18,6 +18,27 @@ def worker_fixture():
     worker = Worker(queue, object(), object())
     worker.process = AsyncMock()
     return worker, queue
+
+
+async def test_claim_continues_if_candidate_is_no_longer_due(settings):
+    owner, stale_doc, next_doc, job_id = (uuid4() for _ in range(4))
+    connection = MagicMock(execute=AsyncMock())
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = connection
+    connection.fetchrow = AsyncMock(side_effect=[
+        {"owner_id": owner, "id": stale_doc}, None,
+        {"owner_id": owner, "id": next_doc, "status": "queued", "sha256": "f" * 64,
+         "storage_path": f"{owner}/{next_doc}/original.pdf"},
+        {"id": job_id, "kind": "ingest", "attempt": 0, "max_attempts": 3},
+        {"id": job_id, "document_id": next_doc, "attempt": 1},
+    ])
+
+    claimed = await Queue(pool, settings).claim()
+
+    assert claimed["document_id"] == next_doc and claimed["attempt"] == 1
+    connection.execute.assert_awaited_once()
+    assert connection.execute.await_args.args[1:] == (owner, next_doc)
+    assert connection.transaction.call_count == 2
 
 
 @pytest.mark.parametrize("failed_stage", ["recover_messages", "reconcile_uploads", "expire_requests", "all"])

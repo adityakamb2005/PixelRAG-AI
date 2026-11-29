@@ -106,17 +106,23 @@ class Queue:
             async with self.pool.acquire() as conn, conn.transaction():
                 doc = await conn.fetchrow("""select d.* from public.documents d
                     where exists(select 1 from public.processing_jobs j where j.document_id=d.id and j.owner_id=d.owner_id
-                    and ((j.status='queued' and j.available_at<=now()) or
-                         (j.status in ('rendering','embedding','indexing') and j.lease_expires_at<now())))
+                    and ((j.status='queued' and j.available_at<=statement_timestamp()) or
+                         (j.status in ('rendering','embedding','indexing') and j.lease_expires_at<=statement_timestamp())))
                     order by d.created_at,d.id for update of d skip locked limit 1""")
                 if not doc:
                     return None
                 job = await conn.fetchrow(
                     """select * from public.processing_jobs where owner_id=$1 and document_id=$2
-                    and status in ('queued','rendering','embedding','indexing') for update""",
+                    and ((status='queued' and available_at<=statement_timestamp()) or
+                         (status in ('rendering','embedding','indexing') and lease_expires_at<=statement_timestamp()))
+                    for update""",
                     doc["owner_id"],
                     doc["id"],
                 )
+                if job is None:
+                    # The first statement may have seen a job another transaction
+                    # renewed or completed just before the document lock was taken.
+                    continue
                 if job["attempt"] >= job["max_attempts"]:
                     await self._terminal(conn, job, "ATTEMPTS_EXHAUSTED")
                     continue
@@ -128,7 +134,7 @@ class Queue:
                 lease = uuid4()
                 row = await conn.fetchrow(
                     """update public.processing_jobs set attempt=attempt+1,status=$4,
-                    lease_token=$3,lease_expires_at=now()+make_interval(secs=>$5),worker_id=$6,error_code=null
+                    lease_token=$3,lease_expires_at=clock_timestamp()+make_interval(secs=>$5),worker_id=$6,error_code=null
                     where owner_id=$1 and id=$2 returning *""",
                     doc["owner_id"],
                     job["id"],
@@ -174,13 +180,18 @@ class Queue:
             job["owner_id"],
             job["document_id"],
         )
+        # Job mutators acquire the document first. Evaluate expiry in the next
+        # statement, after any wait on that lock, rather than at transaction start.
         current = await conn.fetchrow(
             """select * from public.processing_jobs where owner_id=$1 and id=$2 and lease_token=$3
-            and attempt=$4 and lease_expires_at>now() and status in ('rendering','embedding','indexing') for update""",
+            and attempt=$4 and document_id=$5 and kind=$6 and lease_expires_at>clock_timestamp()
+            and status in ('rendering','embedding','indexing') for update""",
             job["owner_id"],
             job["id"],
             job["lease_token"],
             job["attempt"],
+            job["document_id"],
+            job["kind"],
         )
         if (
             not doc
@@ -194,7 +205,7 @@ class Queue:
         async with self.pool.acquire() as conn, conn.transaction():
             await self.fence(conn, job)
             await conn.execute(
-                """update public.processing_jobs set lease_expires_at=now()+make_interval(secs=>$4)
+                """update public.processing_jobs set lease_expires_at=clock_timestamp()+make_interval(secs=>$4)
                 where owner_id=$1 and id=$2 and lease_token=$3""",
                 job["owner_id"],
                 job["id"],
