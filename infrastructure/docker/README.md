@@ -56,6 +56,18 @@ inspection, not a CPU substitute for Qwen inference. For a reviewed NVIDIA Linux
 docker compose --env-file .env -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.gpu.yaml up --build
 ```
 
+Default startup brings up API and AI for inspection. The worker belongs to the
+`processing` profile. After verifying the database, pinned runtime and a real
+embedding/query on the configured private AI instance, explicitly start one worker
+in a second terminal:
+
+```powershell
+docker compose --env-file .env -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.gpu.yaml up -d --build --scale worker=1 worker
+```
+
+Stop that worker before maintenance or changing its inference target. A successful
+`/healthz` probe only establishes process liveness.
+
 For AI on a separate cloud host while keeping the existing verified backend local,
 use standalone `compose.cloud-gpu.yaml` and the [cloud runbook](../../docs/cloud-gpu.md).
 It loads an AI-only secret file, reserves one GPU, mounts the pinned snapshot read-only

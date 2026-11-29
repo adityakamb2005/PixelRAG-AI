@@ -71,6 +71,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose --env-file .env.example -f infrastructure/docker/compose.yaml config --no-env-resolution --quiet
+      - run: docker compose --profile processing --env-file .env.example -f infrastructure/docker/compose.yaml config --no-env-resolution --quiet
       - run: docker build -f infrastructure/docker/api.Dockerfile -t pixelrag-api:ci .
       - run: docker build --target service -f infrastructure/docker/ai.Dockerfile -t pixelrag-ai:ci .

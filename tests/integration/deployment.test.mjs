@@ -30,6 +30,9 @@ test('deployment isolates AI and worker ingress, limits resources and drops priv
   const compose = YAML.parse(await read('infrastructure/docker/compose.yaml'));
   assert.equal(compose.services.ai.ports, undefined);
   assert.equal(compose.services.worker.ports, undefined);
+  assert.deepEqual(compose.services.worker.profiles, ['processing']);
+  assert.equal(compose.services.api.profiles, undefined);
+  assert.equal(compose.services.ai.profiles, undefined);
   assert.ok(compose.services.api.ports.every(port => port.startsWith('127.0.0.1:')));
   for (const service of Object.values(compose.services)) {
     assert.equal(service.read_only, true);

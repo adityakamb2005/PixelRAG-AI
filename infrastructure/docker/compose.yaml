@@ -40,6 +40,8 @@ services:
     restart: unless-stopped
     networks: [services]
   worker:
+    # Start explicitly after the private AI runtime passes application preflight.
+    profiles: [processing]
     build:
       context: ../..
       dockerfile: infrastructure/docker/api.Dockerfile
