@@ -189,6 +189,16 @@ authorizes work without a newly inserted reservation. Isolated SQL checks cover
 retention, owner-scoped replay and batch boundaries; the single-connection harness
 does not establish real concurrent PostgreSQL race behavior.
 
+Abandoned upload reconciliation locks one eligible reservation at a time, up to
+20 per tick, and checks for the owner's committed document before purging any
+private objects. All Storage calls in the sweep share a 30-second deadline.
+Each row commits independently. A failed purge retains its object reference and
+the ten-minute age check delays its next attempt. Clearing a reference preserves
+an existing terminal response, including a quota failure. An interrupted request
+that was still in progress receives a retryable 502. This sweep covers objects
+identified by durable upload reservations. Untracked late writes after successful
+cleanup still require separate reconciliation.
+
 Deletion retains idempotency keys and request digests through their retention
 window while clearing cached response content/resource IDs. A deleted document's
 upload replay and deleted conversation's turn replay become stable 404 results;

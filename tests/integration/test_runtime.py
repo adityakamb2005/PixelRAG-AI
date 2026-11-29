@@ -321,6 +321,67 @@ async def test_actual_sql_upload_reservation_fences_late_publication_after_recon
     assert replay.value.status == 502
 
 
+async def test_actual_sql_failed_upload_purge_retains_replay_and_allows_other_cleanup(system):
+    pool, owner, other, repo, storage, ai, queue, client = system
+    blocked, removable, key, other_key = (uuid4() for _ in range(4))
+    failure = APIError(413, "quota_exceeded", "Document storage quota exceeded.")
+    stamp = datetime.now(timezone.utc) - timedelta(minutes=20)
+    await pool.execute("""INSERT INTO idempotency_requests
+        (owner_id,operation,key,request_sha256,resource_ids,created_at,updated_at,status,response_status,response_body)
+        VALUES($1,'upload_document',$2,$3,$4::jsonb,$5,$5,'failed',413,$6::jsonb),
+              ($7,'upload_document',$8,$3,$9::jsonb,$5,$5::timestamptz+interval '1 second','in_progress',null,null)""",
+        owner, key, 'a' * 64, json.dumps({'document_id': str(blocked)}), stamp,
+        json.dumps(failure.body()), other, other_key, json.dumps({'document_id': str(removable)}))
+    for identity, document in ((owner, blocked), (other, removable)):
+        storage.objects['documents', f'{identity}/{document}/original.pdf'] = b'%PDF-fixture'
+    attempted = []
+    purge = storage.purge
+
+    async def partially_available(identity, document):
+        attempted.append((identity, document))
+        if identity == str(owner):
+            raise OSError('synthetic storage outage')
+        await purge(identity, document)
+
+    storage.purge = partially_available
+    with pytest.raises(RuntimeError, match='Upload cleanup incomplete'):
+        await queue.reconcile_uploads(storage)
+    # Only this candidate retains its resource reservation; the other owner's
+    # independently committed cleanup must survive a neighboring Storage error.
+    assert attempted == [(str(owner), str(blocked)), (str(other), str(removable))]
+    assert set(storage.objects) == {('documents', f'{owner}/{blocked}/original.pdf')}
+    retained = await pool.fetchval('SELECT resource_ids FROM idempotency_requests WHERE owner_id=$1 AND key=$2', owner, key)
+    assert json.loads(retained) == {'document_id': str(blocked)}
+    for identity, replay_key, expected in ((owner, key, 413), (other, other_key, 502)):
+        with pytest.raises(APIError) as replay:
+            await repo.reserve(identity, 'upload_document', replay_key, 'a' * 64, {})
+        assert replay.value.status == expected
+    await queue.reconcile_uploads(storage)
+    assert len(attempted) == 2  # Failed cleanup respects the age threshold before retry.
+
+
+async def test_actual_sql_reconciliation_keeps_committed_source_and_failure_response(system):
+    pool, owner, other, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    identity = accepted.json()['document']['id']
+    key = uuid4()
+    failure = APIError(409, 'conflict', 'The request conflicts with the current state.')
+    await pool.execute("""INSERT INTO idempotency_requests
+        (owner_id,operation,key,request_sha256,resource_ids,created_at,updated_at,status,response_status,response_body)
+        VALUES($1,'upload_document',$2,$3,$4::jsonb,now()-interval '20 minutes',now()-interval '20 minutes',
+               'failed',409,$5::jsonb)""", owner, key, 'a' * 64, json.dumps({'document_id': identity}),
+        json.dumps(failure.body()))
+    objects = dict(storage.objects)
+    await queue.reconcile_uploads(storage)
+    assert objects and storage.objects == objects
+    assert json.loads(await pool.fetchval('SELECT resource_ids FROM idempotency_requests WHERE owner_id=$1 AND key=$2',
+                                          owner, key)) == {}
+    with pytest.raises(APIError) as replay:
+        await repo.reserve(owner, 'upload_document', key, 'a' * 64, {})
+    assert replay.value.body()['error']['code'] == 'conflict'
+    assert replay.value.status == 409
+
+
 async def test_actual_sql_crash_recovery_fails_stale_turns_without_failing_fresh_requests(system):
     """Seed crash checkpoints with aged INSERTs; do not change production clock/triggers."""
     pool, owner, foreign, repo, storage, ai, queue, client = system

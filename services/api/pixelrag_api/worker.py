@@ -343,35 +343,57 @@ class Queue:
                 encoded(error.body()),
             )
 
+    @staticmethod
+    async def _purge_abandoned_upload(conn: asyncpg.Connection, row: asyncpg.Record,
+                                      storage: Storage, deadline: float) -> bool:
+        try:
+            identity = UUID(json.loads(row["resource_ids"])["document_id"])
+        except (ValueError, TypeError, AttributeError):
+            return False
+        exists = await conn.fetchval(
+            "select exists(select 1 from public.documents where owner_id=$1 and id=$2)",
+            row["owner_id"], identity,
+        )
+        if exists:
+            return True
+        try:
+            async with asyncio.timeout_at(deadline):
+                await storage.purge(str(row["owner_id"]), str(identity))
+        except Exception:
+            # Retain the reference if even part of this purge is uncertain.
+            return False
+        return True
+
     async def reconcile_uploads(self, storage: Storage) -> None:
-        # Reservations survive a crash between object upload and DB commit. Work in
-        # bounded batches; never delete an object referenced by a committed document.
-        async with self.pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch("""select * from public.idempotency_requests where operation='upload_document'
-                and status in ('in_progress','failed') and updated_at<now()-interval '10 minutes'
-                and resource_ids ? 'document_id' order by updated_at for update skip locked limit 20""")
-            for row in rows:
-                identity = UUID(json.loads(row["resource_ids"])["document_id"])
-                exists = await conn.fetchval(
-                    "select exists(select 1 from public.documents where owner_id=$1 and id=$2)",
-                    row["owner_id"],
-                    identity,
-                )
-                if not exists:
-                    await storage.purge(str(row["owner_id"]), str(identity))
-                error = APIError(
-                    502,
-                    "storage_unavailable",
-                    "The upload was interrupted. Submit a new request.",
-                    True,
-                )
+        # One transaction per reservation. The same row fences create_document;
+        # never purge a committed document or lock a batch across Storage calls.
+        error = APIError(502, "storage_unavailable", "The upload was interrupted. Submit a new request.", True)
+        incomplete = False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30
+        for _ in range(20):
+            if loop.time() >= deadline:
+                break
+            async with self.pool.acquire() as conn, conn.transaction():
+                row = await conn.fetchrow("""select * from public.idempotency_requests where operation='upload_document'
+                    and status in ('in_progress','failed') and updated_at<now()-interval '10 minutes'
+                    and resource_ids ? 'document_id' order by updated_at,id limit 1 for update skip locked""")
+                if row is None:
+                    break
+                cleared = await self._purge_abandoned_upload(conn, row, storage, deadline)
+                incomplete |= not cleared
                 await conn.execute(
-                    """update public.idempotency_requests set status='failed',resource_ids='{}'::jsonb,
-                    response_status=502,response_body=$3::jsonb where owner_id=$1 and id=$2""",
-                    row["owner_id"],
-                    row["id"],
-                    encoded(error.body()),
+                    """update public.idempotency_requests set status='failed',
+                    resource_ids=case when $3 then '{}'::jsonb else resource_ids end,
+                    response_status=case when status='failed' then response_status else 502 end,
+                    response_body=case when status='failed' then response_body else $4::jsonb end
+                    where owner_id=$1 and id=$2""",
+                    row["owner_id"], row["id"], cleared, encoded(error.body()),
                 )
+        if incomplete:
+            # Worker.tick reports a single content-free maintenance event. The
+            # updated_at trigger delays retries even when a provider fails fast.
+            raise RuntimeError("Upload cleanup incomplete.")
 
     async def expire_requests(self) -> int:
         # Expiry is a bounded cache-maintenance operation, never permission to
