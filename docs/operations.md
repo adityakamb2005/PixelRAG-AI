@@ -160,3 +160,30 @@ Full orphan/account deletion remains a release gate. Existing page keys are shar
 across retries, and an in-flight build may commit late. A durable tombstone/fence
 and an authorized account-write freeze are needed before destructive account-wide
 cleanup; deleting Auth rows alone conflicts with the intentional RESTRICT FKs.
+
+### Prune retired index files for one ready document
+
+Use the API service environment to inspect up to 32 candidate keys for an
+operator-selected owner and document. From the bootstrapped repository root:
+
+```powershell
+& .\services\api\.venv\Scripts\python.exe -m pixelrag_api.prune_indexes --owner $ownerId --document $documentId
+```
+
+To remove a batch, rerun the command with `--apply`. The command rechecks all
+conditions under a document lock and retains the lock through the Storage DELETE.
+It declines a busy or non-ready document, including a scoped pending assistant
+turn. Only exact `index.faiss` and `manifest.json` keys in obsolete canonical UUID
+version directories are eligible. The current index and every version cited by a
+persisted message are protected. The command reports counts and checks the DB
+catalog again after Storage acknowledges the request. For an uncertain outcome
+rerun the inspection. Repeat successful batches until the selected count is zero.
+
+Apply mode verifies the managed Supabase project reference in both the DB
+connection and the HTTPS Storage origin. It accepts a canonical direct DB host
+or a Supavisor pooler with a project-qualified username and verifies the database
+TLS certificate and hostname. Configure the trusted database CA in the server
+environment. A custom origin whose project identity cannot be established
+supports inspection only. This operation covers retired index objects of a ready
+document. Absent documents, originals, page images and account erasure still
+require their own lifecycle controls.
