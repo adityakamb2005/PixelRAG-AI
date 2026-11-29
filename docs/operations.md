@@ -72,8 +72,10 @@ safe fields; restrict log access/retention and test failure/disconnect redaction
 The worker emits allowlisted job, lease, maintenance and fatal events as JSON, with
 canonical job IDs, stage, safe code and finite duration when available. Its logger
 does not enable root/HTTPX INFO output or render arbitrary message arguments and
-tracebacks. `WORKER_FAILED` plus exit 1 means startup/runtime failed; exit 130 means
-interruption/cancellation. Alert on repeated maintenance failures even while jobs
+tracebacks. `WORKER_FAILED` plus exit 1 indicates an unexpected failure.
+A handled SIGTERM on a supported event loop exits 0 after cancellation and cleanup.
+Ctrl-C or other unhandled cancellation exits 130. Check actual signal delivery and
+lease reclaim on the target container. Alert on repeated maintenance failures even while jobs
 continue to be processed; their recovery work remains outstanding.
 
 ## Backup contents and consistency

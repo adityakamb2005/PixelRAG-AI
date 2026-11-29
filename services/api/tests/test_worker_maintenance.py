@@ -1,6 +1,10 @@
 """Durable worker scheduling fixtures; no database or Storage service is contacted."""
 import asyncio
 import logging
+import signal
+import subprocess
+import sys
+from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -110,3 +114,84 @@ async def test_worker_shutdown_cancellation_still_closes_pool_and_http_client(se
         await worker_module.run()
     pool.close.assert_awaited_once_with()
     client.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["client_entry", "worker_construction"])
+async def test_partial_worker_startup_closes_acquired_pool(settings, monkeypatch, failure):
+    pool = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(worker_module, "Settings", lambda: settings)
+    monkeypatch.setattr(worker_module.asyncpg, "create_pool", AsyncMock(return_value=pool))
+    client = MagicMock()
+    monkeypatch.setattr(worker_module.httpx, "AsyncClient", lambda **kwargs: client)
+    error = RuntimeError("startup fixture")
+    if failure == "client_entry":
+        client.__aenter__.side_effect = error
+    else:
+        monkeypatch.setattr(worker_module, "Worker", MagicMock(side_effect=error))
+    with pytest.raises(RuntimeError, match="startup fixture"):
+        await worker_module.run()
+    pool.close.assert_awaited_once()
+    assert client.__aexit__.await_count == int(failure == "worker_construction")
+
+
+async def test_service_stop_cancels_once_and_waits_for_cleanup(monkeypatch):
+    loop = asyncio.get_running_loop()
+    installed = {}
+    monkeypatch.setattr(loop, "add_signal_handler", lambda signum, callback: installed.update({signum: callback}))
+    remove = MagicMock()
+    monkeypatch.setattr(loop, "remove_signal_handler", remove)
+    started, cleaning, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def worker():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await finish.wait()
+
+    monkeypatch.setattr(worker_module, "run", worker)
+    async with asyncio.timeout(2):
+        service = asyncio.create_task(worker_module.run_service())
+        await started.wait()
+        installed[signal.SIGTERM]()
+        await cleaning.wait()
+        installed[signal.SIGTERM]()
+        assert not service.done()
+        finish.set()
+        await service
+    remove.assert_called_once_with(signal.SIGTERM)
+
+
+@pytest.mark.parametrize("supports_signals", [True, False])
+async def test_service_keeps_unrelated_cancellation_on_supported_and_unsupported_loops(monkeypatch, supports_signals):
+    loop = asyncio.get_running_loop()
+    install = MagicMock(side_effect=None if supports_signals else NotImplementedError())
+    remove = MagicMock()
+    monkeypatch.setattr(loop, "add_signal_handler", install)
+    monkeypatch.setattr(loop, "remove_signal_handler", remove)
+    monkeypatch.setattr(worker_module, "run", AsyncMock(side_effect=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        await worker_module.run_service()
+    assert remove.call_count == int(supports_signals)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix event loop SIGTERM delivery")
+def test_unix_worker_entrypoint_handles_real_sigterm_and_runs_cleanup():
+    # Deliver the signal only to this isolated child, after its handler is installed.
+    program = dedent("""\
+        import asyncio, os, signal
+        from pixelrag_api import worker
+        async def fixture():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                print('cleanup complete')
+        worker.run = fixture
+        raise SystemExit(worker.main())
+    """)
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "cleanup complete"

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import signal
 import time
 from uuid import UUID, uuid4, uuid5
 
@@ -529,7 +530,7 @@ class Worker:
             await asyncio.gather(task, heartbeat, return_exceptions=True)
 
 
-async def run():
+async def run() -> None:
     settings = Settings()
     pool = await asyncpg.create_pool(
         settings.database_url.get_secret_value(),
@@ -537,21 +538,50 @@ async def run():
         max_size=5,
         command_timeout=30,
     )
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
-        queue = Queue(pool, settings)
-        worker = Worker(queue, AI(settings, client), Storage(settings, client))
-        try:
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+            queue = Queue(pool, settings)
+            worker = Worker(queue, AI(settings, client), Storage(settings, client))
             while True:
                 if not await worker.tick():
                     await asyncio.sleep(2)
-        finally:
+    finally:
+        # asyncpg terminates remaining connections if close() is cancelled.
+        async with asyncio.timeout(5):
             await pool.close()
+
+
+async def run_service() -> None:
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    assert task is not None
+    stopping = False
+
+    def stop() -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            task.cancel()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, stop)
+    except NotImplementedError:
+        # Windows event loops use asyncio.run's normal console interrupt path.
+        await run()
+        return
+    try:
+        await run()
+    except asyncio.CancelledError:
+        if not stopping:
+            raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 def main() -> int:
     configure_worker_logging()
     try:
-        asyncio.run(run())
+        asyncio.run(run_service())
     except (asyncio.CancelledError, KeyboardInterrupt):
         return 130
     except Exception:
