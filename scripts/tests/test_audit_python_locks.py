@@ -3,6 +3,10 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from contextlib import redirect_stdout
+import io
+import json
 
 spec = importlib.util.spec_from_file_location("audit", Path(__file__).resolve().parents[1] / "audit-python-locks.py")
 audit = importlib.util.module_from_spec(spec)
@@ -44,9 +48,24 @@ class LockAuditTests(unittest.TestCase):
         self.assertEqual(result[0]["advisory_ids"], ["GHSA-test", "PYSEC-alias"])
 
     def test_incomplete_malformed_response_fails_closed(self):
-        for response in ({}, {"results": []}, {"results": [None]}, {"results": [{"vulns": None}]}, {"results": [{"vulns": [{}]}]}):
+        for response in ({}, {"results": []}, {"results": [None]}, {"results": [{"next_page_token": "more"}]},
+                         {"results": [{"vulns": None}]}, {"results": [{"vulns": [{}]}]}):
             with self.subTest(response=response), self.assertRaises(ValueError):
                 audit.summarize([("torch", "2.9.1")], response)
+
+    def test_candidate_queries_public_and_local_versions_and_fails_for_either(self):
+        for affected in ("2.13.0", "2.13.0+cu130"):
+            def response(pairs):
+                self.assertIn(("torch", "2.13.0"), pairs)
+                self.assertIn(("torch", "2.13.0+cu130"), pairs)
+                return {"results": [{"vulns": [{"id": "synthetic-advisory"}]} if pair == ("torch", affected) else {}
+                                    for pair in pairs]}
+
+            out = io.StringIO()
+            with self.subTest(affected=affected), patch("sys.argv", ["audit", "--candidate-cu130"]), \
+                 patch.object(audit, "request_batch", side_effect=response), redirect_stdout(out):
+                self.assertEqual(audit.main(), 1)
+            self.assertEqual(list(json.loads(out.getvalue())["scope"]), ["services/ai/candidates/cu130-py312.lock"])
 
 
 if __name__ == "__main__":

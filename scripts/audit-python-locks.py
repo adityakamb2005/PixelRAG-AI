@@ -1,7 +1,8 @@
 """Query public OSV records for exact locked versions; no environment/credentials read.
 
 Default: API/AI CPU locks and pinned build tools. --include-gpu adds the reviewed
-production CUDA and current Colab profiles. A finding or an unavailable audit fails
+production CUDA and current Colab profiles. --candidate-cu130 selects the separate
+CPython 3.12 candidate instead. A finding or an unavailable audit fails
 closed. Resolution is not installation, exploitability analysis or GPU validation.
 """
 from __future__ import annotations
@@ -79,8 +80,8 @@ def summarize(packages: list[tuple[str, str]], response: dict) -> list[dict]:
         raise ValueError("Incomplete OSV response")
     findings = []
     for (name, version), result in zip(packages, results, strict=True):
-        if not isinstance(result, dict):
-            raise ValueError("Invalid OSV result")
+        if not isinstance(result, dict) or result.get("next_page_token"):
+            raise ValueError("Invalid or incomplete OSV result")
         vulns = result.get("vulns", [])
         if not isinstance(vulns, list) or any(
             not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
@@ -95,15 +96,23 @@ def summarize(packages: list[tuple[str, str]], response: dict) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--include-gpu", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--include-gpu", action="store_true")
+    scope.add_argument("--candidate-cu130", action="store_true",
+                       help="Audit only the isolated CPython 3.12 cu130 candidate.")
     args = parser.parse_args()
     paths = ["services/api/uv.lock", "services/api/pyproject.toml", "services/ai/uv.lock",
              "services/ai/requirements-build.lock"]
     if args.include_gpu:
         paths += ["services/ai/requirements-gpu.lock", "notebooks/deps/colab-t4-py313.lock"]
+    if args.candidate_cu130:
+        paths = ["services/ai/candidates/cu130-py312.lock"]
     try:
         scopes = {path: locked_packages(ROOT / path) for path in paths}
-        packages = sorted(set(pair for values in scopes.values() for pair in values))
+        exact = {pair for values in scopes.values() for pair in values}
+        # PyPI advisories can name the public version without the CUDA local tag.
+        packages = sorted(exact | {(name, version.split("+", 1)[0])
+                                   for name, version in exact if "+" in version})
         findings = summarize(packages, request_batch(packages))
         print(json.dumps({"checked_at": datetime.now(timezone.utc).isoformat(),
                           "source": "https://api.osv.dev/v1/querybatch",

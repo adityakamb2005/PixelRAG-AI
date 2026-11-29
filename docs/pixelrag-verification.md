@@ -271,6 +271,40 @@ zero for Torch 2.13.0 with and without the cu130 local version, torchvision
 0.28.0, and Transformers 5.10.0 and 5.10.1. The local receipt
 `.local/validation/response-security/colab-gpu-candidate-nov29.json` records
 these eight queries, wheel metadata and source hashes. A candidate lock with
-updated Hub and CUDA dependencies, its full advisory audit, runtime imports,
-processor/embedding and VLM validation remain open. The existing production and
-Colab pins continue to describe the environments previously recorded.
+updated Hub and CUDA dependencies is now available for CPython 3.12 as detailed
+below. Runtime imports, processing, embedding and VLM validation remain open.
+
+#### Resolved CPython 3.12 test profile
+
+The separate [Linux x86_64 candidate lock](../services/ai/candidates/cu130-py312.lock)
+pins 65 packages including Torch 2.13.0+cu130, torchvision 0.28.0+cu130,
+Transformers 5.10.1, Hub 1.33.0, cuDNN-cu13 9.20.0.48 and Triton 3.7.1. From
+the repository root, use the existing Python 3.12 environment to reproduce and
+audit this candidate:
+
+```powershell
+. .\scripts\dev-environment.ps1
+services/ai/.venv/Scripts/python.exe services/ai/scripts/compile_gpu_lock.py --candidate-cu130
+services/ai/.venv/Scripts/python.exe scripts/audit-python-locks.py --candidate-cu130
+```
+
+uv 0.13.6 applies the AI CPU registry constraints and resolves the [candidate
+inputs](../services/ai/candidates/cu130.in) using PyPI and the official cu130
+backend. An offline second compilation against the existing metadata cache
+reproduced SHA-256 `a1779cec39123e5dc30f424b9e059095016d1e896d51482ff4ec7b78e2ec512f`.
+For each of the 65 packages, at least one hash in the lock matched a published
+CPython 3.12.16 compatible wheel for Linux x86_64/glibc 2.28. Triton's wheel
+hash comes from the [PyTorch registry](https://download.pytorch.org/whl/cu130/triton/).
+The candidate audit checked all 65 pinned versions plus the public versions
+of Torch and torchvision. OSV returned zero findings across those 67 queries on
+November 29. Machine-readable receipts are under `.local/validation/cu130-candidate/`.
+Wheel installation, ABI loading, Qwen processor/forward checks, T4 FP16 and
+production L4 BF16 execution remain target-host gates.
+
+The Colab target uses CPython 3.13. Its [stable Torch 2.13.0 cu130 index entry](https://download.pytorch.org/whl/cu130/torch/)
+supplied the metadata checksum but omitted the target x86_64 wheel SHA-256.
+The wheel HEAD response supplied only a multipart ETag as an object identifier.
+The separate test index describes a different URL. A CPython 3.13 candidate
+needs a verified digest for the actual release artifact and its own complete
+environment resolution before testing. The existing notebook still selects
+its recorded dependency profile.
