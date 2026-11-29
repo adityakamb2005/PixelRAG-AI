@@ -6,6 +6,20 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## API lifecycle failure privacy and cleanup (2026-11-28)
+
+Startup now closes an allocated DB pool even if HTTP client entry or later resource
+initialization fails. Ordinary startup, shutdown and cleanup failures reach the
+server only as constant exceptions with private causes suppressed and fixed safe
+log codes. Cancellation remains authoritative, including simultaneous cleanup
+failures; injected test resources and the HTTP contract are unchanged.
+
+Seventeen new no-service lifecycle cases include actual ASGI startup-failure message
+redaction. Targeted cases passed **46**; the final complete API suite passed
+**222**, zero failures/skips/warnings, exit 0 (4.11 s pytest). The resource monitor
+did not abort; receipt `.local/validation/response-security/api-final-lifecycle-full.json`.
+These checks do not establish connectivity/readiness of a deployed database.
+
 ## API HTTP exception privacy (2026-11-28)
 
 The public API now bounds unexpected HTTP failure propagation outside its CORS/body

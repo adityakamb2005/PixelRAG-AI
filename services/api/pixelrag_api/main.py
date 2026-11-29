@@ -150,28 +150,53 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
             app.state.resources = resources
             yield
             return
-        config = settings or Settings()
-        pool = await asyncpg.create_pool(
-            config.database_url.get_secret_value(),
-            min_size=1,
-            max_size=10,
-            command_timeout=30,
-        )
-        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
-            app.state.resources = {
-                "config": config,
-                "repo": Repository(
-                    pool, config.ai_build_timeout_seconds, config.job_max_attempts
-                ),
-                "storage": Storage(config, client),
-                "ai": AI(config, client),
-                "auth": JWTVerifier(config, client),
-                "rate": OwnerRateLimit(config.requests_per_minute),
-            }
-            try:
-                yield
-            finally:
-                await pool.close()
+        pool = None
+        phase = "startup"
+        cancellation = None
+        try:
+            config = settings or Settings()
+            pool = await asyncpg.create_pool(
+                config.database_url.get_secret_value(),
+                min_size=1,
+                max_size=10,
+                command_timeout=30,
+            )
+            async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+                app.state.resources = {
+                    "config": config,
+                    "repo": Repository(
+                        pool, config.ai_build_timeout_seconds, config.job_max_attempts
+                    ),
+                    "storage": Storage(config, client),
+                    "ai": AI(config, client),
+                    "auth": JWTVerifier(config, client),
+                    "rate": OwnerRateLimit(config.requests_per_minute),
+                }
+                phase = "shutdown"
+                try:
+                    yield
+                except asyncio.CancelledError as error:
+                    # Keep cancellation authoritative if HTTP cleanup also fails.
+                    cancellation = error
+                    raise
+        except asyncio.CancelledError as error:
+            cancellation = error
+            raise
+        except Exception:
+            if cancellation is not None:
+                raise cancellation from None
+            logger.error(phase + "_failed", extra={"safe_code": phase.upper() + "_FAILED"})
+            raise RuntimeError("API " + phase + " failed.") from None
+        finally:
+            if pool is not None:
+                try:
+                    await pool.close()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.error("lifecycle_cleanup_failed", extra={"safe_code": "CLEANUP_FAILED"})
+                    if cancellation is None:
+                        raise RuntimeError("API lifecycle cleanup failed.") from None
 
     api = FastAPI(title="PixelRAG AI", version="0.2.0", lifespan=lifespan)
     # Config is loaded during startup to fail closed without contacting dependencies at import.
