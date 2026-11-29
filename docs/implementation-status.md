@@ -1,12 +1,41 @@
 # PixelRAG integration evidence
 
-Latest local evidence update: 2026-11-27 (Asia/Calcutta). **Historical evidence covers
+Latest local evidence update: 2026-11-29 (Asia/Calcutta). **Historical evidence covers
 live Supabase/API and real free T4 visual retrieval and isolated VLM generation.
 The November 27 audit could not reconfirm live DB/JWKS/Storage connectivity.
 Hosted application answers and the complete PDF-to-citation milestone remain
 untested. No public deployment was performed.** Existing architecture, UI,
 migrations and earlier commits were preserved. The current coordinated dependency
 remediation and remaining GPU advisories are recorded in [runtime security](runtime-security.md).
+
+## Recovered security, reliability and frontend sprint (2026-11-28–29)
+
+The interrupted lifecycle changes and PDF helper were preserved. Startup resources
+now close on partial initialization failure, and private exception details are
+suppressed at API/AI/worker boundaries. Worker maintenance remains isolated from
+job processing, and bounded idempotency expiration preserves active work and
+unresolved upload cleanup. These milestones are committed independently.
+
+The workspace now has persisted keyboard/pointer resizing, a responsive library
+Sheet, away-scroll answer notification and actual PDF.js text/link layers. PDF
+annotations allow only validated HTTP(S) links and bounded original-page
+destinations; forms, scripting and active actions remain disabled. Cancelled
+renders own detached nodes and cannot expose old text under a new page label.
+Authorization, private source transport and original one-based page mappings are
+preserved. Chromium verified fixture page 3 → 2 → cited page 3 navigation; this is
+not genuine application inference or an authenticated production citation result.
+
+Final frontend checks passed **89 unit tests, 6 Chromium tests**, strict types,
+zero-warning ESLint and the configured Next.js 16.4.5 Turbopack production build.
+Unchanged pre-interruption evidence was reviewed rather than repeated: **API 222**,
+**AI 589 / 2 Windows permission skips**, **SQL runtime 12 / 1 opt-in skip**, plus
+the separately successful original-PDF runtime case. Recorded November 28 web/root
+audits and the 43-version CPU advisory scope returned zero findings; existing GPU
+advisories remain release blockers. No new GPU/provider/live-service check ran.
+
+See the [recovery checkpoint](sprint-2026-11-29.md) for commit scope, validation
+receipts, resource measurements and remaining release gates. Historical sections
+below retain their own earlier results and limitations.
 
 ## AI Storage transport completion (2026-11-27, base 257bfb9)
 
