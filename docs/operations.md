@@ -92,6 +92,9 @@ For a future authorized rehearsal:
 1. Record the Git revision, migration state, model/profile pins and backup time.
    Pause incoming writes and the worker through the intended operational controls;
    preserve durable jobs. A client timeout is not proof that a remote write stopped.
+   Retain the result of `SELECT count(*) FROM public.documents WHERE status='ready'`
+   with the private inventory. Use an operator role with visibility across all
+   owners and `row_security=off` for this count.
 2. Export the application DB, required Auth identities/relationships and reviewed
    role/grant/RLS customizations. Export all three private buckets' actual objects:
    `documents`, `page-images`, `retrieval-artifacts`. Preserve exact keys, sizes and
@@ -111,6 +114,24 @@ workers disabled until validation completes. Review platform-schema handling and
 role grants before applying the export; do not blindly rerun successful migrations
 or drop existing data. DB restore does not recreate Auth/provider/network settings
 or restore deleted object bytes by itself.
+
+Run the [restored-source catalog check](../scripts/verify-restored-sources.sql)
+on a fresh private operator connection to the isolated restore target. In this
+example the backup recorded three ready documents. Substitute the retained count.
+
+```powershell
+psql -X -w -q --set=ON_ERROR_STOP=on --command="SET pixelrag.expected_ready_documents = '3'" --file=scripts/verify-restored-sources.sql
+if ($LASTEXITCODE -ne 0) { throw 'Restore catalog verification failed.' }
+```
+
+The read-only check compares the retained count, verifies one row per original
+page of each ready document, and requires catalog entries for each owned original,
+rendered page, published index and historically cited index. Missing or misplaced
+entries fail with aggregate counts. Provide SELECT access to the required columns
+of `public.documents`, `public.document_pages`, `public.citations` and
+`storage.objects` under a role with full visibility. Continue with byte checks
+against the private backup inventory and manifests, including exact object sizes
+and checksums.
 
 Verify owner relationships, schema/grants/RLS, private bucket permissions and actual
 object hashes before allowing reads. Load only trusted generated FAISS artifacts;

@@ -161,6 +161,53 @@ test('private Storage inventory counts references, reservations and ambiguous pr
   }
 });
 
+test('restore gate rejects lost rows, incomplete page maps and missing owned or cited objects', async () => {
+  const sql = await readFile(new URL('../../scripts/verify-restored-sources.sql', import.meta.url), 'utf8');
+  async function rejected(pattern) {
+    try { await assert.rejects(db.exec(sql), pattern); }
+    finally { await db.exec('rollback'); }
+  }
+  const current = '70000000-0000-4000-8000-000000000011';
+  const cited = '70000000-0000-4000-8000-000000000012';
+  const prefix = `${a}/${da}/`;
+  const keys = [['documents', 'original.pdf'], ['page-images', `${pa}.png`],
+    ...[current, cited].flatMap(v => [['retrieval-artifacts', v + '/manifest.json'], ['retrieval-artifacts', v + '/index.faiss']])];
+  const stored = [];
+  try {
+    await rejected(/retained count of ready documents/);
+    await db.exec("SET pixelrag.expected_ready_documents = '1'");
+    await rejected(/documents 0, incomplete page maps 0, missing objects 0/);
+    await db.query(`UPDATE public.documents SET status='ready',page_count=2,index_version=$1,
+      pipeline_fingerprint='fixture' WHERE id=$2`, [current, da]);
+    await db.query(`INSERT INTO public.citations(message_id,conversation_id,owner_id,document_id,page_id,label,score,index_version)
+      VALUES ($1,$2,$3,$4,$5,1,1,$6)`, [ma, ca, a, da, pa, cited]);
+    for (const [bucket, name] of keys) {
+      const { rows: [{ id }] } = await db.query(
+        'INSERT INTO storage.objects(bucket_id,name) VALUES ($1,$2) RETURNING id', [bucket, prefix + name]);
+      stored.push(id);
+    }
+    await rejected(/documents 1, incomplete page maps 1, missing objects 0/);
+    await db.query('UPDATE public.documents SET page_count=1 WHERE id=$1', [da]);
+    await db.exec(sql);
+    for (const [i, id] of stored.entries()) {
+      // The same apparent object in a different owner's prefix cannot satisfy a reference.
+      await db.query('UPDATE storage.objects SET name=$2 WHERE id=$1', [id, `${b}/${da}/${keys[i][1]}`]);
+      await rejected(/documents 1, incomplete page maps 0, missing objects 1/);
+      await db.query('UPDATE storage.objects SET name=$2 WHERE id=$1', [id, prefix + keys[i][1]]);
+    }
+    await asRole('authenticated', a, async () => {
+      try { await assert.rejects(db.exec(sql), e => e.code === '42501'); }
+      finally { await db.exec('rollback'); }
+    });
+    await db.exec(sql);
+  } finally {
+    for (const id of stored) await db.query('DELETE FROM storage.objects WHERE id=$1', [id]);
+    await db.query('DELETE FROM public.citations WHERE message_id=$1 AND index_version=$2', [ma, cited]);
+    await db.query("UPDATE public.documents SET status='upload_pending',page_count=null,index_version=null,pipeline_fingerprint=null WHERE id=$1", [da]);
+    await db.exec('RESET pixelrag.expected_ready_documents');
+  }
+});
+
 test('deployment verifier accepts both migrations and rejects public buckets and browser writes', async () => {
   const sql = await readFile(new URL('../../scripts/verify-database.sql', import.meta.url), 'utf8');
   await db.exec(sql);
