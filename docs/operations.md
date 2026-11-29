@@ -21,6 +21,41 @@ budget; do not assume a paid backup feature or provision a new project automatic
   redirects, owner/IP rate limits and reviewed outbound DB/JWKS/Storage/VLM hosts.
   Compose's network is not an egress allowlist; configure that boundary at the host.
 
+### Queue snapshot
+
+Use a dedicated operator connection to the intended database with private libpq
+credentials and a reviewed read-only role that can see all queue and document
+rows. From the repository root, run the [queue snapshot](../scripts/queue-health.sql)
+in a fresh psql session. On Windows, use the project bootstrap first.
+
+```powershell
+$env:PGCONNECT_TIMEOUT = '5'
+psql -X -w -q --csv --set=ON_ERROR_STOP=on --file=scripts/queue-health.sql
+if ($LASTEXITCODE -ne 0) { throw 'Queue snapshot unavailable.' }
+```
+
+The query takes one snapshot inside a read-only transaction, limits lock waits
+to 500 ms and query time to 5 s, and emits one aggregate row. It fails if row
+security would filter the operator's results. Permissions required are SELECT on
+`processing_jobs(status,available_at,attempt,lease_expires_at,finished_at)` and
+`documents(status,updated_at)`, plus schema usage and visibility across both
+tables. It creates no grants or functions. Keep the connection server-side.
+
+- `due_jobs` and `oldest_due_seconds` measure eligible queued work using
+  `available_at`. `delayed_jobs` includes backoff and deletion grace.
+  `queued_retries` counts queued records with a previous attempt, including due
+  retries. These columns overlap.
+- `leased_jobs` counts running stages with a current lease. `expired_leases`
+  counts running stages eligible for worker recovery. `failed_jobs_24h` counts
+  retained failed rows whose finish time falls in the preceding 24 hours. Retries
+  and deletions can change that count between samples.
+- `deleting_documents` and `oldest_deleting_update_seconds` describe outstanding
+  tombstones and the longest time since one was updated. Age fields are NULL
+  when the corresponding population is empty.
+
+Treat connection, permission and timeout failures as missing measurements. Alert
+delivery and thresholds still require validation on the deployment target.
+
 ## Private logging
 
 Keep both supplied Uvicorn commands' `--no-access-log`. Never enable raw URI,

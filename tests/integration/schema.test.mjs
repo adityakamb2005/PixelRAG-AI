@@ -56,6 +56,58 @@ before(async () => {
 
 after(async () => { await db.close(); });
 
+test('operator queue snapshot measures due work and refuses RLS-filtered results', async () => {
+  const sql = await readFile(new URL('../../scripts/queue-health.sql', import.meta.url), 'utf8');
+  const snapshot = async () => (await db.exec(sql)).flatMap(result => result.rows);
+  const empty = {
+    due_jobs: 0, oldest_due_seconds: null, delayed_jobs: 0, queued_retries: 0,
+    leased_jobs: 0, expired_leases: 0, failed_jobs_24h: 0,
+    deleting_documents: 0, oldest_deleting_update_seconds: null,
+  };
+  assert.deepEqual(await snapshot(), [empty]);
+  const inserted = [];
+  try {
+    const cases = [
+      // status, seconds until eligible / lease expiry / finish, previous attempts
+      ['queued', -90, 0], ['queued', 300, 1], ['rendering', 120, 1],
+      ['indexing', -30, 3], ['failed', -60, 3], ['failed', -172800, 3],
+      ['completed', -60, 1],
+    ];
+    for (const [i, [status, offset, attempt]] of cases.entries()) {
+      const owner = i % 2 ? a : b;
+      const { rows: [{ id }] } = await db.query('select gen_random_uuid() as id');
+      const deleting = i === 1;
+      await db.query(`insert into public.documents
+        (id, owner_id, title, filename, byte_size, sha256, storage_path, status, updated_at)
+        values ($1,$2,'Title fixture','filename fixture',1,$3,$4,$5,now() - interval '3 minutes')`,
+        [id, owner, sha, `${owner}/${id}/original.pdf`, deleting ? 'deleting' : 'processing']);
+      inserted.push(id);
+      await db.query(`with t as (select now() + make_interval(secs => $6) as stamp)
+        insert into public.processing_jobs
+          (document_id, owner_id, kind, status, attempt, available_at, lease_token, lease_expires_at, finished_at)
+        select $1, $2, $3, $4, $5, t.stamp,
+          case when $4 in ('rendering','indexing') then gen_random_uuid() end,
+          case when $4 in ('rendering','indexing') then t.stamp end,
+          case when $4 in ('failed','completed') then t.stamp end from t`,
+        [id, owner, deleting ? 'delete' : 'ingest', status, attempt, offset]);
+    }
+    const [snapshotRow] = await snapshot();
+    const { oldest_due_seconds, oldest_deleting_update_seconds, ...counts } = snapshotRow;
+    assert.deepEqual(counts, {
+      due_jobs: 1, delayed_jobs: 1, queued_retries: 1, leased_jobs: 1,
+      expired_leases: 1, failed_jobs_24h: 1, deleting_documents: 1,
+    });
+    assert.ok(oldest_due_seconds >= 90 && oldest_due_seconds < 120);
+    assert.ok(oldest_deleting_update_seconds >= 180 && oldest_deleting_update_seconds < 210);
+    await asRole('authenticated', a, async () => {
+      try { await assert.rejects(snapshot, error => error.code === '42501'); }
+      finally { await db.exec('rollback'); }
+    });
+  } finally {
+    for (const id of inserted) await db.query('delete from public.documents where id=$1', [id]);
+  }
+});
+
 test('deployment verifier accepts both migrations and rejects public buckets and browser writes', async () => {
   const sql = await readFile(new URL('../../scripts/verify-database.sql', import.meta.url), 'utf8');
   await db.exec(sql);
