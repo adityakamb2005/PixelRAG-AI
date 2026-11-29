@@ -118,6 +118,42 @@ restart/reclaim/deletion probes. Start exactly one worker only after genuine pri
 AI readiness. Record observed restore time/data loss and failures; until a rehearsal
 passes, RTO/RPO and restore capability are unverified.
 
+## Inspect unmatched Storage objects
+
+From the same private, fresh libpq operator connection described above, run the
+[Storage inventory](../scripts/storage-inventory.sql) before investigating
+orphaned data or an account deletion.
+
+```powershell
+psql -X -w -q --csv --set=ON_ERROR_STOP=on --file=scripts/storage-inventory.sql
+if ($LASTEXITCODE -ne 0) { throw 'Storage inventory unavailable.' }
+```
+
+The read-only statement groups catalog rows from the three application buckets by
+bucket and category. An empty catalog returns zero rows. It uses a 5 s statement
+timeout, 500 ms lock timeout and the same fail-closed RLS setting as the queue
+snapshot. An operator needs schema usage and cross-owner SELECT visibility for
+`storage.objects(bucket_id,name)`, `documents(id,owner_id,storage_path,index_version)`,
+`document_pages(owner_id,document_id,image_path)` and
+`idempotency_requests(owner_id,operation,resource_ids)`. Only counts and
+allowlisted bucket/category labels leave the query.
+
+| Category | Meaning at the instant of the snapshot |
+| --- | --- |
+| `referenced` | Exact owned original, stored page path, or FAISS/manifest key of the document's published index version. |
+| `document_prefix` | Object belongs to a known owner/document prefix. Shared page keys and in-progress or retired build versions can appear here. |
+| `upload_reservation` | No document exists yet, but an owned upload reservation still retains this document ID, including failed uploads awaiting cleanup. |
+| `owner_mismatch` | The document ID exists under a different owner from the key. Investigate as an ownership discrepancy. |
+| `unrecognized_key` | The path differs from an application key layout. Investigate privately. |
+| `untracked_prefix` | The canonical key has neither a matching document nor a retained reservation in this snapshot. Late writes can appear here. |
+
+Use these counts for investigation. A zero count cannot establish erasure of a
+particular user's bytes, and an unmatched key alone cannot authorize deletion.
+Attempts that overlap a snapshot may still publish or commit remotely. Keep the
+existing fenced document and reserved-upload cleanup procedures in charge of
+mutation. Inspect missing bytes separately through the private checksum and
+restore procedures.
+
 Full orphan/account deletion remains a release gate. Existing page keys are shared
 across retries, and an in-flight build may commit late. A durable tombstone/fence
 and an authorized account-write freeze are needed before destructive account-wide

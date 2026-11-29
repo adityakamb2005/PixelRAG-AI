@@ -32,7 +32,7 @@ before(async () => {
     CREATE SCHEMA storage;
     CREATE TABLE storage.buckets(id text PRIMARY KEY, name text, public boolean,
       file_size_limit bigint, allowed_mime_types text[]);
-    CREATE TABLE storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text);
+    CREATE TABLE storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text);
     ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
     GRANT USAGE ON SCHEMA public, auth, storage TO anon, authenticated, service_role;
     GRANT ALL ON storage.objects TO anon, authenticated, service_role;
@@ -105,6 +105,59 @@ test('operator queue snapshot measures due work and refuses RLS-filtered results
     });
   } finally {
     for (const id of inserted) await db.query('delete from public.documents where id=$1', [id]);
+  }
+});
+
+test('private Storage inventory counts references, reservations and ambiguous prefixes without exposing keys', async () => {
+  const sql = await readFile(new URL('../../scripts/storage-inventory.sql', import.meta.url), 'utf8');
+  const snapshot = async () => (await db.exec(sql)).flatMap(result => result.rows);
+  assert.deepEqual(await snapshot(), []);
+  const version = '70000000-0000-4000-8000-000000000001';
+  const other = '70000000-0000-4000-8000-000000000002';
+  const reserved = '70000000-0000-4000-8000-000000000003';
+  const cases = [
+    ['documents', `${a}/${da}/original.pdf`],
+    ['documents', `${b}/${da}/original.pdf`], // Same document, wrong owner.
+    ['documents', `${a}/${reserved}/original.pdf`],
+    ['documents', `${b}/${reserved}/original.pdf`], // Another owner's reservation does not match.
+    ['documents', 'malformed-owner/fixture/private-title.pdf'],
+    ['documents', `${a}/${da}/original.pdf.extra`],
+    ['page-images', `${a}/${da}/${pa}.png`],
+    ['page-images', `${a}/${da}/${other}.png`], // Unpublished page shares the live prefix.
+    ['retrieval-artifacts', `${b}/${dbb}/${version}/manifest.json`],
+    ['retrieval-artifacts', `${b}/${dbb}/${version}/index.faiss`],
+    ['retrieval-artifacts', `${b}/${dbb}/${other}/index.faiss`], // Other build version.
+    ['unrelated', 'fixture'],
+  ];
+  const inserted = [];
+  try {
+    await db.query('update public.documents set index_version=$1 where id=$2', [version, dbb]);
+    await db.query(`insert into public.idempotency_requests
+      (owner_id, key, operation, request_sha256, status, response_status, resource_ids)
+      values ($1,$2,'upload_document',$3,'failed',502,$4::jsonb)`,
+      [a, reserved, sha, JSON.stringify({ document_id: reserved })]);
+    for (const [bucket, name] of cases) {
+      const { rows: [{ id }] } = await db.query(
+        'insert into storage.objects(bucket_id,name) values ($1,$2) returning id', [bucket, name]);
+      inserted.push(id);
+    }
+    const expected = [
+      ['documents', 'owner_mismatch', 1], ['documents', 'referenced', 1],
+      ['documents', 'unrecognized_key', 2], ['documents', 'untracked_prefix', 1],
+      ['documents', 'upload_reservation', 1], ['page-images', 'document_prefix', 1],
+      ['page-images', 'referenced', 1], ['retrieval-artifacts', 'document_prefix', 1],
+      ['retrieval-artifacts', 'referenced', 2],
+    ].map(([bucket_id, category, objects]) => ({ bucket_id, category, objects }));
+    assert.deepEqual(await snapshot(), expected);
+    await asRole('authenticated', a, async () => {
+      try { await assert.rejects(snapshot, error => error.code === '42501'); }
+      finally { await db.exec('rollback'); }
+    });
+    assert.deepEqual(await snapshot(), expected);
+  } finally {
+    for (const id of inserted) await db.query('delete from storage.objects where id=$1', [id]);
+    await db.query('delete from public.idempotency_requests where owner_id=$1 and key=$2', [a, reserved]);
+    await db.query('update public.documents set index_version=null where id=$1', [dbb]);
   }
 });
 
