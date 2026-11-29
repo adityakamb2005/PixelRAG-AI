@@ -419,6 +419,53 @@ async def test_actual_sql_crash_recovery_fails_stale_turns_without_failing_fresh
     assert ai.calls == ["/internal/v1/indexes/build"]
 
 
+async def test_actual_sql_late_turn_cannot_start_publish_or_finish_a_reused_key(system):
+    pool, owner, _, repo, storage, ai, queue, client = system
+    accepted = await upload(client)
+    document = accepted.json()['document']['id']
+    await Worker(queue, ai, storage).process(await queue.claim())
+    conversation = UUID((await client.post('/v1/conversations', json={'document_ids': [document]})).json()['id'])
+    key = uuid4()
+    question = Question(content='Synthetic delayed turn')
+    old_user, old_assistant, new_user, new_assistant = (uuid4() for _ in range(4))
+    old = {'conversation_id': conversation, 'user_id': old_user, 'assistant_id': old_assistant}
+    new = {'conversation_id': conversation, 'user_id': new_user, 'assistant_id': new_assistant}
+    error = APIError(502, 'ai_unavailable', 'The request was interrupted.', True)
+    answer = {'model': 'fixture-only', 'answer_status': 'insufficient_evidence', 'content': 'Fixture abstention.', 'citation_ids': []}
+    assert await repo.reserve(owner, 'create_message', key, 'a' * 64, old) is None
+    await repo.start_turn(owner, conversation, question, old_user, old_assistant, key)
+
+    # A crash can leave a fresh pending message with an earlier reservation.
+    # Capture that legal interleaving without advancing the database clock.
+    assert await repo.finish(owner, 'create_message', key, error.body(), error.status, old)
+    with pytest.raises(APIError, match='conflict'):
+        await repo.complete_turn(owner, conversation, old_user, old_assistant, key, answer, [])
+    assert await pool.fetchval('SELECT status FROM messages WHERE id=$1', old_assistant) == 'pending'
+    with pytest.raises(APIError, match='conflict') as stopped:
+        await repo.start_turn(owner, conversation, question, old_user, old_assistant, key)
+    assert 'no longer active' in stopped.value.message
+
+    # Simulate expiry of the terminal replay row in this isolated database.
+    await pool.execute('DELETE FROM idempotency_requests WHERE owner_id=$1 AND key=$2', owner, key)
+    assert await repo.reserve(owner, 'create_message', key, 'a' * 64, new) is None
+    await repo.fail_turn(owner, old_assistant, key, error)
+    with pytest.raises(APIError, match='conflict'):
+        await repo.start_turn(owner, conversation, question, old_user, old_assistant, key)
+    await repo.start_turn(owner, conversation, question, new_user, new_assistant, key)
+    await repo.complete_turn(owner, conversation, new_user, new_assistant, key, answer, [])
+    replay = await repo.reserve(owner, 'create_message', key, 'a' * 64, new)
+    assert replay['assistant_message']['id'] == str(new_assistant)
+    assert await pool.fetchval('SELECT count(*) FROM messages WHERE conversation_id=$1', conversation) == 4
+
+
+async def test_actual_sql_upload_failure_cannot_finish_a_different_document_reservation(system):
+    pool, owner, _, repo, storage, ai, queue, client = system
+    key, current, expired = uuid4(), uuid4(), uuid4()
+    assert await repo.reserve(owner, 'upload_document', key, 'a' * 64, {'document_id': current}) is None
+    assert not await repo.finish(owner, 'upload_document', key, {'fixture': True}, 502, {'document_id': expired})
+    assert await pool.fetchval('SELECT status FROM idempotency_requests WHERE owner_id=$1 AND key=$2', owner, key) == 'in_progress'
+
+
 async def test_actual_sql_terminal_idempotency_retention_preserves_active_and_unresolved_requests(system):
     """Actual expiry SQL; age fixtures use INSERTs so production touch triggers stay enabled."""
     pool, owner, foreign, repo, storage, ai, queue, client = system

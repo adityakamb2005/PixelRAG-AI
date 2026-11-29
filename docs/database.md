@@ -199,6 +199,12 @@ that was still in progress receives a retryable 502. This sweep covers objects
 identified by durable upload reservations. Untracked late writes after successful
 cleanup still require separate reconciliation.
 
+Starting a chat turn verifies and refreshes its in-progress reservation inside
+the transaction that creates the two messages. Publication and error updates
+match the reserved resource IDs. If recovery has closed the key or another
+request has reused it after expiry, a late completion rolls back its answer and
+citations. Late failures leave the replacement reservation available to its owner.
+
 Deletion retains idempotency keys and request digests through their retention
 window while clearing cached response content/resource IDs. A deleted document's
 upload replay and deleted conversation's turn replay become stable 404 results;

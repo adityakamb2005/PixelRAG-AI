@@ -176,5 +176,5 @@ async def test_simultaneous_idempotency_reservations_have_one_winner(pool):
     assert outcomes.count(None) == 1
     conflict, = [item for item in outcomes if isinstance(item, APIError)]
     assert conflict.status == 409
-    await repo.finish(owner, "upload_document", key, {"fixture": True}, 202)
+    assert await repo.finish(owner, "upload_document", key, {"fixture": True}, 202, args[4])
     assert await repo.reserve(*args) == {"fixture": True}

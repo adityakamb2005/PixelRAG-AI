@@ -382,7 +382,7 @@ def create_app(settings: Settings | None = None, resources=None) -> FastAPI:
                     )
                 )
                 await r["repo"].finish(
-                    owner, "upload_document", idempotency_key, safe.body(), safe.status
+                    owner, "upload_document", idempotency_key, safe.body(), safe.status, {"document_id": identity}
                 )
                 try:
                     # An ambiguous commit must never cause removal of a committed PDF.

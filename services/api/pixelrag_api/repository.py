@@ -118,19 +118,26 @@ class Repository:
         raise APIError(409, "conflict", "The request changed concurrently. Retry with the same idempotency key.", True)
 
     async def finish(
-        self, owner: UUID, operation: str, key: UUID, body: Any, status: int, conn=None
-    ) -> None:
-        await (conn or self.pool).execute(
+        self, owner: UUID, operation: str, key: UUID, body: Any, status: int,
+        resources: dict[str, Any], conn=None,
+    ) -> bool:
+        identity_field = {"upload_document": "document_id", "create_message": "assistant_id"}[operation]
+        if not resources.get(identity_field):
+            raise ValueError("Missing reserved resource identity")
+        finished = await (conn or self.pool).fetchval(
             """update public.idempotency_requests
             set status=$4,response_body=$5::jsonb,response_status=$6
-            where owner_id=$1 and operation=$2 and key=$3 and status='in_progress'""",
+            where owner_id=$1 and operation=$2 and key=$3 and status='in_progress'
+            and resource_ids @> $7::jsonb returning id""",
             owner,
             operation,
             key,
             "completed" if status < 400 else "failed",
             encoded(body),
             status,
+            encoded(resources),
         )
+        return finished is not None
 
     async def list_rows(
         self,
@@ -250,7 +257,8 @@ class Repository:
                 ),
                 "job": Job.model_validate(dict(job)),
             }
-            await self.finish(owner, "upload_document", key, result, 202, conn)
+            if not await self.finish(owner, "upload_document", key, result, 202, {"document_id": identity}, conn):
+                raise conflict("The upload is no longer active.")
             return result
 
     async def retry(self, owner: UUID, identity: UUID) -> dict:
@@ -548,6 +556,16 @@ class Repository:
     ) -> tuple[list[dict], list[dict]]:
         async with self.pool.acquire() as conn, conn.transaction():
             docs = await self.locked_scope(conn, owner, identity)
+            # Recovery may have terminalized the reservation during a lock wait.
+            # Refresh the in-progress timestamp atomically when starting the turn.
+            started = await conn.fetchval(
+                """update public.idempotency_requests set updated_at=now()
+                where owner_id=$1 and operation='create_message' and key=$2 and status='in_progress'
+                and resource_ids @> $3::jsonb returning id""",
+                owner, key, encoded({"conversation_id": identity, "user_id": user_id, "assistant_id": assistant_id}),
+            )
+            if started is None:
+                raise conflict("Conversation turn is no longer active.")
             if await conn.fetchval(
                 "select exists(select 1 from public.messages where owner_id=$1 and conversation_id=$2 and status='pending')",
                 owner,
@@ -687,7 +705,11 @@ class Repository:
                 "user_message": await self.message(owner, user_id, conn),
                 "assistant_message": await self.message(owner, assistant_id, conn),
             }
-            await self.finish(owner, "create_message", key, result, 201, conn)
+            if not await self.finish(owner, "create_message", key, result, 201,
+                                     {"conversation_id": identity, "user_id": user_id, "assistant_id": assistant_id}, conn):
+                # Roll back the answer and its citations together if recovery or
+                # key reuse revoked this particular turn's authority to publish.
+                raise conflict("Conversation turn is no longer active.")
             return result
 
     async def fail_turn(
@@ -701,5 +723,5 @@ class Repository:
                 error.code.upper(),
             )
             await self.finish(
-                owner, "create_message", key, error.body(), error.status, conn
+                owner, "create_message", key, error.body(), error.status, {"assistant_id": assistant_id}, conn
             )
