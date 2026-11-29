@@ -292,8 +292,8 @@ class Repository:
                     owner,
                     identity,
                 )
-                await conn.execute(
-                    "update public.documents set status='deleting',error_code=null where owner_id=$1 and id=$2",
+                doc = await conn.fetchrow(
+                    "update public.documents set status='deleting',error_code=null where owner_id=$1 and id=$2 returning *",
                     owner,
                     identity,
                 )
@@ -312,8 +312,8 @@ class Repository:
             else:
                 # A terminal cleanup failure must remain recoverable through the
                 # existing DELETE operation, without direct database intervention.
-                await conn.execute(
-                    "update public.documents set error_code=null where owner_id=$1 and id=$2",
+                doc = await conn.fetchrow(
+                    "update public.documents set error_code=null where owner_id=$1 and id=$2 returning *",
                     owner,
                     identity,
                 )
@@ -325,7 +325,9 @@ class Repository:
                 delay,
                 self.max_attempts,
             )
-        return await self.document(owner, identity)
+            # The cleanup job may remove this row as soon as the transaction
+            # commits. Return the accepted state captured under its document lock.
+            return Document.model_validate(dict(doc))
 
     async def enqueue(
         self, conn: asyncpg.Connection, owner: UUID, identity: UUID

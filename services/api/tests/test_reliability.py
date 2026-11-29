@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -163,3 +164,27 @@ async def test_upload_publication_requires_current_matching_reservation_before_m
     query = connection.fetchrow.await_args.args
     assert "for update" in query[0] and "owner_id=$1" in query[0]
     assert query[1:] == (owner, key)
+
+
+@pytest.mark.parametrize("initial_status", ["ready", "deleting"])
+async def test_accepted_deletion_survives_worker_removing_row_immediately_after_commit(settings, initial_status):
+    document = uuid4()
+    stamp = datetime.now(timezone.utc)
+    previous = {"id": document, "title": "Fixture", "filename": "fixture.pdf", "status": initial_status,
+                "error_code": "PROCESSING_FAILED" if initial_status == "deleting" else None,
+                "page_count": 1, "created_at": stamp, "updated_at": stamp}
+    tombstone = {**previous, "status": "deleting", "error_code": None}
+    connection, pool = MagicMock(), MagicMock()
+    connection.fetchrow = AsyncMock(side_effect=[previous, tombstone])
+    connection.fetchval = AsyncMock(return_value=False)
+    connection.execute = AsyncMock()
+    pool.acquire.return_value.__aenter__.return_value = connection
+    # Model the legal schedule where cleanup completes before any later read.
+    pool.fetchrow = AsyncMock(return_value=None)
+    async with client_for(settings, repo=Repository(pool)) as (client, _, owner):
+        response = await client.delete(f"/v1/documents/{document}")
+        assert response.status_code == 202
+        assert response.json()["status"] == "deleting" and response.json()["error_code"] is None
+        assert connection.execute.await_args.args[1:3] == (owner, document)
+        assert "insert into public.processing_jobs" in connection.execute.await_args.args[0]
+        assert (await client.get(f"/v1/documents/{document}")).status_code == 404
