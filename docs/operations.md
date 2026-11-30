@@ -87,8 +87,7 @@ Supabase [database backups](https://supabase.com/docs/guides/platform/backups)
 exclude Storage object bytes. Free projects should use reviewed manual exports;
 automatic backups/PITR must not be assumed available. Follow the current official
 [CLI backup/restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
-for platform-managed roles/schemas and separately exported settings. No backup
-command or remote operation was executed for this runbook.
+for platform-managed roles/schemas and separately exported settings.
 
 For a future authorized rehearsal:
 
@@ -110,6 +109,38 @@ For a future authorized rehearsal:
    atomic. Do not delete apparent orphans while builds, retries or delayed writes
    can still reference/recreate their shared page keys.
 
+### Pack and verify a portable encrypted backup
+
+Use a reviewed GnuPG keyring on the encrypted private volume. Confirm the
+signing key and recipient fingerprints through the operator's trusted records.
+Keep the signer and recipient private keys and the backup passphrase or
+hardware-token access separate from the export. Record the recipient for
+recovery. GnuPG can use a key agent for passphrase entry.
+
+Under a private staging directory, place the reviewed plain SQL export at
+`database.sql` and copy object bytes to `objects/<bucket>/<exact-object-key>`.
+Create all three bucket directories, including empty buckets. Capture provider
+settings and any separate Auth/role export required by the Supabase procedure.
+The portable bundle accepts the application's canonical keys. Investigate
+unexpected or versioned keys before relying on the staged export. Retain the
+ready count from the same maintenance window.
+
+```powershell
+. .\scripts\dev-environment.ps1
+$python = 'services/api/.venv/Scripts/python.exe'
+& $python scripts/portable-backup.py --gpg $gpg --keyring $keyring --signer $signer pack --recipient $recipient --ready-documents $readyCount $stagedExport $ciphertext
+if ($LASTEXITCODE -ne 0) { throw 'Backup packaging failed.' }
+& $python scripts/portable-backup.py --gpg $gpg --keyring $keyring --signer $signer unpack $ciphertext $freshRestoreDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Backup verification failed.' }
+```
+
+Use fresh output paths under an existing encrypted private directory. The tool
+checks the exact signature, ZIP member layout and every size and SHA-256 before
+reporting a verified extraction. Output is aggregate counts. Plan for up to
+two copies of the staged data during a run. The bundle accepts up to 20,000 files
+and 32 GiB of payload. Keep the unpacked SQL and object tree in private staging.
+The archive does not execute SQL or contact Supabase.
+
 ## Restore acceptance
 
 Restore only into an explicitly authorized isolated target, with API ingress and
@@ -118,7 +149,9 @@ role grants before applying the export; do not blindly rerun successful migratio
 or drop existing data. DB restore does not recreate Auth/provider/network settings
 or restore deleted object bytes by itself.
 
-Run the [restored-source catalog check](../scripts/verify-restored-sources.sql)
+Review and apply the verified SQL according to the official restore procedure.
+Restore object bytes using the Storage interface and the exact bucket and keys
+in the signed inventory. Run the [restored-source catalog check](../scripts/verify-restored-sources.sql)
 on a fresh private operator connection to the isolated restore target. In this
 example the backup recorded three ready documents. Substitute the retained count.
 

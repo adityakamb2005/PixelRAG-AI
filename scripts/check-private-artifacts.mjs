@@ -8,6 +8,7 @@ export function privateArtifact(file) {
   const name = normalized.split('/').at(-1);
   if (normalized.startsWith('.local/') || normalized.startsWith('.worktrees/')) return true;
   if (/\.(?:faiss|safetensors|npz|npy|pt|pth|gguf)$/.test(name)) return true;
+  if (name.endsWith('.gpg') || name === 'database.sql') return true;
   if (/^pytorch_model.*\.bin$/.test(name)) return true;
   if (/^(?:generation|retrieval|evaluation)(?: \([^()]+\))?\.json$/.test(name)
       && !normalized.startsWith('tests/fixtures/')) return true;

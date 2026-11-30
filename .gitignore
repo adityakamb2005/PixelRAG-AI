@@ -22,6 +22,8 @@ dist/
 *.pt
 *.pth
 *.gguf
+*.gpg
+database.sql
 generation.json
 generation (*).json
 retrieval.json
