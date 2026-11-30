@@ -177,10 +177,10 @@ existing fenced document and reserved-upload cleanup procedures in charge of
 mutation. Inspect missing bytes separately through the private checksum and
 restore procedures.
 
-Full orphan/account deletion remains a release gate. Existing page keys are shared
-across retries, and an in-flight build may commit late. A durable tombstone/fence
-and an authorized account-write freeze are needed before destructive account-wide
-cleanup; deleting Auth rows alone conflicts with the intentional RESTRICT FKs.
+Existing page keys are shared across retries, and an in-flight build may commit
+late. Before an account drain, the operator must commit the account-write freeze
+provided by migration 0003. Physical erasure of unmatched late writes requires
+separate reconciliation.
 
 ### Prune retired index files for one ready document
 
@@ -208,3 +208,35 @@ environment. A custom origin whose project identity cannot be established
 supports inspection only. This operation covers retired index objects of a ready
 document. Absent documents, originals, page images and account erasure still
 require their own lifecycle controls.
+
+### Drain documents after an authorized account freeze
+
+Run this private procedure only after migration 0003 has been reviewed and applied
+to the intended deployment. In a separate operator transaction commit
+`pixelrag_private.freeze_account(owner_uuid)` for the authorized account.
+Use a privileged operator DB connection for inspection and scheduling. Holding
+the gate row with `FOR SHARE` requires update privilege on the gate in addition
+to read access. Keep the service role's existing gate grants.
+
+```powershell
+& .\services\api\.venv\Scripts\python.exe -m pixelrag_api.drain_account --owner $ownerId
+```
+
+Inspect the counts, then use `--apply` to submit at most 16 normal durable
+document deletions. The command holds a share lock on the committed frozen marker
+while each deletion commits. It preserves the existing build grace and active
+cleanup leases. The scheduler rechecks the document and selected failure under
+the document lock before queuing work. Apply mode uses the same managed-project binding and verified
+DB TLS as index pruning. A timeout can leave earlier requests committed. Inspect
+again before continuing. Use the already configured worker to process queued jobs.
+If the latest deletion attempt failed after becoming eligible, inspect its cause,
+then run the same command with `--retry-failed` to preview retries and add
+`--apply` to submit them. Repeated ordinary runs preserve terminal errors.
+
+Counts include owned documents, active jobs, expired leases, deleting documents
+without an active job, retained/pending requests, unresolved and stale upload
+reservations, conversations, and object names in the owner's prefix of the three
+private buckets. These counts support investigation during the drain. Account
+finalization requires separate authorization, completed job/reservation recovery,
+review of remaining owned records, and independent object/late-write reconciliation.
+The command neither contacts Storage nor deletes Auth identities.

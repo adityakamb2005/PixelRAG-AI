@@ -283,59 +283,92 @@ class Repository:
     async def delete_document(self, owner: UUID, identity: UUID) -> Document:
         async with self.pool.acquire() as conn, conn.transaction():
             doc = await self.get(owner, "documents", identity, conn, True)
-            delay = 0
-            if doc["status"] != "deleting":
-                running = await conn.fetchval(
-                    """select exists(select 1 from public.processing_jobs
-                    where owner_id=$1 and document_id=$2 and kind='ingest' and attempt>0
-                    and status<>'completed' and updated_at>now()-make_interval(secs=>$3))""",
-                    owner,
-                    identity,
-                    self.build_timeout + 60,
-                )
-                await conn.execute(
-                    """update public.processing_jobs set status='failed',finished_at=now(),
-                    error_code='DOCUMENT_DELETED',lease_token=null,lease_expires_at=null
-                    where owner_id=$1 and document_id=$2 and status in ('queued','rendering','embedding','indexing')""",
-                    owner,
-                    identity,
-                )
-                doc = await conn.fetchrow(
-                    "update public.documents set status='deleting',error_code=null where owner_id=$1 and id=$2 returning *",
-                    owner,
-                    identity,
-                )
-                # A cancelled/timed-out call can leave remote work running even
-                # after its job requeued or failed. Recent attempts retain grace.
-                delay = self.build_timeout + 60 if running else 0
-            elif await conn.fetchval(
-                """select exists(select 1 from public.processing_jobs
-                where owner_id=$1 and document_id=$2 and kind='delete'
-                and status in ('queued','rendering','embedding','indexing'))""",
-                owner,
-                identity,
-            ):
-                # Repeated deletion must not replace an active lease or its grace period.
-                return Document.model_validate(dict(doc))
-            else:
-                # A terminal cleanup failure must remain recoverable through the
-                # existing DELETE operation, without direct database intervention.
-                doc = await conn.fetchrow(
-                    "update public.documents set error_code=null where owner_id=$1 and id=$2 returning *",
-                    owner,
-                    identity,
-                )
-            await conn.execute(
-                """insert into public.processing_jobs(owner_id,document_id,kind,available_at,max_attempts)
-                values($1,$2,'delete',now()+make_interval(secs=>$3),$4)""",
-                owner,
-                identity,
-                delay,
-                self.max_attempts,
+            return await self._delete_document_locked(conn, doc, owner, identity)
+
+    async def schedule_account_deletion(
+        self, owner: UUID, identity: UUID, failed_delete_id: UUID | None
+    ) -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            doc = await conn.fetchrow(
+                "select * from public.documents where owner_id=$1 and id=$2 for update",
+                owner, identity,
             )
-            # The cleanup job may remove this row as soon as the transaction
-            # commits. Return the accepted state captured under its document lock.
+            if doc is None or (doc["status"] == "deleting") != (failed_delete_id is not None):
+                return False
+            if failed_delete_id is not None:
+                latest = await conn.fetchval(
+                    """select id from (
+                        select id, status, attempt, available_at
+                        from public.processing_jobs where owner_id=$1 and document_id=$2 and kind='delete'
+                        order by created_at desc,id desc limit 1
+                    ) last_delete where status='failed' and attempt>0 and available_at<=clock_timestamp()
+                    and not exists (
+                        select from public.processing_jobs where owner_id=$1 and document_id=$2
+                        and kind='delete' and status in ('queued','rendering','embedding','indexing')
+                    )""",
+                    owner, identity,
+                )
+                if latest != failed_delete_id:
+                    return False
+            await self._delete_document_locked(conn, doc, owner, identity)
+            return True
+
+    async def _delete_document_locked(
+        self, conn: asyncpg.Connection, doc: asyncpg.Record, owner: UUID, identity: UUID
+    ) -> Document:
+        delay = 0
+        if doc["status"] != "deleting":
+            running = await conn.fetchval(
+                """select exists(select 1 from public.processing_jobs
+                where owner_id=$1 and document_id=$2 and kind='ingest' and attempt>0
+                and status<>'completed' and updated_at>now()-make_interval(secs=>$3))""",
+                owner,
+                identity,
+                self.build_timeout + 60,
+            )
+            await conn.execute(
+                """update public.processing_jobs set status='failed',finished_at=now(),
+                error_code='DOCUMENT_DELETED',lease_token=null,lease_expires_at=null
+                where owner_id=$1 and document_id=$2 and status in ('queued','rendering','embedding','indexing')""",
+                owner,
+                identity,
+            )
+            doc = await conn.fetchrow(
+                "update public.documents set status='deleting',error_code=null where owner_id=$1 and id=$2 returning *",
+                owner,
+                identity,
+            )
+            # A cancelled/timed-out call can leave remote work running even
+            # after its job requeued or failed. Recent attempts retain grace.
+            delay = self.build_timeout + 60 if running else 0
+        elif await conn.fetchval(
+            """select exists(select 1 from public.processing_jobs
+            where owner_id=$1 and document_id=$2 and kind='delete'
+            and status in ('queued','rendering','embedding','indexing'))""",
+            owner,
+            identity,
+        ):
+            # Repeated deletion must not replace an active lease or its grace period.
             return Document.model_validate(dict(doc))
+        else:
+            # A terminal cleanup failure must remain recoverable through the
+            # existing DELETE operation, without direct database intervention.
+            doc = await conn.fetchrow(
+                "update public.documents set error_code=null where owner_id=$1 and id=$2 returning *",
+                owner,
+                identity,
+            )
+        await conn.execute(
+            """insert into public.processing_jobs(owner_id,document_id,kind,available_at,max_attempts)
+            values($1,$2,'delete',now()+make_interval(secs=>$3),$4)""",
+            owner,
+            identity,
+            delay,
+            self.max_attempts,
+        )
+        # The cleanup job may remove this row as soon as the transaction
+        # commits. Return the accepted state captured under its document lock.
+        return Document.model_validate(dict(doc))
 
     async def enqueue(
         self, conn: asyncpg.Connection, owner: UUID, identity: UUID
