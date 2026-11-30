@@ -249,6 +249,24 @@ Review the completed experiments separately. Stopping the code cell can preserve
 completed stages and partial case records if the runtime stays connected long
 enough to package them. A disconnected VM cannot deliver a ZIP.
 
+### Verified T4 follow-up results
+
+The portable run completed all three stages. The import matched the original
+rankings, source-image checksums and model pins. An assistant reviewed every
+follow-up answer against the original PDF and the unchanged rubric. Independent
+human review remains pending.
+
+| Diagnostic | Verdict | Effect |
+| --- | --- | --- |
+| q017 reference pages | Passed | Both required facts and citations were supported. Frozen retrieval missed one required page even at rank five. Supplying the two pages resolved the case without changing retrieval. |
+| q003 bounded retry | Failed | The retry fixed the citation structure and retained a correct legend reading, but introduced an incorrect level-to-bit mapping for the specific trace. |
+| q011 bounded retry | Appropriately abstained | It retained the correct refusal and removed the prohibited citations. |
+
+The oracle took 15.06 s and peaked at 5.2464 GiB allocated. Both retries were
+structurally valid, took 7.29–16.44 s and peaked at 6.3339 GiB allocated. These
+diagnostics do not update the original retrieval or answer scores. See the
+[paired 2B and 4B measurements](vlm-candidates.md#verified-paired-development-results).
+
 ## Lessons from the handwritten baseline
 
 The previously verified Advanced Trees retrieval found the intended page at

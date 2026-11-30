@@ -17,10 +17,9 @@ diagnostic and contract retry separate. See the [baseline](computer-networks.md)
 | Qwen3-VL-8B-Instruct | Apache-2.0. The checkpoint is about 17.5 GB before runtime overhead. | Full 16-bit weights exceed the available T4 memory. A separate four-bit run would add a quantization variable and require a pinned Turing-compatible kernel and security review. [Official files](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/main) · [Transformers quantization](https://huggingface.co/docs/transformers/quantization/bitsandbytes) |
 | Gemma 4 E4B-it | Apache-2.0. Google estimates 17.9 GB to load the BF16 model and 4.5 GB in Q4_0, before context overhead. | A different vision processor and quantized runtime would make this a useful later comparison. Verify that the exact quantized payload and kernel support Turing and multimodal input before sending private evidence. [Model card](https://huggingface.co/google/gemma-4-E4B-it) · [Memory estimates](https://gemma.ai/models/gemma-4/#gemma-4-inference-memory-requirements) |
 
-The T4 supports FP16 tensor-core inference. Prior Colab evidence had about
-14.56 GiB available. The 4B trial uses a provisional 13.5 GiB free-GPU gate,
-batch size one and a separate process. This is a conservative entry check. T4 fit,
-latency and accuracy still require measurement on the three-image workload.
+The T4 supports FP16 tensor-core inference. The 4B trial uses a 13.5 GiB
+free-GPU entry check, batch size one and a separate process. It completed the
+three-image workload on a T4 with 14.56 GiB total.
 [NVIDIA T4 specifications](https://www.nvidia.com/en-gb/data-center/tesla-t4/)
 
 ## Execute and score the paired run
@@ -47,3 +46,38 @@ latency and accuracy still require measurement on the three-image workload.
 
 This benchmark picks an experimental candidate. The application still requires
 its own authenticated acceptance run and compatible private production runtime.
+
+## Verified paired development results
+
+The archived portable run used Qwen3-VL-4B-Instruct at
+`ebb281ec70b05090aa6165b016eac8ec08e71b17`. Its 11 development inputs match the
+2B baseline in question, ordered image bytes, input tokens, image grids, prompt
+and decoding settings. Both runs used a T4, FP16, Python 3.13.16, Torch
+2.13.0+cu130, torchvision 0.28.0+cu130 and CUDA 13.0. This is candidate-profile
+evidence. Native Python 3.12 and the target GPU container still need validation.
+
+| Measure | 2B baseline | 4B candidate |
+| --- | ---: | ---: |
+| Complete, factually correct and fully grounded answers | 1/10 | 5/10 |
+| Citations that substantiate the answer | 3/10 | 6/10 |
+| All annotated page groups cited | 9/10 | 10/10 |
+| Annotated pages among citations on answerable cases | 10/17 | 11/15 |
+| Appropriate abstention | 0/1 | 1/1 |
+| Structural compliance | 9/11 | 11/11 |
+| Unsupported claims (affected cases) | 8 (6) | 6 (4) |
+| Generation wall time, median / max | 16.19 / 23.35 s | 23.79 / 38.20 s |
+| Model load wall time | 7.61 s | 40.12 s |
+| Peak allocated / reserved GPU memory | 6.2770 / 7.7598 GiB | 12.4448 / 14.2852 GiB |
+
+The 4B candidate gained four grounded passes, retained the existing pass and
+fixed the abstention. It correctly read the tested table entries, a named
+intermediate signal, and the paired transmission diagrams. Both sizes
+misread multiple waveform relationships and omitted a required link in a
+diagram. One 4B sampling answer regressed from incomplete to failed because it
+added an incorrect figure attribution and left the within-pulse behavior
+ambiguous. The case-level answers, ratings and PDF remain in the ignored review
+directory. The review was performed by an assistant and awaits independent human
+confirmation.
+
+Advance 4B to the frozen held-out comparison. The 50% answerable development pass
+rate and the narrow GPU margin are insufficient for production selection.
