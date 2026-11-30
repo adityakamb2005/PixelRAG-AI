@@ -227,6 +227,13 @@ Previously recorded dependency advisories and application/V3 release gates remai
 
 ## Private AI response and request bounds (2026-11-27)
 
+The hosted answer adapter accepts one assistant completion and requires exactly
+the three generated answer fields used by the experiment validator. Provider
+refusals, tool or function calls, non-assistant messages, and ambiguous choices
+fail closed. Model identity still comes from server configuration. An abstention
+must have empty citations. These checks validate structure and authorized source
+membership. Factual grounding still requires evidence review.
+
 Source inspection confirmed that hosted VLM `client.post()` eagerly buffered its
 reply without a size cap; its HTTPX timeout was per phase. AI Storage downloads
 decoded chunks and grew the retained buffer before checking the limit. Private AI

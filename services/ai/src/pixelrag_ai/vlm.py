@@ -166,13 +166,19 @@ class HostedVLM:
                 # Runner only clears the current loop for its default factory.
                 # Do not leave a closed owned loop on a reusable FastAPI thread.
                 asyncio.set_event_loop(None)
-            choice = _parse_json(provider_body)["choices"][0]
+            choices = _parse_json(provider_body)["choices"]
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise ValueError("ambiguous generation choices")
+            choice = choices[0]
             if not isinstance(choice, dict) or choice.get("finish_reason") not in (None, "stop"):
                 raise ValueError("incomplete generation")
             message = choice["message"]
-            if not isinstance(message, dict) or message.get("refusal"):
-                raise ValueError("generation refused")
+            if (not isinstance(message, dict) or message.get("role", "assistant") != "assistant"
+                    or message.get("refusal") or message.get("tool_calls") or message.get("function_call")):
+                raise ValueError("invalid assistant completion")
             raw = _parse_json(message["content"])
+            if not isinstance(raw, dict) or raw.keys() != {"content", "answer_status", "citation_ids"}:
+                raise ValueError("invalid grounded answer fields")
             answer = AnswerResponse.model_validate(raw | {"model": self.settings.vlm_model})
             if not answer.content.strip():
                 raise ValueError("empty answer content")

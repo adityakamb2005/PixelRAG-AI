@@ -233,6 +233,29 @@ def test_mock_incomplete_generation_is_rejected_even_when_content_is_valid_json(
     assert error.value.code == "invalid_vlm_response"
 
 
+@pytest.mark.parametrize("defect", ["multiple_choices", "tool_call", "function_call", "wrong_role", "provider_model_field"])
+def test_mock_provider_does_not_silently_accept_ambiguous_or_changed_answer_contract(setup_engine, defect):
+    engine, request, settings = answer_fixture(setup_engine)
+    answer = {"content": "Fixture only.", "answer_status": "grounded", "citation_ids": [str(request.sources[0].id)]}
+    message = {"role": "assistant"}
+    if defect == "tool_call":
+        message["tool_calls"] = [{"id": "unused"}]
+    elif defect == "function_call":
+        message["function_call"] = {"name": "unused"}
+    elif defect == "wrong_role":
+        message["role"] = "user"
+    elif defect == "provider_model_field":
+        answer["model"] = "provider-added"
+    message["content"] = json.dumps(answer)
+    choices = [{"finish_reason": "stop", "message": message}]
+    if defect == "multiple_choices":
+        choices.append({"finish_reason": "stop", "message": message})
+    provider = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": choices}))
+    with pytest.raises(EngineError) as error:
+        HostedVLM(settings, engine, provider).answer(request)
+    assert error.value.code == "invalid_vlm_response"
+
+
 def test_mock_provider_redirect_does_not_forward_key_or_images(setup_engine):
     engine, request, settings = answer_fixture(setup_engine)
     calls = []
