@@ -240,3 +240,25 @@ private buckets. These counts support investigation during the drain. Account
 finalization requires separate authorization, completed job/reservation recovery,
 review of remaining owned records, and independent object/late-write reconciliation.
 The command neither contacts Storage nor deletes Auth identities.
+
+### Reconcile unmatched Storage objects after a drain
+
+Use the same verified owner and operator connection after document and job
+cleanup and reservation recovery have finished. Confirm the application buckets
+are unversioned in the target project and pause any external writes to the owner's
+prefix. Wait at least 61 minutes after the committed freeze and the latest object
+update. That covers the configured maximum build deadline and worker grace.
+Recheck the private inventory after any unconfirmed remote operation.
+
+```powershell
+& .\services\api\.venv\Scripts\python.exe -m pixelrag_api.prune_frozen_orphans --owner $ownerId
+```
+
+The command reports up to 32 eligible keys by count. An authorized operator can
+add `--apply` to remove that batch through Storage and verify point-in-time
+catalog absence. The freeze stays locked throughout the batch. The check rejects
+remaining owner documents, jobs or unresolved requests and skips fresh, archived,
+duplicate, malformed and foreign-owned entries. Review any remaining objects
+and provider/version history separately. Account finalization still requires
+session revocation, retained account-record review and reconciliation of any
+late writes or retained copies. [Storage deletion and versioning](https://supabase.com/docs/guides/storage/management/delete-objects)
