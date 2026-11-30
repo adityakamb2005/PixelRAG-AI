@@ -9,13 +9,14 @@ stubs Supabase auth/storage schemas and roles; SQL behavior is real PostgreSQL,
 but no real user sessions, Storage HTTP or signing service is involved.
 
 `npm run test:runtime` additionally starts a loopback-only PGlite wire bridge and
-runs Python asyncpg against actual repository/worker code and both migrations. It
+runs Python asyncpg against actual repository/worker code and all numbered migrations. It
 checks upload/enqueue, manifest publication, persisted turns/citations, key replay,
 source isolation, deletion, lost leases, bounded retry/backoff and explicit retry.
 Auth/storage/AI are named test doubles. The bridge serializes one connection and
 does not prove concurrent PostgreSQL lock behavior; its Terminate handshake needs
-test-only immediate pool termination. Real PostgreSQL/Supabase concurrency remains
-a release gate. The API test virtualenv must be installed first.
+test-only immediate pool termination. The API CI job also runs the native race
+suite on a disposable PostgreSQL server. Hosted Supabase validation remains a
+release gate. The API test virtualenv must be installed first.
 
 `npm run test:evaluation` tests evaluator behavior with mock transport only.
 `npm run test:live` is opt-in and fails when real test configuration is absent;

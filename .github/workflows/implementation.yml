@@ -66,6 +66,16 @@ jobs:
         if: matrix.service == 'api'
       - run: npm run test:runtime
         if: matrix.service == 'api'
+      - name: Run disposable native PostgreSQL races and maintenance tests
+        if: matrix.service == 'api'
+        shell: bash
+        run: |
+          PIXELRAG_TEST_PG_BIN="$(pg_config --bindir)"
+          export PIXELRAG_TEST_PG_BIN
+          for binary in initdb postgres pg_ctl; do test -x "$PIXELRAG_TEST_PG_BIN/$binary"; done
+          uv run --project services/api --locked --extra test python -m pytest -q \
+            --asyncio-mode=auto -o asyncio_default_fixture_loop_scope=function \
+            tests/integration --ignore=tests/integration/test_runtime.py
   containers:
     runs-on: ubuntu-latest
     timeout-minutes: 20
