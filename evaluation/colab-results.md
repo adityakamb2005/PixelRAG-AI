@@ -96,6 +96,29 @@ it does not deserialize external FAISS or claim a local search replay. A supplie
 must match the recorded SHA exactly; a similarly named document is not a substitute.
 The ZIP contains document-derived private images/vectors, not the original PDF.
 
+## CUDA 13 candidate single-page smoke
+
+A separate free Tesla T4 run used Python 3.13.16, Torch 2.13.0+cu130,
+torchvision 0.28.0+cu130, and FP16. The pinned embedding snapshot passed
+checksum verification. The original PDF and source-image hashes match the
+earlier LL rank-one hit on original page 7. The exported page and query vectors
+are finite, normalized, and each has shape `[1, 2048]`. Offline CPU replay
+of the exported vectors reproduced the FAISS round-trip score of **0.3968073**.
+This single-page score is separate from the earlier 20-page ranking.
+
+| Measurement | Result |
+| --- | --- |
+| Model load | 22.180 s |
+| Page embedding | 9.104 s |
+| Query embedding | 1.404 s |
+| Peak allocated GPU memory | 4.3443 GiB |
+| Peak reserved GPU memory | 4.3809 GiB |
+
+The private archive SHA-256 is
+`ea3aadd3175f5405176c78b87f0518071155cf1390c826451af47e9adcb56685`.
+The run stopped at VLM snapshot preparation before generation. See
+[the recovery procedure](../docs/free-vlm-experiment.md#recover-the-generation-snapshot).
+
 ## Next application milestone
 
 1. Use the recovered source PDF at the external path above. Recover the complete private

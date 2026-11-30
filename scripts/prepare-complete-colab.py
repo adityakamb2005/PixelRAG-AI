@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "notebooks"), str(ROOT / "services/ai/src")]
 from colab_vlm import regular, select_source
 
-SOURCE_SHA256 = "00f439b99dbe8b70cb8ad2a5ee8a748d283eed84c78e9a63f572761e7beffc8f"
+SOURCE_SHA256 = "03fe197a1aa6c6ece401c69752e9100dc061959c6c808f124fcb8a56af2060f9"
 AI_SOURCES = (
     "__init__.py", "config.py", "embedding.py", "engine.py", "errors.py", "http_limits.py",
     "model-pin.json", "model_snapshot.py", "models.py", "render_worker.py", "storage.py",

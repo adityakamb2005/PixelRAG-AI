@@ -79,6 +79,44 @@ def write_json(path, value):
     return path
 
 
+def smoke_receipt(notebook):
+    return {
+        "completed": True, "model_revision": notebook["EMBED_REVISION"],
+        "dependency_profile": {"id": notebook["PROFILE"], "lock_sha256": notebook["LOCK_SHA"]},
+        "torch": "2.13.0+cu130", "torchvision": "0.28.0+cu130", "cuda": "13.0", "selected_dtype": "float16",
+        "snapshot_checksums_verified": True, "faiss_roundtrip": True,
+        "image_shape": [1, 2048], "text_shape": [1, 2048],
+        "input": {"pdf_page_number": 7,
+                  "input_sha256": notebook["BUNDLE_DIGESTS"]["inputs/advanced-trees.pdf"],
+                  "image_sha256": notebook["BUNDLE_DIGESTS"]["inputs/pages/page-7.png"]},
+    }
+
+
+def test_recovery_reuses_only_matching_prior_smoke_archive(notebook, tmp_path, monkeypatch):
+    monkeypatch.setitem(notebook, "CONTENT", tmp_path)
+    prior = tmp_path / "pixelrag-gpu-lhkx6d52"
+    prior.mkdir()
+    source = {"inputs_verified": True, "page_number": 7, "rank": 1}
+    archive = prior / f"pixelrag-complete-gpu-results-{prior.name}.zip"
+    data = zip_bytes({
+        "run.json": json.dumps({"profile": notebook["PROFILE"], "lock_sha256": notebook["LOCK_SHA"],
+                                 "source": source, "input_bundle_sha256": "fixture"}),
+        "smoke/report.json": json.dumps(smoke_receipt(notebook)),
+        "smoke/embeddings.npz": b"fixture",
+    })
+    archive.write_bytes(data)
+    monkeypatch.setitem(notebook, "REUSE_SMOKE_ARCHIVE_SHA", notebook["sha"](data))
+    workspace = tmp_path / "recovered"
+    workspace.mkdir()
+    assert notebook["copy_prior_smoke"](str(prior), workspace, "fixture", source) == prior.name
+    assert (workspace / "smoke/embeddings.npz").read_bytes() == b"fixture"
+    with pytest.raises(notebook["ValidationStopped"], match="prior_smoke_receipt_mismatch"):
+        notebook["copy_prior_smoke"](str(prior), workspace, "different", source)
+    archive.write_bytes(data + b"modified")
+    with pytest.raises(notebook["ValidationStopped"], match="prior_smoke_checksum_mismatch"):
+        notebook["copy_prior_smoke"](str(prior), workspace, "fixture", source)
+
+
 def test_preflight_accepts_a_single_pretty_receipt_with_library_stdout(notebook, tmp_path):
     env = notebook["environment"](tmp_path)
     path = notebook["run"](tmp_path, "preflight", [sys.executable, "-c", """
@@ -176,14 +214,7 @@ def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_p
             if fail_smoke:
                 raise notebook["ValidationStopped"]("fixture_smoke_failed")
             (output / "embeddings.npz").write_bytes(b"fixture, not vectors")
-            return write_json(output / "report.json", {
-                "completed": True, "model_revision": notebook["EMBED_REVISION"],
-                "snapshot_checksums_verified": True, "faiss_roundtrip": True,
-                "image_shape": [1, 2048], "text_shape": [1, 2048],
-                "input": {"pdf_page_number": 7,
-                          "input_sha256": notebook["BUNDLE_DIGESTS"]["inputs/advanced-trees.pdf"],
-                          "image_sha256": notebook["BUNDLE_DIGESTS"]["inputs/pages/page-7.png"]},
-            })
+            return write_json(output / "report.json", smoke_receipt(notebook))
         if label in notebook["VARIANTS"]:
             output = workspace / label
             output.mkdir()

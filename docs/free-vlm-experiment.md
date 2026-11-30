@@ -116,6 +116,26 @@ It records sizes and error locations without copying raw child logs. If Colab
 has replaced the runtime and removed the directory, leave the setting blank and
 run the updated notebook with the same input ZIP.
 
+#### Recover the generation snapshot
+
+The locked Hub client creates a `CACHEDIR.TAG` file and a per-revision tree
+cache during local-directory downloads. The old snapshot verifier rejected
+those entries. The original results archive contains the failure code and GPU
+smoke evidence. Its contents do not identify the first rejected cache entry.
+The new preparation path keeps the generation snapshot flat. It verifies the
+size and SHA-256 of each reused pinned file before publishing it in
+`/content/pixelrag-vlm-verified/<revision>`. Missing files come from the exact
+pinned HTTPS URLs. The legacy directory remains available for recovery.
+[Hub cache markers](https://github.com/huggingface/huggingface_hub/blob/v1.33.0/src/huggingface_hub/_local_folder.py)
+[Hub revision trees](https://github.com/huggingface/huggingface_hub/blob/v1.33.0/src/huggingface_hub/_tree_cache.py)
+
+For the stopped run, paste the prepared recovery cell into the original connected
+Colab notebook. It uses the initial workspace for the verified upload and installed
+candidate, and the second workspace for the checksum-pinned smoke ZIP. It checks
+the current T4 environment and the source again, then proceeds to the generation
+snapshot and both V3 variants. A fresh Colab session needs the updated input
+bundle built by the command above.
+
 ### Generation-only notebook
 
 From the repository root, prepare a fresh bundle from the verified original PDF,

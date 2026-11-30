@@ -115,19 +115,30 @@ class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
-def download_snapshot(path: Path) -> dict:
-    """Download only pinned runtime files, verify before atomic publication, never overwrite."""
-    pin = model_pin()
+def prepare_pinned_files(
+    path: Path, pin: dict, *, reuse_from: Path | None = None
+) -> tuple[Path, int]:
+    """Create a flat snapshot, copying only checksum-verified files from an older cache."""
     root = _root(path, pin)
+    if reuse_from is not None:
+        reuse_from = _root(reuse_from, pin)
+        if not reuse_from.is_dir() or reuse_from == root:
+            raise SnapshotError("snapshot_reuse_source_invalid")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     _verify_file_set(root, pin)
     opener = urllib.request.build_opener(_HTTPSRedirect())
     deadline = time.monotonic() + 3600
+    reused = 0
     for item in pin["files"]:
         destination = root / item["path"]
-        if destination.exists() or destination.is_symlink():
+        if destination.exists() or _is_link(destination):
             _verify_file(root, item)
+            reused += 1
             continue
+        cached = reuse_from / item["path"] if reuse_from is not None else None
+        use_cached = cached is not None and (cached.exists() or _is_link(cached))
+        if use_cached and (_is_link(cached) or not cached.is_file()):
+            raise SnapshotError("snapshot_file_missing_or_unsafe")
         partial = destination.with_suffix(destination.suffix + ".part")
         url = f"https://huggingface.co/{pin['model_id']}/resolve/{pin['revision']}/{item['path']}"
         created = False
@@ -135,12 +146,12 @@ def download_snapshot(path: Path) -> dict:
             # Exclusive creation prevents following a stale/hostile partial-file symlink.
             with partial.open("xb") as output:
                 created = True
-                with opener.open(url, timeout=60) as response:
-                    if response.status != 200:
+                with (cached.open("rb") if use_cached else opener.open(url, timeout=60)) as stream:
+                    if not use_cached and stream.status != 200:
                         raise SnapshotError("snapshot_download_failed")
                     size = 0
                     digest = hashlib.sha256()
-                    while chunk := response.read(1024 * 1024):
+                    while chunk := stream.read(1024 * 1024):
                         size += len(chunk)
                         if size > item["size"] or time.monotonic() > deadline:
                             raise SnapshotError("snapshot_download_limit")
@@ -151,6 +162,7 @@ def download_snapshot(path: Path) -> dict:
             # Both paths are on the same filesystem. Unlike rename on POSIX,
             # hard-link publication cannot replace a concurrently created file.
             os.link(partial, destination)
+            reused += int(use_cached)
         except SnapshotError:
             raise
         except (OSError, urllib.error.URLError):
@@ -158,6 +170,12 @@ def download_snapshot(path: Path) -> dict:
         finally:
             if created:
                 partial.unlink(missing_ok=True)
+    return root, reused
+
+
+def download_snapshot(path: Path) -> dict:
+    """Download only pinned embedding files and verify embedding model identity."""
+    root, _ = prepare_pinned_files(path, model_pin())
     return verify_snapshot(root)
 
 

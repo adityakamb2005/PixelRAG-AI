@@ -324,8 +324,8 @@ services/ai/.venv/Scripts/python.exe scripts/audit-python-locks.py --candidate-c
 
 The resolved lock's SHA-256 is
 `8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838`.
-Use a disposable permitted Colab session for the candidate's eventual wheel
-installation and T4 FP16 checks. Validate CUDA imports, processor inputs, the
-embedding model's 2048-dimensional output and the VLM generation contract
-before selecting the candidate for the controlled V3 variants. The existing
-notebooks retain their recorded dependency profile and evidence.
+The candidate passed locked imports, a native FP16 kernel, pinned page and query
+embedding, and single-page FAISS on one free T4 session. See
+[candidate smoke evidence](../evaluation/colab-results.md#cuda-13-candidate-single-page-smoke).
+Generation, independent grounding review, and production GPU compatibility
+remain pending.

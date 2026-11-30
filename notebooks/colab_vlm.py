@@ -18,7 +18,7 @@ from PIL import Image, features, __version__ as PILLOW_VERSION
 from colab_t4 import (CANDIDATE_DEPENDENCY_PROFILE, DEPENDENCY_PROFILE, LEGACY_DEPENDENCY_PROFILE, ProbeError,
                       dependency_identity, dependency_versions, load_fp16,
                       measured, memory, preflight, runtime_modules, verify_dependencies)
-from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file, _verify_file_set
+from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file, _verify_file_set, prepare_pinned_files
 from pixelrag_ai.models import AnswerResponse
 from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
@@ -115,22 +115,10 @@ def verify_vlm_snapshot(snapshot: Path) -> dict:
     return {"revision": model["revision"], "verified_files": len(model["files"])}
 
 
-def download(snapshot: Path) -> dict:
-    """Only explicit public weight downloads; document data is never sent to the Hub."""
-    from huggingface_hub import snapshot_download
-    model = pin()
-    root = _root(snapshot, model)
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    _verify_file_set(root, model, allow_hub_cache=True)
-    # Reject existing unsafe/corrupt files before allowing cache reuse.
-    for item in model["files"]:
-        destination = root / item["path"]
-        if destination.exists() or destination.is_symlink():
-            _verify_file(root, item)
-    snapshot_download(repo_id=model["model_id"], revision=model["revision"],
-                      allow_patterns=[item["path"] for item in model["files"]],
-                      local_dir=str(root), max_workers=1, token=False)
-    return verify_vlm_snapshot(root)
+def download(snapshot: Path, reuse_from: Path | None = None) -> dict:
+    """Prepare the pinned VLM in a flat directory separated from Hub bookkeeping."""
+    root, reused = prepare_pinned_files(snapshot, pin(), reuse_from=reuse_from)
+    return {**verify_vlm_snapshot(root), "reused_files": reused}
 
 
 def validate_answer(text: str, source: dict, stopped: bool) -> AnswerResponse:
@@ -312,6 +300,7 @@ def main() -> None:
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--reuse-from", type=Path, help="Copy only verified files from an older snapshot of this revision")
     parser.add_argument("--verify-inputs", action="store_true")
     parser.add_argument("--variant", choices=GENERATION_VARIANTS, default=DEFAULT_VARIANT)
     parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE),
@@ -319,13 +308,15 @@ def main() -> None:
     parser.add_argument("--crop", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"),
                         help="Explicit original-page normalized region; only manual-crop-1mp-v3")
     args = parser.parse_args()
+    if args.reuse_from is not None and not args.download:
+        parser.error("--reuse-from requires --download")
     os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", WANDB_DISABLED="true")
     try:
         if args.verify_inputs:
             _, source = select_source(args.inputs)
             print(json.dumps({"inputs_verified": True, "page_number": source["page_number"], "rank": source["rank"]}))
         elif args.download:
-            print(json.dumps(download(args.snapshot)))
+            print(json.dumps(download(args.snapshot, args.reuse_from)))
         else:
             os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
             result = run(args.inputs, args.snapshot, args.output, args.variant, args.crop,

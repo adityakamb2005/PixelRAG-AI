@@ -213,7 +213,7 @@ def test_snapshot_verification_blocks_missing_and_modified_files(tmp_path, monke
 @pytest.fixture
 def minimal_snapshot(tmp_path, monkeypatch):
     """Small checksum fixture only; never a runnable model or GPU validation."""
-    model = {"revision": "a" * 40, "architecture": "Qwen3VLForConditionalGeneration"}
+    model = {"revision": "a" * 40, "architecture": "Qwen3VLForConditionalGeneration", "model_id": "fixture/model"}
     snapshot = tmp_path / model["revision"]
     snapshot.mkdir()
     config = snapshot / "config.json"
@@ -258,10 +258,41 @@ def test_generation_snapshot_rejects_directory_links(minimal_snapshot, tmp_path)
 def test_generation_download_does_not_contact_hub_for_unsafe_existing_snapshot(minimal_snapshot, monkeypatch):
     (minimal_snapshot / "processor_config.json").write_text("unreviewed fixture")
     download = Mock(side_effect=AssertionError("Hub must not be called for an unsafe snapshot"))
-    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=download))
+    monkeypatch.setattr("pixelrag_ai.model_snapshot.urllib.request.build_opener", download)
     with pytest.raises(ValueError, match="snapshot_unreviewed_entry"):
         vlm.download(minimal_snapshot)
     download.assert_not_called()
+
+
+def test_generation_recovers_from_new_hub_bookkeeping_without_accepting_it(minimal_snapshot, tmp_path, monkeypatch):
+    cache = minimal_snapshot / ".cache/huggingface"
+    (cache / "trees").mkdir(parents=True)
+    (cache / "CACHEDIR.TAG").write_text("fixture cache marker")
+    (cache / "trees" / f"{minimal_snapshot.name}.json").write_text("{}")
+    with pytest.raises(ValueError, match="snapshot_unreviewed_entry"):
+        vlm.verify_vlm_snapshot(minimal_snapshot)
+    target = tmp_path / "verified" / minimal_snapshot.name
+    opener = Mock()
+    monkeypatch.setattr("pixelrag_ai.model_snapshot.urllib.request.build_opener", lambda *_: opener)
+    assert vlm.download(target, minimal_snapshot) == {
+        "revision": minimal_snapshot.name, "verified_files": 1, "reused_files": 1,
+    }
+    assert {path.name for path in target.iterdir()} == {"config.json"}
+    assert (target / "config.json").read_bytes() == (minimal_snapshot / "config.json").read_bytes()
+    assert (cache / "CACHEDIR.TAG").exists() and (cache / "trees").exists()
+    opener.open.assert_not_called()
+
+
+def test_generation_never_publishes_corrupt_cached_bytes(minimal_snapshot, tmp_path, monkeypatch):
+    source_file = minimal_snapshot / "config.json"
+    source_file.write_bytes(b"x" * source_file.stat().st_size)
+    target = tmp_path / "verified" / minimal_snapshot.name
+    opener = Mock()
+    monkeypatch.setattr("pixelrag_ai.model_snapshot.urllib.request.build_opener", lambda *_: opener)
+    with pytest.raises(ValueError, match="snapshot_checksum_mismatch"):
+        vlm.download(target, minimal_snapshot)
+    assert not list(target.iterdir())
+    opener.open.assert_not_called()
 
 
 def test_invalid_generation_receipt_is_private_incomplete_and_not_production(inputs, tmp_path, monkeypatch):
