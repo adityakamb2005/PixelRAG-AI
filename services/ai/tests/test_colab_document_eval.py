@@ -61,6 +61,9 @@ def test_bundle_excludes_references_and_notebook_verifies_upload(visual_source, 
     output = tmp_path / "out"
     receipt = builder.prepare(directory, output)
     assert receipt["pages"] == 6 and receipt["questions"] == 1 and not receipt["gpu_executed"]
+    oracle = (output / "recover-document-oracle.py").read_text(encoding="utf-8")
+    assert oracle.endswith("run_document_oracle(resume=workspace_name)\n")
+    compile(oracle, "fixture-oracle-recovery", "exec")
     notebook = corpus.read_json(output / "pixelrag_document_evaluation.ipynb")
     assert notebook["nbformat"] == 4 and len(notebook["cells"]) == 2
     baseline = notebook["cells"][1]
@@ -152,6 +155,40 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
     with ZipFile(downloaded[-1]) as result:
         assert json.loads(result.read("run.json"))["resumed_from"] == original.name
         assert result.read("retrieval/part-01/index.faiss") == b"synthetic index"
+
+    scope.pop("DOCUMENT_RUN_CONTEXT")
+    selections = []
+
+    def upload(path):
+        selection = Path(path)
+        assert selection.name == "selection.json"
+        selection.write_bytes(b"synthetic selection")
+        selections.append(selection)
+
+    def run_oracle(_work, label, command, env, _timeout):
+        assert label == "oracle" and env["HF_HUB_OFFLINE"] == "1"
+        assert Path(command[command.index("--retrieval") + 1]) == retrieval
+        assert Path(command[command.index("--oracle") + 1]) == selections[-1]
+        output = Path(command[command.index("--output") + 1])
+        output.mkdir()
+        corpus.write_json(output / "answers.json", {"fixture": True})
+
+    scope["run"] = run_oracle
+    monkeypatch.setitem(sys.modules, "google.colab",
+                        SimpleNamespace(files=SimpleNamespace(upload_file=upload, download=downloaded.append)))
+    scope["run_document_oracle"](resume=original.name)
+    assert snapshots == [True, True] and len(selections) == 1
+    with ZipFile(downloaded[-1]) as result:
+        receipt = json.loads(result.read("run.json"))
+        assert receipt["status"] == "completed" and receipt["mode"] == "oracle"
+        assert receipt["resumed_from"] == original.name and receipt["reused_dependency_cache"] is True
+        assert set(result.namelist()) == {"run.json", "generation/answers.json"}
+
+    (original / "candidate").rmdir()
+    scope["run_document_oracle"](resume=original.name)
+    with ZipFile(downloaded[-1]) as result:
+        assert json.loads(result.read("run.json"))["failure_code"] == "document_cached_dependencies_unavailable"
+        assert len(selections) == 1
     (part / "index.faiss").write_bytes(b"changed index")
     with pytest.raises(scope["ValidationStopped"], match="document_checkpoint_artifact_mismatch"):
         scope["document_checkpoint"](original)

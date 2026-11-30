@@ -78,6 +78,28 @@ def document_checkpoint(parent):
     return retrieval
 
 
+def document_workspace(name):
+    require(isinstance(name, str) and re.fullmatch(r"pixelrag-document-[a-z0-9_]{8}", name),
+            "document_resume_workspace_missing_or_invalid")
+    path = CONTENT / name
+    require(path.is_dir() and not path.is_symlink(), "document_resume_workspace_missing_or_invalid")
+    return path
+
+
+def document_dependencies(workspace, root, origin, *, install_missing=True):
+    def cached(path):
+        return all((path / name).is_dir() and not (path / name).is_symlink() for name in ("candidate", "upstream"))
+
+    env = environment(workspace)
+    if cached(origin):
+        return candidate_environment(env, root, origin), True
+    reusable = CONTENT / "pixelrag-gpu-clr4b95d"
+    if cached(reusable):
+        return candidate_environment(env, root, previous_workspace(str(reusable))), True
+    require(install_missing, "document_cached_dependencies_unavailable")
+    return install(workspace, root, env), False
+
+
 def run_document_baseline(resume=""):
     from google.colab import files
 
@@ -91,10 +113,7 @@ def run_document_baseline(resume=""):
         receipt["hardware"] = hardware()
         origin = workspace
         if resume:
-            require(isinstance(resume, str) and re.fullmatch(r"pixelrag-document-[a-z0-9_]{8}", resume)
-                    and (CONTENT / resume).is_dir() and not (CONTENT / resume).is_symlink(),
-                    "document_resume_workspace_missing_or_invalid")
-            origin = CONTENT / resume
+            origin = document_workspace(resume)
             retrieval = document_checkpoint(origin)
             receipt["resumed_from"] = resume
         upload = origin / "upload.zip"
@@ -102,19 +121,7 @@ def run_document_baseline(resume=""):
             files.upload_file(str(upload))
         root = unpack_document_bundle(upload, workspace)
         print("2/4  Preparing the pinned dependency profile", flush=True)
-        env = environment(workspace)
-        reusable = CONTENT / "pixelrag-gpu-clr4b95d"
-        if resume and all((origin / name).is_dir() and not (origin / name).is_symlink()
-                          for name in ("candidate", "upstream")):
-            env = candidate_environment(env, root, origin)
-            receipt["reused_dependency_cache"] = True
-        elif (reusable / "candidate").is_dir() and (reusable / "upstream").is_dir():
-            installed = previous_workspace(str(reusable))
-            env = candidate_environment(env, root, installed)
-            receipt["reused_dependency_cache"] = True
-        else:
-            env = install(workspace, root, env)
-            receipt["reused_dependency_cache"] = False
+        env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin)
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         runner = [sys.executable, str(root / "notebooks/colab_document_eval.py")]
         input_args = ["--inputs", str(root / "inputs")]
@@ -148,17 +155,27 @@ def run_document_baseline(resume=""):
     files.download(str(document_package(workspace, receipt, retrieval, answers)))
 
 
-def run_document_oracle():
+def run_document_oracle(resume=""):
     from google.colab import files
 
-    require("DOCUMENT_RUN_CONTEXT" in globals(), "baseline_runtime_unavailable")
-    retrieval, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
     workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-oracle-", dir=CONTENT))
     selection = workspace / "selection.json"
     output = workspace / "oracle"
     result = {"status": "stopped", "mode": "oracle", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
               "production_pipeline_verified": False, "semantic_correctness_verified": False}
     try:
+        if resume:
+            result["hardware"] = hardware()
+            origin = document_workspace(resume)
+            retrieval = document_checkpoint(origin)
+            root = unpack_document_bundle(origin / "upload.zip", workspace)
+            env, result["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+            snapshot = model_snapshot(workspace, root, env, True, {})
+            offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+            result["resumed_from"] = resume
+        else:
+            require("DOCUMENT_RUN_CONTEXT" in globals(), "baseline_runtime_unavailable")
+            retrieval, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
         print("Upload the separate selection-only JSON prepared from the verified baseline rankings.", flush=True)
         files.upload_file(str(selection))
         run(workspace, "oracle", [sys.executable, str(root / "notebooks/colab_document_eval.py"),

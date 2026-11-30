@@ -124,13 +124,15 @@ def prepare(inputs: Path, destination: Path) -> dict:
     })
     with (destination / "run-document-evaluation.py").open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(cell)
-    with (destination / "recover-document-generation.py").open("x", encoding="utf-8", newline="\n") as stream:
+    for name, entry_point in (("recover-document-generation.py", "run_document_baseline"),
+                              ("recover-document-oracle.py", "run_document_oracle")):
         recovery = cell.removesuffix("run_document_baseline()\n")
         recovery += ('workspace_name = input("Original private run workspace: ").strip()\n'
                      'require(bool(workspace_name), "document_resume_workspace_missing_or_invalid")\n'
-                     'run_document_baseline(resume=workspace_name)\n')
-        compile(recovery, "recover-document-generation.py", "exec")
-        stream.write(recovery)
+                     f'{entry_point}(resume=workspace_name)\n')
+        compile(recovery, name, "exec")
+        with (destination / name).open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(recovery)
     receipt = {"bundle_sha256": sha(bundle), "members": members, "pages": manifest["page_count"],
                "questions": len(questions), "reference_answers_included": False, "gpu_executed": False}
     write_json(destination / "verification.json", receipt)

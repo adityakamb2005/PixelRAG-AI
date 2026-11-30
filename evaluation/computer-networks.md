@@ -135,6 +135,11 @@ If the review reports missing support at the generation evidence cutoff, run
 `run_document_oracle()` in a new cell in the same connected notebook. Upload only
 the generated `oracle-selection.json` from the imported results. It contains
 question IDs and selected original pages, bound to the baseline ranking digest.
+If the notebook variables are gone but the original runtime files remain, paste
+the generated `recover-document-oracle.py` into a new cell and enter the original
+workspace name. It verifies the saved upload and checkpoint, reuses the cached
+dependency profile, and runs only the selected reference-page generation. A
+missing original workspace or dependency cache produces a private stop receipt.
 The runner supplies the resulting evidence images and opaque citation handles
 without adding reference text or page-number labels to the model prompt. Score
 these answers separately from the retrieved baseline.
