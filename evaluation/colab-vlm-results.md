@@ -193,6 +193,13 @@ receipts. Import verifies provenance and output structure.
 | V2 full page | `8a56e3cd1ef1766e422d1c064ed8207cf3347d13c1f5de5b791ad9905a404447` | 1,011,712 | 7.478 / 17.540 | 1,323 / 278 | 4.4686 / 4.5098 |
 | V3 1 MP full page | `4fd750ba95ae5f1fbf5a15770a68c0a5db88850f602666ed62dbbe33a30e0c80` | 1,011,712 | 9.734 / 13.332 | 1,389 / 142 | 4.5132 / 4.5410 |
 | V3 2 MP full page | `d132df79c82129bd69b711074c7dab24dcc31505cdfe5b2d0c563cff5dc8d982` | 2,062,336 | 8.180 / 15.634 | 2,415 / 181 | 5.2671 / 5.3867 |
+| V3 manual crop | `939e4b346d20ecc96fa42d453e238b9dd10b680f2d00a989ae9bcb8170520a97` | 606,208 | 10.744 / 13.799 | 1,042 / 188 | 4.3191 / 4.3652 |
+
+The crop archive was preserved with SHA-256
+`fee3f76f81f3c4d6b651696414047d566911bf7370c30eefcadfa567582d0ef5`.
+Its run receipt links to the completed full-page archive. The exact PNG bytes
+were reproduced on Linux and checked against the report. The importer also
+checked decoded RGB pixels against the independently derived original-page crop.
 
 ### Independent visual comparison of the supplied answers
 
@@ -207,8 +214,9 @@ raw outputs stay in ignored storage and are bound to the report, PDF and PNG has
 | V2 | Reverses rotation direction and misidentifies the old root and child links. | Omits a required node and attributes unsupported links to the diagram. | **Failed** |
 | V3 1 MP | Generally correct promotion rule. No explicit operation direction, pivot or before/after links. | Omits all visible identifiers and gives no figure-specific evidence. No definite invented diagram link. | **Incomplete** |
 | V3 2 MP | Correct final tree. Misstates a link in the starting tree and omits the explicit rotation direction and pivot. | Gives conflicting promotion rules, including replacement via a right grandchild. The groundable final tree cannot repair the false starting claim. | **Failed** |
+| V3 manual crop | Correct visible labels and both trees. Explicitly calls the operation a left rotation although the caption and links show a right rotation. | No invented node or nonempty subtree transfer. The wrong direction contradicts the correctly described links. | **Failed** |
 
-All four answers claimed `grounded` and returned the single allowed experimental
+All five answers claimed `grounded` and returned the single allowed experimental
 citation for original PDF page 7. That verifies source identity and citation
 shape. The answers themselves remain incomplete or incorrect, and application
 ownership, signing and navigation remain unverified. No answer explicitly claimed
@@ -222,15 +230,17 @@ peak allocated memory than 1 MP in this pair. These are single-run measurements.
 V1 and V2 used an older runtime, so the measurements cannot isolate the effect of
 prompt revisions across generations.
 
-### Next controlled experiment
+### Crop outcome and next controlled experiment
 
-Run [only the manual crop](../docs/free-vlm-experiment.md#run-only-the-manual-v3-crop)
-on the same candidate, with the same model, question, V3 system prompt, 1 MP and
-512-token limits. The crop removes other rotation figures and adds only the
-existing crop-scope instruction to the user message. It tests whether an isolated
-view improves figure selection and visible relationships. A correct result would
-be single-case evidence for a manual view. If it is wrong or incomplete, retain
-the failure before considering another intervention. Require a correct before
-and after tree, explicit direction and pivot, no unsupported moves or claims,
-and the existing original-page experimental citation. Obtain an independent human
-review before accepting grounding.
+The crop isolated the intended figure and recovered both trees exactly. The
+direction error persisted, so isolating the figure did not resolve grounding.
+Compared with 1 MP full-page V3, the crop used 0.1941 GiB less peak allocated
+memory and took 0.466 s longer to generate in these single runs.
+
+Keep the crop, model, query, dependency lock and budgets fixed for the next
+experiment. Ask the model to transcribe each tree separately as explicit root
+and labelled left/right child links and to state the direction. Check whether
+the proposed rotation actually transforms that reported before tree into the
+reported after tree. Preserve disagreements and validate the transcription
+against the image independently. A formula can detect a contradiction in
+transcribed links and direction. It cannot prove the links match the diagram.

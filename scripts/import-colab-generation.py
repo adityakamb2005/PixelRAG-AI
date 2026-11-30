@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
 import re
 import sys
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "notebooks"), str(ROOT / "services/ai/src")]
@@ -62,7 +65,20 @@ def dependency_policy(report: dict) -> dict:
             "basis": "inferred_from_archived_lock" if legacy else "recorded_in_report"}
 
 
-def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
+def verify_crop_png(path: Path, expected: dict, reported: dict) -> None:
+    """Prove the reported PNG bytes decode to the independently derived RGB crop."""
+    data = evidence.read_bounded(path, 52_428_800)
+    require(sha(data) == reported.get("input_image_sha256"), "generation_crop_png_checksum_mismatch")
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+            require(image.size == (expected["input_width"], expected["input_height"])
+                    and image.mode == "RGB" and image.n_frames == 1, "generation_crop_png_format_mismatch")
+            require(sha(image.tobytes()) == expected["input_pixels_sha256"], "generation_crop_png_pixels_mismatch")
+    except (OSError, Image.DecompressionBombError):
+        raise EvidenceError("generation_crop_png_format_mismatch") from None
+
+
+def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path | None = None) -> dict:
     report = evidence.parse(data)
     _, source = experiment.select_source(inputs, pages)
     pdf_bytes = evidence.read_bounded(pdf, 52_428_800)
@@ -108,6 +124,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
             require(attribution["version"] == "visual-grounding-v3", "generation_prompt_profile_mismatch")
         max_pixels = experiment.MAX_PIXELS
         image_input = None
+        crop_png_verified = False
         if attribution["version"] == "visual-grounding-v3":
             variant = report["generation_variant"]
             require(variant in experiment.GENERATION_VARIANTS, "generation_variant_mismatch")
@@ -123,19 +140,32 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
                 if legacy:
                     require(not {"encoder", "input_pixels_sha256", "input_pixels_format"} & image_input.keys(),
                             "historical_crop_metadata_changed")
-                else:
-                    require(evidence.canonical(image_input.get("encoder")) == evidence.canonical(experiment.crop_encoder()),
-                            "generation_crop_encoder_unavailable")
             prepared, expected = experiment.prepare_image(source_path, source, variant, image_input.get("bbox"))
             prepared.close()
             if crop and legacy:
                 for key in ("encoder", "input_pixels_sha256", "input_pixels_format"):
                     expected.pop(key)
+            if crop and not legacy:
+                encoder = image_input.get("encoder")
+                if crop_png is not None:
+                    require(isinstance(encoder, dict) and set(encoder) == set(expected["encoder"])
+                            and encoder["format"] == expected["encoder"]["format"]
+                            and encoder["Pillow"] == expected["encoder"]["Pillow"]
+                            and isinstance(encoder["zlib"], str)
+                            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}(?:\.zlib-ng)?", encoder["zlib"]),
+                            "generation_crop_encoder_unavailable")
+                    verify_crop_png(crop_png, expected, image_input)
+                    expected.update(encoder=encoder, input_image_sha256=image_input["input_image_sha256"])
+                    crop_png_verified = True
+                else:
+                    require(evidence.canonical(encoder) == evidence.canonical(expected["encoder"]),
+                            "generation_crop_encoder_unavailable")
             require(evidence.canonical(image_input) == evidence.canonical(expected), "generation_image_input_mismatch")
             max_pixels = experiment.GENERATION_VARIANTS[variant]["max_pixels"]
         else:
             require("generation_variant" not in report and "image_input" not in report,
                     "unexpected_historical_generation_variant")
+        require(crop_png is None or crop_png_verified, "unexpected_generation_crop_png")
         runtime = report["runtime"]
         if dependencies["id"] == experiment.CANDIDATE_DEPENDENCY_PROFILE:
             candidate = experiment.dependency_versions(dependencies["id"])
@@ -197,6 +227,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
         "clickable_citations_verified": False, "human_grounding_review": "pending",
         "semantic_correctness_verified": False, "assistant_grounding_review": "requires_independent_review",
         "image_input": image_input,
+        **({"crop_png_bytes_and_pixels_verified": True} if crop_png_verified else {}),
         "summary": {"model_id": report["model_id"], "model_revision": report["model_revision"],
                     "precision": report["selected_dtype"], "page_number": source["page_number"],
                     "row": source["row"], "citation_scope": source["citation_scope"],
@@ -210,11 +241,12 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
     }
 
 
-def import_report(path: Path, inputs: Path, pages: Path, pdf: Path, destination: Path) -> dict:
+def import_report(path: Path, inputs: Path, pages: Path, pdf: Path, destination: Path,
+                  *, crop_png: Path | None = None) -> dict:
     private = (ROOT / ".local/evaluation").resolve()
     require(destination.resolve().is_relative_to(private), "destination_must_be_private_local_evaluation")
     data = evidence.read_bounded(path, 5_000_000)
-    receipt = verify(data, inputs, pages, pdf)
+    receipt = verify(data, inputs, pages, pdf, crop_png=crop_png)
     target = destination / receipt["generation_report_sha256"]
     require(not target.is_symlink() and target.resolve().is_relative_to(private), "unsafe_generation_destination")
     receipt_bytes = (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode()
@@ -245,13 +277,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     base = ROOT / ".local/evaluation/colab"
     parser.add_argument("--generation", type=Path, required=True)
+    parser.add_argument("--crop-png", type=Path, help="Exact crop PNG for verification with a different PNG encoder")
     parser.add_argument("--inputs", type=Path, default=base)
     parser.add_argument("--pages", type=Path, default=base / "pdf-preflight/pages")
     parser.add_argument("--pdf", type=Path, default=ROOT.with_name(ROOT.name + ".local") / "evaluation/colab/advanced-trees.pdf")
     parser.add_argument("--destination", type=Path, default=base / "vlm")
     args = parser.parse_args()
     try:
-        receipt = import_report(args.generation, args.inputs, args.pages, args.pdf, args.destination)
+        receipt = import_report(args.generation, args.inputs, args.pages, args.pdf, args.destination,
+                                crop_png=args.crop_png)
     except (EvidenceError, OSError, experiment.ProbeError) as exc:
         code = str(exc) if isinstance(exc, (EvidenceError, experiment.ProbeError)) else "generation_file_io_failed"
         print(json.dumps({"verified": False, "code": code, "inference_executed_by_importer": False}))

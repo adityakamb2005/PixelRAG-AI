@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from PIL import Image
 import pytest
 
 from test_colab_vlm import inputs, load_script
@@ -54,8 +55,8 @@ def example(inputs, tmp_path):
     return report, pdf
 
 
-def verify(report, pdf, inputs):
-    return generation.verify(encoded(report), inputs, inputs / "pages", pdf)
+def verify(report, pdf, inputs, **options):
+    return generation.verify(encoded(report), inputs, inputs / "pages", pdf, **options)
 
 
 def test_consistent_report_is_bound_to_actual_ranking_and_does_not_upgrade_scope(inputs, example):
@@ -151,7 +152,7 @@ def test_import_preserves_bytes_and_refuses_overwrites_or_public_destinations(in
     # Only the output policy root changes in this test, never source/model-pin verification.
     fake_root = tmp_path / "checkout"
     monkeypatch.setattr(generation, "ROOT", fake_root)
-    monkeypatch.setattr(generation, "verify", lambda *args: {"generation_report_sha256": generation.sha(data)})
+    monkeypatch.setattr(generation, "verify", lambda *args, **kwargs: {"generation_report_sha256": generation.sha(data)})
     with pytest.raises(generation.EvidenceError, match="private_local_evaluation"):
         generation.import_report(source, inputs, inputs / "pages", pdf, tmp_path / "public")
     destination = fake_root / ".local/evaluation/vlm"
@@ -255,6 +256,50 @@ def test_old_crop_encoder_cannot_be_verified_under_new_pillow(inputs, example):
         verify(report, pdf, inputs)
 
 
+@pytest.mark.parametrize("case", ["other_encoder", "bad_sha", "wrong_pixels", "wrong_size", "wrong_format", "bad_encoder"])
+def test_cross_platform_crop_requires_exact_png_and_independently_derived_pixels(inputs, example, tmp_path, case):
+    report, pdf = example
+    v3_report(report, inputs, "manual-crop-1mp-v3")
+    view = report["image_input"]
+    view["encoder"]["zlib"] = "0.1.2"
+    crop_png = tmp_path / "alternate-encoder.png"
+    prepared, _ = experiment.prepare_image(inputs / report["source"]["image"]["path"], report["source"],
+                                           report["generation_variant"], view["bbox"])
+    with prepared:
+        if case == "wrong_pixels":
+            x = prepared.getpixel((0, 0))
+            prepared.putpixel((0, 0), (255 - x[0], x[1], x[2]))
+        if case == "wrong_size":
+            with Image.new("RGB", (1, 1)) as smaller:
+                smaller.save(crop_png)
+        elif case == "wrong_format":
+            prepared.save(crop_png, format="JPEG")
+        else:
+            prepared.save(crop_png, compress_level=0)
+    if case != "bad_sha":
+        view["input_image_sha256"] = generation.sha(crop_png.read_bytes())
+    if case == "bad_encoder":
+        view["encoder"]["format"] = "unreviewed"
+    if case == "other_encoder":
+        with pytest.raises(generation.EvidenceError, match="generation_crop_encoder_unavailable"):
+            verify(report, pdf, inputs)
+        result = verify(report, pdf, inputs, crop_png=crop_png)
+        assert result["crop_png_bytes_and_pixels_verified"] is True
+        assert result["semantic_correctness_verified"] is False
+        assert result["image_input"] == view
+    else:
+        expected = {"bad_sha": "png_checksum", "wrong_pixels": "png_pixels", "wrong_size": "png_format",
+                    "wrong_format": "png_format", "bad_encoder": "encoder_unavailable"}[case]
+        with pytest.raises(generation.EvidenceError, match=f"generation_crop_{expected}"):
+            verify(report, pdf, inputs, crop_png=crop_png)
+
+
+def test_full_page_cannot_use_a_crop_png(inputs, example, tmp_path):
+    report, pdf = example
+    with pytest.raises(generation.EvidenceError, match="unexpected_generation_crop_png"):
+        verify(v3_report(report, inputs), pdf, inputs, crop_png=tmp_path / "unused.png")
+
+
 @pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])
 def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(inputs, example, variant):
     report, pdf = example
@@ -301,11 +346,11 @@ def test_reverification_appends_receipt_without_rewriting_original_evidence(inpu
     source.write_bytes(data)
     monkeypatch.setattr(generation, "ROOT", tmp_path / "checkout")
     old = {"generation_report_sha256": generation.sha(data), "version": "old-checks"}
-    monkeypatch.setattr(generation, "verify", lambda *args: old)
+    monkeypatch.setattr(generation, "verify", lambda *args, **kwargs: old)
     destination = generation.ROOT / ".local/evaluation/vlm"
     first = generation.import_report(source, inputs, inputs / "pages", pdf, destination)
     original = (Path(first["private_directory"]) / first["verification_receipt"]).read_bytes()
-    monkeypatch.setattr(generation, "verify", lambda *args: old | {"version": "new-checks"})
+    monkeypatch.setattr(generation, "verify", lambda *args, **kwargs: old | {"version": "new-checks"})
     second = generation.import_report(source, inputs, inputs / "pages", pdf, destination)
     assert second["verification_receipt"] != first["verification_receipt"]
     assert (Path(first["private_directory"]) / first["verification_receipt"]).read_bytes() == original

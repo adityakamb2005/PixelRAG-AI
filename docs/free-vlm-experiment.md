@@ -2,7 +2,8 @@
 
 Updated 2026-11-30. Both V3 full-page runs completed on the free T4 and passed
 structural checks. Assistant review found V3 1 MP incomplete and V3 2 MP
-factually incorrect. See the [measurements and grounding review](../evaluation/colab-vlm-results.md).
+factually incorrect. The manual crop read both tree states correctly but
+reversed the rotation direction. See the [measurements and grounding review](../evaluation/colab-vlm-results.md).
 The experiment uses
 Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, consuming
 the actual LL rank-one retrieved image. This is separate development evidence. The
@@ -205,8 +206,10 @@ The private preview was checked to include the requested figure, its caption and
 both states, with the neighboring figures excluded. The report binds the crop
 to the full original page and records normalized/pixel bounds and derived hashes.
 Import with the existing verifier. If the local Pillow/zlib encoder differs from
-the report, use a verifier environment matching the recorded encoder and preserve
-the original bytes. Require complete before/after links, explicit direction and
+the report, pass `--crop-png` with bytes whose SHA-256 matches the report. The
+importer decodes the supplied PNG and recomputes its pixel identity from the
+original page and exact crop bounds. The first crop already ran and failed the
+direction criterion. Require complete before/after links, explicit direction and
 pivot, supported claims and the original-page citation. Preserve failure evidence
 and keep the diagram, detailed observations and raw reports private.
 
