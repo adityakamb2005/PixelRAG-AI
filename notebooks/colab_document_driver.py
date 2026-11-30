@@ -187,3 +187,43 @@ def run_document_oracle(resume=""):
         result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
         print(f"Stopped ({result['failure_code']}). Private evidence will be packaged.", flush=True)
     files.download(str(document_package(workspace, result, None, output if output.exists() else None, oracle=True)))
+
+
+def run_document_contract_retry(resume, selection, baseline_digest, runner_source):
+    from google.colab import files
+
+    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-contract-retry-", dir=CONTENT))
+    output = workspace / "retry"
+    result = {"status": "stopped", "mode": "contract_retry", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
+              "production_pipeline_verified": False, "semantic_correctness_verified": False}
+    try:
+        print("Verifying the original checkpoint and cached experiment inputs", flush=True)
+        result["hardware"] = hardware()
+        origin = document_workspace(resume)
+        retrieval = document_checkpoint(origin)
+        rankings = retrieval / "rankings.json"
+        require(sha(rankings.read_bytes()) == selection["ranking_sha256"], "retry_rankings_changed")
+        baseline = origin / "baseline" / "answers.json"
+        require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
+                and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
+                and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
+        result["baseline_answers_sha256"] = baseline_digest
+        root = unpack_document_bundle(origin / "upload.zip", workspace)
+        env, result["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+        snapshot = model_snapshot(workspace, root, env, True, {})
+        offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        runner = root / "notebooks" / "colab_document_contract_retry.py"
+        with runner.open("xb") as stream:
+            stream.write(runner_source)
+        plan = workspace / "selection.json"
+        with plan.open("x", encoding="utf-8") as stream:
+            json.dump(selection, stream)
+        print(f"Generating one retry for each of {len(selection['selection'])} rejected development cases", flush=True)
+        run(workspace, "contract_retry", [sys.executable, str(runner), "generate", "--inputs", str(root / "inputs"),
+                                           "--snapshot", str(snapshot), "--retrieval", str(retrieval),
+                                           "--contract-retry", str(plan), "--output", str(output)], offline, 1800)
+        result["status"] = "completed"
+    except Exception as error:
+        result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        print(f"Stopped ({result['failure_code']}). Private evidence will be packaged.", flush=True)
+    files.download(str(document_package(workspace, result, None, output, oracle=True)))

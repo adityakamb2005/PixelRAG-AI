@@ -165,6 +165,25 @@ top-three evidence. Any unsupported claim, omitted criterion, or ungrounded
 citation blocks a pass on an answerable case. Unanswerable cases require an
 appropriate abstention.
 
+## Bounded contract retry on development cases
+
+The baseline produced duplicate or contradictory citation metadata and an output
+missing a required field. This separate experiment gives each rejected development
+case one new generation with the original top-three images, source order, model,
+resolution and token budget. The only prompt change restates the JSON and citation
+rules. It sends no rejected answer or reference criteria to the model. The original
+outputs and held-out cases are preserved. A valid retry still needs fact-level review.
+
+Generate the private cell with `scripts/prepare-document-contract-retry.py`.
+Supply the original bundle directory as `--bundle`, the verified result directory
+as `--baseline`, the rubric directory as `--prepared`, and a new ignored directory
+as `--destination`. Paste `run-document-contract-retry.py` into the same connected
+Colab runtime and enter the original workspace name. It needs no new upload. It
+checks the baseline answers and cached rankings before running. Import the new ZIP
+with `scripts/verify-document-evaluation.py --retry-baseline <verified-baseline-directory>`
+and the same remaining arguments as the baseline verifier. Review the retry on its
+own and compare it with the original cases. No retry score belongs in the baseline.
+
 ## Lessons from the handwritten baseline
 
 The previously verified Advanced Trees retrieval found the intended page at

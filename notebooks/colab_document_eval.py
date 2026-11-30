@@ -33,6 +33,12 @@ from pixelrag_ai.models import AnswerResponse
 from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
 PROMPT = {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256}
+CONTRACT_RETRY_SYSTEM = SYSTEM_PROMPT + (
+    "\n\nThe first response failed the output contract. Return exactly one JSON object with content, "
+    "answer_status, and citation_ids. Use each supporting supplied citation ID at most once. "
+    "If the images are insufficient, set answer_status to insufficient_evidence and citation_ids to []."
+)
+CONTRACT_RETRY_PROMPT = {"version": "visual-grounding-contract-retry-v1", "sha256": sha(CONTRACT_RETRY_SYSTEM.encode())}
 PROFILE = "colab-t4-document-visual-baseline-v1"
 PAGE_BYTES = 20_971_520
 
@@ -177,7 +183,8 @@ def validate_answer(raw: str, sources: list[dict], stopped: bool) -> dict:
     return parsed.model_dump(mode="json")
 
 
-def generate(torch, model, processor, question: str, evidence: list[tuple[dict, bytes]]) -> tuple[str, dict]:
+def generate(torch, model, processor, question: str, evidence: list[tuple[dict, bytes]], *,
+             system_prompt: str = SYSTEM_PROMPT) -> tuple[str, dict]:
     require(1 <= len(evidence) <= EVIDENCE_LIMIT, "generation_evidence_limit")
     with ExitStack() as scope:
         content = [{"type": "text", "text": f"Question: {question}"}]
@@ -188,7 +195,7 @@ def generate(torch, model, processor, question: str, evidence: list[tuple[dict, 
             require(page.width * page.height <= 25_000_000, "generation_source_pixel_limit")
             image = scope.enter_context(page.convert("RGB"))
             content.append({"type": "image", "image": image})
-        messages = [{"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        messages = [{"role": "system", "content": [{"type": "text", "text": system_prompt}]},
                     {"role": "user", "content": content}]
         inputs = processor.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
@@ -218,7 +225,9 @@ def generate(torch, model, processor, question: str, evidence: list[tuple[dict, 
         }
 
 
-def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None) -> None:
+def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None, *,
+                   contract_retry: Path | None = None) -> None:
+    require(oracle is None or contract_retry is None, "generation_modes_are_exclusive")
     manifest, questions = read_inputs(inputs)
     ranking_bytes = bounded(retrieval / "rankings.json", 2_000_000)
     ranking_report = parse_json(ranking_bytes)
@@ -234,9 +243,17 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         validate_pages(part["pages"])
         require(len(part["pages"]) == identity["page_count"], "incomplete_rendered_pages")
         images.update({identity["original_first"] + page["row"]: page["image"] for page in part["pages"]})
-    selected = ({identifier: [row["original_page"] for row in hits[:EVIDENCE_LIMIT]] for identifier, hits in rankings.items()}
-                if oracle is None else load_selection(oracle, ranking_bytes, manifest, rankings))
-    mode = "retrieved" if oracle is None else "oracle"
+    retrieved = {identifier: [row["original_page"] for row in hits[:EVIDENCE_LIMIT]] for identifier, hits in rankings.items()}
+    mode, prompt, system_prompt = "retrieved", PROMPT, SYSTEM_PROMPT
+    selected = retrieved
+    if oracle is not None:
+        mode = "oracle"
+        selected = load_selection(oracle, ranking_bytes, manifest, rankings)
+    elif contract_retry is not None:
+        mode, prompt, system_prompt = "contract_retry", CONTRACT_RETRY_PROMPT, CONTRACT_RETRY_SYSTEM
+        selected = load_selection(contract_retry, ranking_bytes, manifest, rankings)
+        require(bool(selected) and all(pages == retrieved[identifier] for identifier, pages in selected.items()),
+                "retry_retrieved_sources_changed")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     if not selected:
         write_json(output / "answers.json", {"completed": True, "mode": mode, "rankings_sha256": sha(ranking_bytes),
@@ -255,7 +272,8 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
             continue
         evidence = [evidence_view(manifest, page, images[page], retrieval) for page in selected[item["id"]]]
         sources = [source for source, _ in evidence]
-        (raw, tokens), stats = measured(torch, lambda: generate(torch, model, processor, item["query"], evidence))
+        (raw, tokens), stats = measured(torch, lambda: generate(torch, model, processor, item["query"], evidence,
+                                                               system_prompt=system_prompt))
         row = {"id": item["id"], "sources": sources, "token_usage": tokens, "generation": stats, "raw_output": raw}
         try:
             row["answer"] = validate_answer(raw, sources, tokens["eos_reached"])
@@ -267,7 +285,7 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         print(f"Generated {len(results)}/{len(selected)} ({mode})", flush=True)
     write_json(output / "answers.json", {"schema_version": 1, "completed": True, "profile": PROFILE,
         "mode": mode, "rankings_sha256": sha(ranking_bytes), "dependencies": dependencies, "runtime": runtime,
-        "prompt": PROMPT, "model_revision": pin()["revision"], "snapshot_checksums_verified": True,
+        "prompt": prompt, "model_revision": pin()["revision"], "snapshot_checksums_verified": True,
         "model_load": load, "generation_executed": True, "independent_grounding_review_complete": False,
         "application_citations_verified": False, "answers": results})
 
@@ -278,15 +296,17 @@ def main() -> int:
     for name in ("inputs", "snapshot", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--retrieval", type=Path)
-    parser.add_argument("--oracle", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--oracle", type=Path)
+    mode.add_argument("--contract-retry", type=Path)
     args = parser.parse_args()
     try:
         if args.stage == "retrieve":
-            require(args.oracle is None and args.retrieval is None, "retrieval_rejects_labels")
+            require(args.oracle is None and args.contract_retry is None and args.retrieval is None, "retrieval_rejects_labels")
             run_retrieval(args.inputs, args.snapshot, args.output)
         else:
             require(args.retrieval is not None, "retrieval_artifacts_required")
-            run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle)
+            run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle, contract_retry=args.contract_retry)
         return 0
     except Exception as error:
         # Child diagnostics and notebook output stay free of document content.

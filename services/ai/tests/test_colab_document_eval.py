@@ -326,6 +326,53 @@ def test_oracle_selection_requires_baseline_hash_and_corpus_page(visual_source, 
         runner.load_selection(bad, baseline, manifest, rankings)
 
 
+def test_retry_runs_one_selected_case_with_same_sources(visual_source, tmp_path, monkeypatch):
+    prepared, manifest, questions = visual_source
+    questions.append({"id": "q002", "query": "Unselected synthetic question."})
+    (prepared / "questions.json").write_text(json.dumps(questions), encoding="utf-8")
+    mapping = corpus.page_map(manifest)
+    hits = [{"rank": page, "original_page": page, "part": mapping[page][0], "local_page": mapping[page][1],
+             "score": 0.9 - page * 0.1} for page in range(1, 6)]
+    dependencies = {"fixture": True}
+    ranking = {"completed": True, "corpus": manifest, "queries": [{**q, "hits": hits} for q in questions],
+               "profile": runner.PROFILE, "labels_used": False, "embedding_revision": runner.model_pin()["revision"],
+               "upstream_revision": runner.UPSTREAM_REVISION, "snapshot_checksums_verified": True,
+               "dependency_profile": dependencies, "parts": [{"id": part["id"], "pages": [{
+                   "row": i, "page_number": i + 1, "image": {"path": f"pages/page-{i + 1}.png", "sha256": "f" * 64,
+                                                            "width": 1, "height": 1}}
+                   for i in range(part["page_count"])]} for part in manifest["parts"]]}
+    retrieved = tmp_path / "retrieval"
+    retrieved.mkdir()
+    corpus.write_json(retrieved / "rankings.json", ranking)
+    digest = corpus.sha((retrieved / "rankings.json").read_bytes())
+    plan = tmp_path / "plan.json"
+    corpus.write_json(plan, {"ranking_sha256": digest, "selection": {"q001": [1, 2, 6]}})
+    with pytest.raises(ValueError, match="retry_retrieved_sources_changed"):
+        runner.run_generation(prepared, tmp_path, retrieved, tmp_path / "bad", contract_retry=plan)
+    plan.unlink()
+    corpus.write_json(plan, {"ranking_sha256": digest, "selection": {"q001": [1, 2, 3]}})
+    monkeypatch.setattr(runner, "gpu_preflight", lambda: (None, dependencies, {}))
+    monkeypatch.setattr(runner, "measured", lambda _torch, invoke: (invoke(), {}))
+    monkeypatch.setattr(runner, "verify_vlm_snapshot", lambda _path: None)
+    monkeypatch.setattr(runner, "load_fp16", lambda *_args: (None, None))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=None, Qwen3VLForConditionalGeneration=None))
+    monkeypatch.setattr(runner, "evidence_view", lambda _manifest, page, *_args: (
+        {"original_page": page, "citation_id": str(uuid5(NAMESPACE_URL, str(page)))}, b"fixture"))
+    calls = []
+
+    def generate(_torch, _model, _processor, question, evidence, *, system_prompt):
+        calls.append((question, [row["original_page"] for row, _ in evidence], system_prompt))
+        return '{"content":"Cannot answer from the images.","answer_status":"insufficient_evidence","citation_ids":[]}', {"eos_reached": True}
+
+    monkeypatch.setattr(runner, "generate", generate)
+    result = tmp_path / "retry"
+    runner.run_generation(prepared, tmp_path, retrieved, result, contract_retry=plan)
+    assert calls == [(questions[0]["query"], [1, 2, 3], runner.CONTRACT_RETRY_SYSTEM)]
+    report = corpus.read_json(result / "answers.json")
+    assert report["mode"] == "contract_retry" and report["prompt"] == runner.CONTRACT_RETRY_PROMPT
+    assert report["prompt"] != runner.PROMPT and report["answers"][0]["output_contract_valid"] is True
+
+
 def test_answer_checks_selected_citations_and_abstention():
     identifier = "73962feb-94b3-4311-b2e5-d660172f6cda"
     evidence = [{"citation_id": identifier}]
@@ -406,7 +453,7 @@ def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection
     good = tmp_path / "oracle.zip"
     hardcopy(good)
     imported = tmp_path / "import"
-    assert verifier.verify_and_import_oracle(good, baseline, prepared, imported, bundle)["oracle_cases"] == 1
+    assert verifier.verify_and_import_followup(good, baseline, prepared, imported, bundle, mode="oracle")["oracle_cases"] == 1
     metrics = corpus.read_json(imported / "grounding-review.private.json")["performance"]
     assert metrics["generation"]["wall_seconds_p95_nearest_rank"] == 3
     assert metrics["generation"]["peak_reserved_gib"] == 4.2
@@ -414,7 +461,7 @@ def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection
     bad = tmp_path / "bad-oracle.zip"
     hardcopy(bad)
     with pytest.raises(ValueError, match="generation_sources_changed"):
-        verifier.verify_and_import_oracle(bad, baseline, prepared, tmp_path / "bad-import", bundle)
+        verifier.verify_and_import_followup(bad, baseline, prepared, tmp_path / "bad-import", bundle, mode="oracle")
 
 
 def test_measurements_reject_invalid_latency_and_inconsistent_gpu_peaks():
@@ -427,6 +474,36 @@ def test_measurements_reject_invalid_latency_and_inconsistent_gpu_peaks():
     measurement["memory_after"]["peak_reserved_gib"] = 15.0
     with pytest.raises(ValueError, match="invalid_gpu_memory_measurement"):
         verifier.measurements([measurement])
+
+
+def test_retry_selection_excludes_held_out_and_valid_answers(visual_source, tmp_path, monkeypatch):
+    prepared, manifest, questions = visual_source
+    questions.extend({"id": identifier, "query": "Synthetic question " + identifier} for identifier in ("q002", "q003"))
+    (prepared / "questions.json").write_text(json.dumps(questions), encoding="utf-8")
+    corpus.write_json(prepared / "references.private.json", {"original_sha256": manifest["original_sha256"],
+        "references": {q["id"]: {"split": "held_out" if q["id"] == "q002" else "development",
+                                 "category": "fixture", "groups": [[1]], "criteria": ["Fixture."]} for q in questions}})
+    answers = [{"id": item["id"], "output_contract_valid": item["id"] == "q003"} for item in questions]
+    rank = b"fixture ranks"
+    answer_bytes = json.dumps({"answers": answers}).encode()
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "rankings.json").write_bytes(rank)
+    record = {"status": "completed", "mode": "retrieved", "bundle_sha256": "b" * 64}
+    bundle = baseline / "baseline.zip"
+    with ZipFile(bundle, "w") as archive:
+        archive.writestr("run.json", json.dumps(record))
+        archive.writestr("rankings.json", rank)
+        archive.writestr("generation/answers.json", answer_bytes)
+        for row in answers:
+            archive.writestr(f"generation/{row['id']}.json", json.dumps(row))
+    corpus.write_json(baseline / "verification.json", {"archive_sha256": corpus.sha(bundle.read_bytes()),
+                                                       "faiss_replay_passed": True})
+    ranking = {row["id"]: [{"original_page": number} for number in range(1, 6)] for row in answers}
+    monkeypatch.setattr(verifier, "verify_rankings", lambda *_: ({}, ranking))
+    monkeypatch.setattr(verifier, "check_answer_rows", lambda *_, **_kwargs: {})
+    *_, selected, digest = verifier.followup_context(baseline, prepared, record["bundle_sha256"], mode="contract_retry")
+    assert selected == {"q001": [1, 2, 3]} and digest == corpus.sha(answer_bytes)
 
 
 def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answers():

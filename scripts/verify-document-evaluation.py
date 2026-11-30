@@ -22,7 +22,7 @@ from document_corpus import (
     validate_questions, validate_references, validated_rankings, write_json,
 )
 from document_answer_review import template as review_template
-from colab_document_eval import PROMPT, PROFILE, PartIndex, merge_question, validate_answer
+from colab_document_eval import CONTRACT_RETRY_PROMPT, PROMPT, PROFILE, PartIndex, merge_question, validate_answer
 from colab_retrieval import validate_pages
 from colab_t4 import CANDIDATE_DEPENDENCY_PROFILE, dependency_identity, dependency_versions
 from colab_vlm import MAX_PIXELS, MAX_NEW_TOKENS, pin
@@ -155,8 +155,9 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
         require(report["generation_executed"] is False and not report["answers"], "unexpected_oracle_answers")
         return {"evaluated_cases": 0}
     validate_runtime(report, "dependencies")
+    expected_prompt = CONTRACT_RETRY_PROMPT if mode == "contract_retry" else PROMPT
     require(report["profile"] == PROFILE and report["model_revision"] == pin()["revision"]
-            and report["prompt"] == PROMPT and report["snapshot_checksums_verified"] is True
+            and report["prompt"] == expected_prompt and report["snapshot_checksums_verified"] is True
             and report["generation_executed"] is True and report["independent_grounding_review_complete"] is False
             and report["application_citations_verified"] is False, "generation_scope_mismatch")
     require([row["id"] for row in report["answers"]] == list(selections), "generation_answer_coverage_mismatch")
@@ -260,7 +261,7 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
     return receipt
 
 
-def verify_and_import_oracle(archive: Path, baseline: Path, prepared: Path, destination: Path, expected_bundle: str) -> dict:
+def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mode: str):
     manifest = read_json(prepared / "corpus.json")
     page_map(manifest)
     questions = read_json(prepared / "questions.json")
@@ -283,29 +284,52 @@ def verify_and_import_oracle(archive: Path, baseline: Path, prepared: Path, dest
             and baseline_run["bundle_sha256"] == expected_bundle
             and baseline_run["mode"] == "retrieved" and baseline_run["status"] == "completed",
             "baseline_rankings_changed")
-    retrieval, _ = verify_rankings(ranking_bytes, manifest, questions, baseline_members)
-    selections = oracle_selection(retrieval, manifest, questions, references)
+    retrieval, rankings = verify_rankings(ranking_bytes, manifest, questions, baseline_members)
+    baseline_answer_sha = None
+    if mode == "contract_retry":
+        baseline_answers = baseline_members["generation/answers.json"]
+        baseline_answer_sha = sha(baseline_answers)
+        answers = parse_json(baseline_answers)
+        sources = {item["id"]: [hit["original_page"] for hit in rankings[item["id"]][:EVIDENCE_LIMIT]] for item in questions}
+        check_answer_rows(answers, sha(ranking_bytes), retrieval, sources, references, mode="retrieved")
+        require(all(parse_json(baseline_members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
+                "persisted_answer_copy_changed")
+        selections = {row["id"]: sources[row["id"]] for row in answers["answers"]
+                      if row["output_contract_valid"] is False and references["references"][row["id"]]["split"] == "development"}
+        require(bool(selections), "no_development_contract_failures")
+    else:
+        selections = oracle_selection(retrieval, manifest, questions, references)
+    return retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha
+
+
+def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, destination: Path,
+                               expected_bundle: str, *, mode: str) -> dict:
+    retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha = followup_context(
+        baseline, prepared, expected_bundle, mode=mode)
+    references = parse_json(reference_bytes)
     allowed = {"run.json", "generation/answers.json", *(f"generation/{key}.json" for key in selections)}
     data = bounded(archive, ARCHIVE_LIMIT)
     members = read_archive(data, allowed)
     run = parse_json(members["run.json"])
-    require(run["bundle_sha256"] == expected_bundle and run["mode"] == "oracle" and run["status"] == "completed"
+    require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode and run["status"] == "completed"
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
-            "oracle_archive_lineage_mismatch")
+            "followup_archive_lineage_mismatch")
+    if mode == "contract_retry":
+        require(run.get("baseline_answers_sha256") == baseline_answer_sha, "retry_baseline_answers_changed")
     answer_bytes = members["generation/answers.json"]
     answers = parse_json(answer_bytes)
     rank_hash = sha(ranking_bytes)
-    review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode="oracle")
+    review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode=mode)
     require(all(parse_json(members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
-            "persisted_oracle_answer_copy_changed")
+            "persisted_followup_answer_copy_changed")
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for filename, payload in (("oracle.zip", data), ("answers.json", answer_bytes)):
+    for filename, payload in ((f"{mode}.zip", data), ("answers.json", answer_bytes)):
         with (destination / filename).open("xb") as handle:
             handle.write(payload)
     write_json(destination / "grounding-review.private.json", review)
     write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
     result = {"archive_sha256": sha(data), "baseline_rankings_sha256": rank_hash,
-              "oracle_cases": len(selections), "semantic_correctness_verified": False}
+              f"{mode}_cases": len(selections), "semantic_correctness_verified": False}
     write_json(destination / "verification.json", result)
     return result
 
@@ -316,14 +340,17 @@ def main() -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
+    mode.add_argument("--retry-baseline", type=Path, help="Previously verified baseline directory for a contract-retry result")
     mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/evaluation").resolve()), "private_destination_required")
         bundle = read_json(args.bundle_receipt)["bundle_sha256"]
-        if args.oracle_baseline:
-            receipt = verify_and_import_oracle(args.archive, args.oracle_baseline, args.prepared, destination, bundle)
+        if args.oracle_baseline or args.retry_baseline:
+            receipt = verify_and_import_followup(args.archive, args.oracle_baseline or args.retry_baseline,
+                                                 args.prepared, destination, bundle,
+                                                 mode="oracle" if args.oracle_baseline else "contract_retry")
         else:
             receipt = verify_and_import(args.archive, args.prepared, destination, bundle, retrieval_only=args.retrieval_only)
         print({"verified": True, **receipt})
