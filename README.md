@@ -12,8 +12,8 @@ Qwen visual retrieval on a free T4: 20 pages, 2048 dimensions, LL page 7 at rank
 four other queries now have separate provisional retrospective assistant labels,
 with independent human evaluation pending.
 The separate Qwen VLM experiments passed structural and experimental citation checks.
-Assistant visual review found V1 and V3 1 MP incomplete, and V2 and V3 2 MP
-factually incorrect. Independent human review is pending. Hosted application
+Assistant visual review found V1 and V3 1 MP incomplete, and V2, V3 2 MP and
+the V3 crop factually incorrect. Independent human review is pending. Hosted application
 answers and clickable citations remain untested. The
 [latest sprint checkpoint](docs/sprint-2026-11-29.md) records current fixes, tests and
 external gates. The [comprehensive sprint checkpoint](docs/sprint-2026-11-01.md)

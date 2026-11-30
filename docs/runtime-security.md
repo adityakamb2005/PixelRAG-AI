@@ -504,10 +504,11 @@ two-user application probes or genuine inference.
 
 ## Next evidence and production milestones
 
-1. Run only the [manual V3 crop](free-vlm-experiment.md#run-only-the-manual-v3-crop)
-   in permitted interactive Colab. Preserve all full-page results. Require
+1. The manual V3 crop recovered the node relationships but failed on direction.
+   Run the [structured observation](free-vlm-experiment.md#run-the-structured-tree-observation)
+   in the same interactive Colab environment. Preserve all results and require
    independent review of direction, node relationships and uncertainty before
-   accepting grounding. Colab remains an interactive experiment environment.
+   accepting grounding.
 2. Resolve GPU dependency release blockers with reviewed compatibility evidence.
    Obtain a permitted private GPU runtime and authorized privacy-compatible hosted
    VLM endpoint. No free persistent runtime or provider entitlement is assumed.

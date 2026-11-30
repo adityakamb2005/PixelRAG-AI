@@ -213,6 +213,32 @@ direction criterion. Require complete before/after links, explicit direction and
 pivot, supported claims and the original-page citation. Preserve failure evidence
 and keep the diagram, detailed observations and raw reports private.
 
+### Run the structured tree observation
+
+In the same connected free T4 notebook, paste the private
+`.local/colab/complete-gpu/run-2ru3m_wr-tree-observation.py` into a new code cell
+and run that cell alone. It verifies the previous crop ZIP and original bundle,
+reuses the installed candidate and pinned model, and runs a single generation.
+It compares original source, crop byte and pixel provenance, and processed grid
+against the V3 crop. Keep the new ZIP, including its private `crop.png`.
+
+The experimental `manual-crop-1mp-tree-observation-v4` variant changes the
+prompt and response format. It keeps the model, source, crop, query, FP16,
+resolution cap and output cap fixed. It asks for two independent tree
+transcriptions, the visible caption, rotation direction and pivot. The checker
+applies both possible single rotations to the observed starting tree. It records
+inconsistent topologies, direction/pivot conflicts and abstentions without
+rewriting the model's observations. Internal consistency still requires a
+separate visual review of the caption, node labels, roots, links and original-page
+citation. Keep the raw observation if generation or review fails.
+
+If the Colab workspace expired, use the generation-only candidate setup above
+with a fresh verified source bundle and the original private crop bounds. Invoke
+the same runner with `--variant manual-crop-1mp-tree-observation-v4`. To import the
+result offline, supply both `--generation <generation.json>` and
+`--crop-png <crop.png>` so the local importer can recheck the exact bytes, RGB
+pixels and topology assessment without matching Colab's encoder.
+
 ## Evidence and acceptance
 
 The private report records PDF/report/PNG hashes, selected rank/row/page, an

@@ -183,7 +183,7 @@ def v3_report(report, inputs, variant="full-page-1mp-v3"):
     report["generation_variant"] = variant
     report["semantic_correctness_verified"] = False
     report["assistant_grounding_review"] = "pending"
-    crop = [0.0, 0.0, 0.5, 0.5] if variant == "manual-crop-1mp-v3" else None
+    crop = [0.0, 0.0, 0.5, 0.5] if experiment.GENERATION_VARIANTS[variant]["mode"] == "manual_crop" else None
     image = inputs / report["source"]["image"]["path"]
     prepared, report["image_input"] = experiment.prepare_image(image, report["source"], variant, crop)
     prepared.close()
@@ -298,6 +298,89 @@ def test_full_page_cannot_use_a_crop_png(inputs, example, tmp_path):
     report, pdf = example
     with pytest.raises(generation.EvidenceError, match="unexpected_generation_crop_png"):
         verify(v3_report(report, inputs), pdf, inputs, crop_png=tmp_path / "unused.png")
+
+
+def observation(source):
+    def tree(root, nodes):
+        return {"root": root, "nodes": [
+            {"label": name, "left": left, "right": right} for name, left, right in nodes
+        ]}
+
+    return {"answer_status": "grounded", "citation_ids": [source["citation_id"]], "observation": {
+        "caption": "Synthetic figure", "pivot": "H", "direction": "right",
+        "before": tree("H", [("H", "D", None), ("D", None, "F"), ("F", None, None)]),
+        "after": tree("D", [("D", None, "H"), ("H", "F", None), ("F", None, None)]),
+    }}
+
+
+@pytest.mark.parametrize("case", ["right", "left", "direction_conflict", "pivot_conflict", "unknown",
+                                  "topology_mismatch", "cycle", "duplicate_parent", "missing_node",
+                                  "foreign_citation", "abstain", "duplicate_key", "no_eos"])
+def test_structured_tree_observation_checks_both_directions_and_never_repairs(inputs, case):
+    _, source = experiment.select_source(inputs)
+    answer = observation(source)
+    obs = answer["observation"]
+    expected = {"status": "consistent", "implied_direction": "right", "implied_pivot": "H"}
+    if case == "left":
+        obs["before"], obs["after"] = obs["after"], obs["before"]
+        obs.update(direction="left", pivot="D")
+        expected.update(implied_direction="left", implied_pivot="D")
+    elif case == "direction_conflict":
+        obs["direction"] = "left"
+        expected["status"] = "direction_conflict"
+    elif case == "pivot_conflict":
+        obs["pivot"] = "D"
+        expected["status"] = "pivot_conflict"
+    elif case == "unknown":
+        obs["direction"] = "unknown"
+        expected["status"] = "direction_unreported"
+    elif case == "topology_mismatch":
+        obs["after"] = copy.deepcopy(obs["before"])
+        expected.update(status="topology_mismatch", implied_direction=None, implied_pivot=None)
+    elif case == "cycle":
+        obs["before"]["nodes"][-1]["left"] = "H"
+    elif case == "duplicate_parent":
+        obs["before"]["nodes"][0]["right"] = "F"
+    elif case == "missing_node":
+        obs["before"]["nodes"].pop()
+    elif case == "foreign_citation":
+        answer["citation_ids"] = ["unverified-source"]
+    elif case == "abstain":
+        answer.update(answer_status="insufficient_evidence", citation_ids=[], observation=None)
+        expected.update(status="insufficient_evidence", implied_direction=None, implied_pivot=None)
+    text = json.dumps(answer)
+    if case == "no_eos":
+        with pytest.raises(experiment.ProbeError, match="no_eos"):
+            experiment.validate_tree_observation(text, source, False)
+    elif case in {"cycle", "duplicate_parent", "missing_node", "foreign_citation", "duplicate_key"}:
+        if case == "duplicate_key":
+            text = '{"extra": false, "extra": true, ' + text[1:]
+        with pytest.raises(experiment.ProbeError, match="invalid_tree_observation"):
+            experiment.validate_tree_observation(text, source, True)
+    else:
+        assert experiment.validate_tree_observation(text, source, True) == (answer, expected)
+
+
+def test_import_recomputes_structured_observation_conflicts_and_pins_prompt(inputs, example):
+    report, pdf = example
+    v3_report(report, inputs, experiment.TREE_VARIANT)
+    report["prompt"] = {"version": experiment.TREE_PROMPT_VERSION, "sha256": experiment.TREE_PROMPT_SHA256}
+    answer = observation(report["source"])
+    answer["observation"]["direction"] = "left"
+    report["raw_output"] = json.dumps(answer)
+    report["answer"], report["rotation_consistency"] = experiment.validate_tree_observation(
+        report["raw_output"], report["source"], True,
+    )
+    receipt = verify(report, pdf, inputs)
+    assert receipt["rotation_consistency_status"] == "direction_conflict"
+    assert receipt["semantic_correctness_verified"] is False
+    altered = copy.deepcopy(report)
+    altered["rotation_consistency"]["status"] = "consistent"
+    with pytest.raises(generation.EvidenceError, match="rotation_consistency_changed"):
+        verify(altered, pdf, inputs)
+    report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
+    with pytest.raises(generation.EvidenceError, match="prompt_profile_mismatch"):
+        verify(report, pdf, inputs)
 
 
 @pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])

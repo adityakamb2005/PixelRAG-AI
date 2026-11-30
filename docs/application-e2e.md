@@ -146,8 +146,10 @@ identity required by this application.
 The isolated full-page V3 results passed structure and failed to establish
 grounding. Complete the [target runtime gates](pixelrag-verification.md#resolved-cpython-313-colab-test-profile)
 and obtain a satisfactory diagram review with an authorized VLM before marking
-the answer milestone complete. The [manual-crop experiment](free-vlm-experiment.md#run-only-the-manual-v3-crop)
-tests evidence selection outside the application. Application acceptance still
+the answer milestone complete. The manual crop did not resolve the direction
+error. The [structured observation](free-vlm-experiment.md#run-the-structured-tree-observation)
+tests whether the model can transcribe and interpret the diagram consistently.
+Application acceptance still
 requires a genuine answer using the images the application actually retrieves.
 
 1. Validate the unchanged production Linux/Python 3.12/CUDA/BF16 profile using the

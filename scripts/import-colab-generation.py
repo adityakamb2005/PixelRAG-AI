@@ -110,22 +110,28 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
         old_sha = sha(SYSTEM_PROMPT_V1.encode())
         if "prompt" in report:
             prompt = report["prompt"]
+            known_prompts = {**SYSTEM_PROMPT_HISTORY, experiment.TREE_PROMPT_VERSION: experiment.TREE_PROMPT_SHA256}
             require(isinstance(prompt, dict) and set(prompt) == {"version", "sha256"}
                     and isinstance(prompt["version"], str)
-                    and prompt["version"] in SYSTEM_PROMPT_HISTORY
-                    and SYSTEM_PROMPT_HISTORY[prompt["version"]] == prompt["sha256"],
+                    and prompt["version"] in known_prompts
+                    and known_prompts[prompt["version"]] == prompt["sha256"],
                     "generation_prompt_mismatch")
             attribution = {**prompt, "basis": "recorded_in_report"}
         else:
             require(report["profile"] == experiment.LEGACY_PROFILE, "generation_prompt_missing")
             attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
                            "basis": "inferred_from_451338c_not_recorded_in_report"}
+        tree_observation = report.get("generation_variant") == experiment.TREE_VARIANT
         if report["profile"] == experiment.PROFILE:
-            require(attribution["version"] == "visual-grounding-v3", "generation_prompt_profile_mismatch")
+            expected_prompt = experiment.TREE_PROMPT_VERSION if tree_observation else SYSTEM_PROMPT_VERSION
+            require(attribution["version"] == expected_prompt, "generation_prompt_profile_mismatch")
+        else:
+            require(not tree_observation and attribution["version"] != experiment.TREE_PROMPT_VERSION,
+                    "generation_prompt_profile_mismatch")
         max_pixels = experiment.MAX_PIXELS
         image_input = None
         crop_png_verified = False
-        if attribution["version"] == "visual-grounding-v3":
+        if attribution["version"] in (SYSTEM_PROMPT_VERSION, experiment.TREE_PROMPT_VERSION):
             variant = report["generation_variant"]
             require(variant in experiment.GENERATION_VARIANTS, "generation_variant_mismatch")
             require(report["semantic_correctness_verified"] is False
@@ -209,8 +215,15 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
                 "invalid_generation_image_budget")
         require(isinstance(report["raw_output"], str) and len(report["raw_output"]) <= 16000,
                 "invalid_generation_output")
-        answer = experiment.validate_answer(report["raw_output"], source, True)
-        require(evidence.canonical(answer.model_dump(mode="json")) == evidence.canonical(report["answer"]),
+        assessment = None
+        if tree_observation:
+            answer, assessment = experiment.validate_tree_observation(report["raw_output"], source, True)
+            require(evidence.canonical(assessment) == evidence.canonical(report["rotation_consistency"]),
+                    "generation_rotation_consistency_changed")
+        else:
+            require("rotation_consistency" not in report, "unexpected_generation_rotation_consistency")
+            answer = experiment.validate_answer(report["raw_output"], source, True).model_dump(mode="json")
+        require(evidence.canonical(answer) == evidence.canonical(report["answer"]),
                 "generation_answer_changed")
     except EvidenceError:
         raise
@@ -228,6 +241,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
         "semantic_correctness_verified": False, "assistant_grounding_review": "requires_independent_review",
         "image_input": image_input,
         **({"crop_png_bytes_and_pixels_verified": True} if crop_png_verified else {}),
+        **({"rotation_consistency_status": assessment["status"]} if assessment is not None else {}),
         "summary": {"model_id": report["model_id"], "model_revision": report["model_revision"],
                     "precision": report["selected_dtype"], "page_number": source["page_number"],
                     "row": source["row"], "citation_scope": source["citation_scope"],

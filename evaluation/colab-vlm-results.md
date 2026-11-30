@@ -244,3 +244,6 @@ the proposed rotation actually transforms that reported before tree into the
 reported after tree. Preserve disagreements and validate the transcription
 against the image independently. A formula can detect a contradiction in
 transcribed links and direction. It cannot prove the links match the diagram.
+The [structured observation runbook](../docs/free-vlm-experiment.md#run-the-structured-tree-observation)
+reuses the existing free Colab runtime. This experiment is prepared and offline
+checked. It has no GPU result yet.
