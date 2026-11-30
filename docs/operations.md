@@ -36,10 +36,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Queue snapshot unavailable.' }
 
 The query takes one snapshot inside a read-only transaction, limits lock waits
 to 500 ms and query time to 5 s, and emits one aggregate row. It fails if row
-security would filter the operator's results. Permissions required are SELECT on
-`processing_jobs(status,available_at,attempt,lease_expires_at,finished_at)` and
-`documents(status,updated_at)`, plus schema usage and visibility across both
-tables. It creates no grants or functions. Keep the connection server-side.
+security would filter the operator's results. After migration 0003, the operator
+needs schema usage and unfiltered SELECT on the required columns of
+`public.processing_jobs`, `public.documents` and `pixelrag_private.account_write_gates`.
+Keep the connection server-side.
 
 - `due_jobs` and `oldest_due_seconds` measure eligible queued work using
   `available_at`. `delayed_jobs` includes backoff and deletion grace.
@@ -49,6 +49,9 @@ tables. It creates no grants or functions. Keep the connection server-side.
   counts running stages eligible for worker recovery. `failed_jobs_24h` counts
   retained failed rows whose finish time falls in the preceding 24 hours. Retries
   and deletions can change that count between samples.
+- `frozen_ingest_jobs` counts queued and running ingest jobs blocked by the
+  account freeze. These are excluded from due, delayed, retry and lease counts.
+  Deletion work for frozen owners remains visible in those counts.
 - `deleting_documents` and `oldest_deleting_update_seconds` describe outstanding
   tombstones and the longest time since one was updated. Age fields are NULL
   when the corresponding population is empty.

@@ -56,12 +56,12 @@ before(async () => {
 
 after(async () => { await db.close(); });
 
-test('operator queue snapshot measures due work and refuses RLS-filtered results', async () => {
+test('operator queue snapshot excludes frozen ingest and refuses RLS-filtered results', async () => {
   const sql = await readFile(new URL('../../scripts/queue-health.sql', import.meta.url), 'utf8');
   const snapshot = async () => (await db.exec(sql)).flatMap(result => result.rows);
   const empty = {
     due_jobs: 0, oldest_due_seconds: null, delayed_jobs: 0, queued_retries: 0,
-    leased_jobs: 0, expired_leases: 0, failed_jobs_24h: 0,
+    leased_jobs: 0, expired_leases: 0, failed_jobs_24h: 0, frozen_ingest_jobs: 0,
     deleting_documents: 0, oldest_deleting_update_seconds: null,
   };
   assert.deepEqual(await snapshot(), [empty]);
@@ -95,15 +95,24 @@ test('operator queue snapshot measures due work and refuses RLS-filtered results
     const { oldest_due_seconds, oldest_deleting_update_seconds, ...counts } = snapshotRow;
     assert.deepEqual(counts, {
       due_jobs: 1, delayed_jobs: 1, queued_retries: 1, leased_jobs: 1,
-      expired_leases: 1, failed_jobs_24h: 1, deleting_documents: 1,
+      expired_leases: 1, failed_jobs_24h: 1, frozen_ingest_jobs: 0, deleting_documents: 1,
     });
     assert.ok(oldest_due_seconds >= 90 && oldest_due_seconds < 120);
     assert.ok(oldest_deleting_update_seconds >= 180 && oldest_deleting_update_seconds < 210);
+    for (const owner of [a, b]) await db.query('select pixelrag_private.freeze_account($1)', [owner]);
+    const [frozen] = await snapshot();
+    assert.deepEqual(frozen, {
+      ...empty, delayed_jobs: 1, queued_retries: 1, failed_jobs_24h: 1,
+      frozen_ingest_jobs: 3, deleting_documents: 1,
+      oldest_deleting_update_seconds: frozen.oldest_deleting_update_seconds,
+    });
+    assert.ok(frozen.oldest_deleting_update_seconds >= oldest_deleting_update_seconds);
     await asRole('authenticated', a, async () => {
       try { await assert.rejects(snapshot, error => error.code === '42501'); }
       finally { await db.exec('rollback'); }
     });
   } finally {
+    await db.query('delete from pixelrag_private.account_write_gates where owner_id in ($1,$2)', [a,b]);
     for (const id of inserted) await db.query('delete from public.documents where id=$1', [id]);
   }
 });
