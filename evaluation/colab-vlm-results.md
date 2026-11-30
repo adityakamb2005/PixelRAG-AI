@@ -245,5 +245,30 @@ reported after tree. Preserve disagreements and validate the transcription
 against the image independently. A formula can detect a contradiction in
 transcribed links and direction. It cannot prove the links match the diagram.
 The [structured observation runbook](../docs/free-vlm-experiment.md#run-the-structured-tree-observation)
-reuses the existing free Colab runtime. This experiment is prepared and offline
-checked. It has no GPU result yet.
+reuses the existing free Colab runtime.
+
+### V4 structured observation failure
+
+The V4 run stopped at generation validation after reaching EOS with 203
+generated tokens at the same 606,208 processed pixels as the V3 crop. Model
+load took 7.685 s and generation 15.662 s. CRC, archive hash, baseline link
+and crop provenance were checked. The private archive SHA-256 is
+`e03597e9fcc4ce27882106b1961c13168bbb30cad0c6ee7b203a2cd23812f6cd`.
+The unmodified failure report SHA-256 is
+`4156127e75b0d44e41abf3f9d26f85e060a0f599ae739e4715c0490fa6dffbcd`.
+
+- The Markdown fence caused the first rejection, so the strict bare-JSON parser never
+  reached the schema or topology checks.
+- Diagnostic inspection of the enclosed object found two more schema failures,
+  an abstention with a citation and non-null observation, and nested tree
+  objects in place of flat node tables. The original bytes were kept.
+- The reported node labels and visible links
+  represented both tree states, but the caption and direction were wrong.
+  The nominated pivot was the promoted node. Those observations conflict with
+  the rotation implied by the reported links. This was a manual diagnostic
+  review, since the malformed output did not reach the topology checker.
+
+The V5 recovery retains the same source/crop and model. It tests whether a
+clearer output format and at most one format-only retry yield analyzable evidence.
+It does not use a retry to pick a better logical or visual answer. No V5 GPU
+run or independent human grounding pass has been recorded.

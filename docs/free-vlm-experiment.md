@@ -215,26 +215,38 @@ and keep the diagram, detailed observations and raw reports private.
 
 ### Run the structured tree observation
 
-In the same connected free T4 notebook, paste the private
-`.local/colab/complete-gpu/run-2ru3m_wr-tree-observation.py` into a new code cell
-and run that cell alone. It verifies the previous crop ZIP and original bundle,
-reuses the installed candidate and pinned model, and runs a single generation.
-It compares original source, crop byte and pixel provenance, and processed grid
-against the V3 crop. Keep the new ZIP, including its private `crop.png`.
+The first V4 run reached EOS. Its Markdown fence caused the parser rejection.
+Inspection of the enclosed JSON also found conflicting abstention and citation
+fields and nested nodes outside the required schema. The raw output and crop
+are preserved privately. See the [failure review](../evaluation/colab-vlm-results.md#v4-structured-observation-failure).
 
-The experimental `manual-crop-1mp-tree-observation-v4` variant changes the
-prompt and response format. It keeps the model, source, crop, query, FP16,
-resolution cap and output cap fixed. It asks for two independent tree
-transcriptions, the visible caption, rotation direction and pivot. The checker
-applies both possible single rotations to the observed starting tree. It records
-inconsistent topologies, direction/pivot conflicts and abstentions without
-rewriting the model's observations. Internal consistency still requires a
-separate visual review of the caption, node labels, roots, links and original-page
-citation. Keep the raw observation if generation or review fails.
+In the same connected free T4 notebook, paste the private
+`.local/colab/complete-gpu/recover-y_unjaa6-tree-observation.py` into a new code
+cell and run it alone. It verifies the failed V4 ZIP, V3 crop ZIP and original
+upload before using the cached candidate and model. It compares the source,
+crop byte and pixel provenance, and processed image grid against the baseline.
+Keep the downloaded ZIP, including `crop.png` and any `raw-attempt-*.txt`.
+
+V5 gives an explicit flat node row, bare JSON and abstention instructions,
+and defines pivot as the root being rotated. It retains the same crop, question,
+model, FP16 and per-attempt 512-token cap. One retry is allowed for listed format
+errors using a fixed instruction. It never sends the failed answer back as
+instructions. Incorrect citations, broken tree graphs, conflicting direction
+or pivot, valid abstention and missing EOS do not trigger a retry. The runner
+writes each exact decoded output to a private file before validation. The report
+records attempt prompts, validation codes, token counts, timing and memory.
+The local verifier replays eligible retry decisions and accounts for both attempts.
+The existing native decoder is retained. Testing tokenizer-aware grammar
+enforcement would be a separate experiment.
+
+The checker tries both possible single rotations on the reported before tree.
+It preserves the model's claim and reports any disagreement. Even a consistent
+rotation requires visual review of the caption, node labels, roots, links,
+direction, pivot and original-page citation.
 
 If the Colab workspace expired, use the generation-only candidate setup above
 with a fresh verified source bundle and the original private crop bounds. Invoke
-the same runner with `--variant manual-crop-1mp-tree-observation-v4`. To import the
+the same runner with `--variant manual-crop-1mp-tree-observation-v5`. To import the
 result offline, supply both `--generation <generation.json>` and
 `--crop-png <crop.png>` so the local importer can recheck the exact bytes, RGB
 pixels and topology assessment without matching Colab's encoder.

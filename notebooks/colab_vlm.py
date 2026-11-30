@@ -45,13 +45,47 @@ child is the label of another visible node, or null for an absent child. If you
 cannot read the trees or tell whether the diagram shows a single rotation, use
 insufficient_evidence with an empty citation array and null observation."""
 TREE_PROMPT_SHA256 = hashlib.sha256(TREE_PROMPT.encode()).hexdigest()
+TREE_RECOVERY_VARIANT = "manual-crop-1mp-tree-observation-v5"
+TREE_RECOVERY_PROMPT_VERSION = "visual-tree-observation-v5"
+TREE_RECOVERY_PROMPT = TREE_PROMPT + """
+Start with { and end with }. Do not add Markdown, code fences, or commentary.
+Each root field is a label string, never a nested object. Each nodes field is a
+flat array of rows, one for every visible node. Include left and right keys in
+each row. For example, a row can have the shape
+{"label":"NODE","left":null,"right":"CHILD"}. These are placeholders, not evidence.
+The pivot means the root of the before tree that is rotated, not the node that
+moves up. Read the caption separately from the direction inferred from the links.
+If the evidence is insufficient, the whole object must be
+{"answer_status":"insufficient_evidence","citation_ids":[],"observation":null}."""
+TREE_RETRY_INSTRUCTION = """
+JSON format check failed. Use a single bare object. Keep before and after in
+separate flat node tables, with child labels or null. Use the exact abstention
+object if evidence is insufficient. Re-read the image; do not guess any value."""
+TREE_PROMPTS = {
+    TREE_VARIANT: (TREE_PROMPT_VERSION, TREE_PROMPT),
+    TREE_RECOVERY_VARIANT: (TREE_RECOVERY_PROMPT_VERSION, TREE_RECOVERY_PROMPT),
+}
+TREE_FORMAT_RETRY_ERRORS = frozenset({
+    "tree_output_fenced_json", "tree_output_invalid_json", "tree_output_schema",
+    "tree_output_abstention_fields", "tree_output_observation_fields", "tree_output_tree_schema",
+})
 GENERATION_VARIANTS = {
     "full-page-1mp-v3": {"mode": "full_page", "max_pixels": MAX_PIXELS},
     "full-page-2mp-v3": {"mode": "full_page", "max_pixels": 2 * MAX_PIXELS},
     "manual-crop-1mp-v3": {"mode": "manual_crop", "max_pixels": MAX_PIXELS},
     TREE_VARIANT: {"mode": "manual_crop", "max_pixels": MAX_PIXELS},
+    TREE_RECOVERY_VARIANT: {"mode": "manual_crop", "max_pixels": MAX_PIXELS},
 }
 DEFAULT_VARIANT = "full-page-1mp-v3"
+
+
+def experiment_prompt(variant: str, *, retry: bool = False) -> tuple[dict[str, str], str]:
+    version, prompt = TREE_PROMPTS.get(variant, (SYSTEM_PROMPT_VERSION, SYSTEM_PROMPT))
+    if retry:
+        if variant != TREE_RECOVERY_VARIANT:
+            raise ProbeError("unexpected_generation_retry")
+        prompt += TREE_RETRY_INSTRUCTION
+    return {"version": version, "sha256": hashlib.sha256(prompt.encode()).hexdigest()}, prompt
 
 
 def evidence_module():
@@ -165,13 +199,15 @@ def validate_tree(value: object) -> tuple[str, dict[str, tuple[str | None, str |
 
     if (not isinstance(value, dict) or set(value) != {"root", "nodes"} or not label(value["root"])
             or not isinstance(value["nodes"], list) or not 1 <= len(value["nodes"]) <= 32):
-        raise ValueError("invalid_tree")
+        raise ProbeError("tree_output_tree_schema")
     links = {}
     for node in value["nodes"]:
         if (not isinstance(node, dict) or set(node) != {"label", "left", "right"}
-                or not label(node["label"]) or node["label"] in links
+                or not label(node["label"])
                 or any(child is not None and not label(child) for child in (node["left"], node["right"]))):
-            raise ValueError("invalid_node")
+            raise ProbeError("tree_output_tree_schema")
+        if node["label"] in links:
+            raise ProbeError("tree_output_tree_graph")
         links[node["label"]] = (node["left"], node["right"])
     root = value["root"]
     seen = set()
@@ -179,11 +215,11 @@ def validate_tree(value: object) -> tuple[str, dict[str, tuple[str | None, str |
     while pending:
         name = pending.pop()
         if name not in links or name in seen:
-            raise ValueError("invalid_edge")
+            raise ProbeError("tree_output_tree_graph")
         seen.add(name)
         pending.extend(child for child in links[name] if child is not None)
     if seen != set(links):
-        raise ValueError("disconnected_tree")
+        raise ProbeError("tree_output_tree_graph")
     return root, links
 
 
@@ -222,23 +258,38 @@ def check_rotation(observation: dict) -> dict:
 def validate_tree_observation(text: str, source: dict, stopped: bool) -> tuple[dict, dict]:
     if not stopped:
         raise ProbeError("generation_truncated_or_no_eos")
+    if len(text) > 16_000:
+        raise ProbeError("tree_output_too_large")
+    if text.lstrip().startswith("```"):
+        raise ProbeError("tree_output_fenced_json")
+    evidence = evidence_module()
     try:
-        answer = evidence_module().parse(text.encode("utf-8"))
-        if not isinstance(answer, dict) or set(answer) != {"answer_status", "citation_ids", "observation"}:
-            raise ValueError("invalid_schema")
-        status, citations, obs = answer["answer_status"], answer["citation_ids"], answer["observation"]
-        if status == "insufficient_evidence" and citations == [] and obs is None:
-            return answer, {"status": "insufficient_evidence", "implied_direction": None, "implied_pivot": None}
-        if (status != "grounded" or citations != [source["citation_id"]]
-                or not isinstance(obs, dict) or set(obs) != {"caption", "before", "after", "pivot", "direction"}
-                or obs["direction"] not in ("left", "right", "unknown")
-                or not isinstance(obs["pivot"], str) or not 0 < len(obs["pivot"]) <= 32
-                or (obs["caption"] is not None and (not isinstance(obs["caption"], str)
-                                                   or not 0 < len(obs["caption"].strip()) <= 256))):
-            raise ValueError("invalid_observation")
-        return answer, check_rotation(obs)
-    except (ValueError, TypeError):
-        raise ProbeError("invalid_tree_observation") from None
+        answer = evidence.parse(text.encode("utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        code = {
+            "duplicate_json_key": "tree_output_duplicate_json_key",
+            "nonfinite_json_number": "tree_output_nonfinite_json_number",
+            "report_object_required": "tree_output_schema",
+        }.get(str(exc), "tree_output_invalid_json")
+        raise ProbeError(code) from None
+    if set(answer) != {"answer_status", "citation_ids", "observation"}:
+        raise ProbeError("tree_output_schema")
+    status, citations, obs = answer["answer_status"], answer["citation_ids"], answer["observation"]
+    if status == "insufficient_evidence":
+        if citations != [] or obs is not None:
+            raise ProbeError("tree_output_abstention_fields")
+        return answer, {"status": "insufficient_evidence", "implied_direction": None, "implied_pivot": None}
+    if status != "grounded":
+        raise ProbeError("tree_output_schema")
+    if citations != [source["citation_id"]]:
+        raise ProbeError("tree_output_citation_mismatch")
+    if (not isinstance(obs, dict) or set(obs) != {"caption", "before", "after", "pivot", "direction"}
+            or obs["direction"] not in ("left", "right", "unknown")
+            or not isinstance(obs["pivot"], str) or not 0 < len(obs["pivot"]) <= 32
+            or (obs["caption"] is not None and (not isinstance(obs["caption"], str)
+                                               or not 0 < len(obs["caption"].strip()) <= 256))):
+        raise ProbeError("tree_output_observation_fields")
+    return answer, check_rotation(obs)
 
 
 def crop_encoder() -> dict:
@@ -298,7 +349,7 @@ def prepare_image(image: Path, source: dict, variant: str = DEFAULT_VARIANT,
 
 
 def generate(torch, model, processor, image: Path, source: dict, variant: str = DEFAULT_VARIANT,
-             crop: list[float] | None = None) -> tuple[str, dict]:
+             crop: list[float] | None = None, *, retry: bool = False) -> tuple[str, dict]:
     page, image_input = prepare_image(image, source, variant, crop)
     max_pixels = GENERATION_VARIANTS[variant]["max_pixels"]
     try:
@@ -306,7 +357,7 @@ def generate(torch, model, processor, image: Path, source: dict, variant: str = 
         if crop is not None:
             source_text += (f"\nImage view: Manually selected region of the original page, normalized bounds {image_input['bbox']}. "
                             "Only this region is visible; do not describe evidence outside it.")
-        prompt = TREE_PROMPT if variant == TREE_VARIANT else SYSTEM_PROMPT
+        _, prompt = experiment_prompt(variant, retry=retry)
         messages = [{"role": "system", "content": [{"type": "text", "text": prompt}]}, {"role": "user", "content": [
             {"type": "image", "image": page},
             {"type": "text", "text": source_text},
@@ -347,6 +398,30 @@ def generate(torch, model, processor, image: Path, source: dict, variant: str = 
         page.close()
 
 
+def generate_tree_attempts(torch, model, processor, image: Path, source: dict, variant: str,
+                           crop: list[float] | None, output: Path, report: dict) -> tuple[dict, dict]:
+    attempts = report.setdefault("generation_attempts", []) if variant == TREE_RECOVERY_VARIANT else []
+    for attempt in range(2 if variant == TREE_RECOVERY_VARIANT else 1):
+        (text, tokens), stage = measured(torch, lambda: generate(
+            torch, model, processor, image, source, variant, crop, retry=bool(attempt),
+        ))
+        tokens.pop("image_input", None)
+        report.update(raw_output=text, token_usage=tokens, generation=stage)
+        # Preserve decoded text before parsing, including an attempt before a GPU timeout.
+        with (output / f"raw-attempt-{attempt + 1}.txt").open("x", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+        entry = {"prompt": experiment_prompt(variant, retry=bool(attempt))[0],
+                 "raw_output": text, "token_usage": tokens, "generation": stage, "validation_code": None}
+        attempts.append(entry)
+        try:
+            return validate_tree_observation(text, source, tokens["eos_reached"])
+        except ProbeError as exc:
+            entry["validation_code"] = str(exc)
+            if variant != TREE_RECOVERY_VARIANT or attempt or str(exc) not in TREE_FORMAT_RETRY_ERRORS:
+                raise
+    raise AssertionError("tree_attempt_bound")
+
+
 def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIANT,
         crop: list[float] | None = None, *, dependency_profile: str = DEPENDENCY_PROFILE) -> dict:
     if dependency_profile not in (DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE):
@@ -369,15 +444,14 @@ def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIA
         "model_id": pin()["model_id"], "model_revision": pin()["revision"],
         "model_pin_sha256": digest(ROOT / "notebooks/vlm-model-pin.json"),
         "selected_dtype": "float16", "attention": "sdpa", "production_configuration_changed": False,
-        "prompt": ({"version": TREE_PROMPT_VERSION, "sha256": TREE_PROMPT_SHA256} if variant == TREE_VARIANT else
-                   {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256}),
+        "prompt": experiment_prompt(variant)[0],
         "generation_variant": variant, "image_input": image_input,
         "semantic_correctness_verified": False, "assistant_grounding_review": "pending",
         "packages": {name: importlib.metadata.version(name) for name in
                      ("transformers", "huggingface-hub", "safetensors", "Pillow")},
     }
     try:
-        if variant == TREE_VARIANT:
+        if variant in TREE_PROMPTS:
             crop_image, _ = prepare_image(image, source, variant, crop)
             with crop_image, (output / "crop.png").open("xb") as stream:
                 crop_image.save(stream, format="PNG")
@@ -385,12 +459,16 @@ def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIA
                 raise ProbeError("generation_crop_png_checksum_mismatch")
         (model, processor), report["model_load"] = measured(torch, lambda: load_fp16(
             torch, snapshot, Qwen3VLForConditionalGeneration, AutoProcessor))
-        (text, generation), report["generation"] = measured(torch, lambda: generate(torch, model, processor, image, source, variant, crop))
-        generation.pop("image_input", None)
-        report.update(raw_output=text, token_usage=generation)
-        if variant == TREE_VARIANT:
-            answer, report["rotation_consistency"] = validate_tree_observation(text, source, generation["eos_reached"])
+        if variant in TREE_PROMPTS:
+            answer, report["rotation_consistency"] = generate_tree_attempts(
+                torch, model, processor, image, source, variant, crop, output, report,
+            )
         else:
+            (text, generation), report["generation"] = measured(
+                torch, lambda: generate(torch, model, processor, image, source, variant, crop),
+            )
+            generation.pop("image_input", None)
+            report.update(raw_output=text, token_usage=generation)
             answer = validate_answer(text, source, generation["eos_reached"]).model_dump(mode="json")
         report.update(answer=answer, completed=True, output_contract_valid=True)
     except Exception as exc:
@@ -419,7 +497,7 @@ def main() -> None:
     parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE),
                         default=DEPENDENCY_PROFILE)
     parser.add_argument("--crop", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"),
-                        help="Explicit original-page normalized region; only manual-crop-1mp-v3")
+                        help="Explicit original-page normalized region for manual crop variants")
     args = parser.parse_args()
     if args.reuse_from is not None and not args.download:
         parser.error("--reuse-from requires --download")

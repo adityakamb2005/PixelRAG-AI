@@ -355,7 +355,8 @@ def test_structured_tree_observation_checks_both_directions_and_never_repairs(in
     elif case in {"cycle", "duplicate_parent", "missing_node", "foreign_citation", "duplicate_key"}:
         if case == "duplicate_key":
             text = '{"extra": false, "extra": true, ' + text[1:]
-        with pytest.raises(experiment.ProbeError, match="invalid_tree_observation"):
+        code = {"foreign_citation": "citation_mismatch", "duplicate_key": "duplicate_json_key"}.get(case, "tree_graph")
+        with pytest.raises(experiment.ProbeError, match=f"tree_output_{code}"):
             experiment.validate_tree_observation(text, source, True)
     else:
         assert experiment.validate_tree_observation(text, source, True) == (answer, expected)
@@ -381,6 +382,130 @@ def test_import_recomputes_structured_observation_conflicts_and_pins_prompt(inpu
     report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
     with pytest.raises(generation.EvidenceError, match="prompt_profile_mismatch"):
         verify(report, pdf, inputs)
+
+
+@pytest.mark.parametrize("case,code", [
+    ("fenced", "tree_output_fenced_json"), ("trailing_prose", "tree_output_invalid_json"),
+    ("partial", "tree_output_invalid_json"), ("abstention", "tree_output_abstention_fields"),
+    ("nested", "tree_output_tree_schema"), ("unknown_key", "tree_output_schema"),
+    ("missing_field", "tree_output_observation_fields"), ("nonfinite", "tree_output_nonfinite_json_number"),
+])
+def test_tree_diagnostics_distinguish_parse_status_and_schema_errors(inputs, case, code):
+    _, source = experiment.select_source(inputs)
+    answer = observation(source)
+    if case == "abstention":
+        answer["answer_status"] = "insufficient_evidence"
+    elif case == "nested":
+        answer["observation"]["before"] = {"root": {"label": "H", "left": {"label": "D"}}}
+    elif case == "unknown_key":
+        answer["extra"] = False
+    elif case == "missing_field":
+        answer["observation"].pop("caption")
+    text = json.dumps(answer)
+    if case == "fenced":
+        text = "```json\n" + text + "\n```"
+    elif case == "trailing_prose":
+        text += " extra note"
+    elif case == "partial":
+        text = text[:-1]
+    elif case == "nonfinite":
+        text = '{"unexpected": NaN}'
+    with pytest.raises(experiment.ProbeError) as raised:
+        experiment.validate_tree_observation(text, source, True)
+    assert str(raised.value) == code
+
+
+@pytest.mark.parametrize("case", ["format_recovered", "second_bad", "direction_conflict", "graph", "citation", "no_eos"])
+def test_raw_capture_precedes_validation_and_only_one_format_retry_is_allowed(inputs, tmp_path, monkeypatch, case):
+    image, source = experiment.select_source(inputs)
+    answer = observation(source)
+    if case == "direction_conflict":
+        answer["observation"]["direction"] = "left"
+    elif case == "graph":
+        answer["observation"]["before"]["nodes"][-1]["left"] = "H"
+    elif case == "citation":
+        answer["citation_ids"] = ["unknown"]
+    raw = json.dumps(answer)
+    bad = "```json\n" + raw + "\n```"
+    calls = []
+    observed = []
+    validate = experiment.validate_tree_observation
+
+    def produce(*args, retry):
+        calls.append(retry)
+        text = bad if case == "second_bad" or (case == "format_recovered" and not retry) else raw
+        return text, {"eos_reached": case != "no_eos", "image_input": {}}
+
+    def capture_check(text, evidence_source, stopped):
+        observed.append(text)
+        assert (tmp_path / f"raw-attempt-{len(observed)}.txt").read_bytes() == text.encode()
+        return validate(text, evidence_source, stopped)
+
+    monkeypatch.setattr(experiment, "generate", produce)
+    monkeypatch.setattr(experiment, "measured", lambda torch, operation: (operation(), {"wall_seconds": 1}))
+    monkeypatch.setattr(experiment, "validate_tree_observation", capture_check)
+    report = {}
+    args = (None, None, None, image, source, experiment.TREE_RECOVERY_VARIANT, None, tmp_path, report)
+    if case in {"format_recovered", "direction_conflict"}:
+        _, result = experiment.generate_tree_attempts(*args)
+        assert result["status"] == ("consistent" if case == "format_recovered" else "direction_conflict")
+    else:
+        with pytest.raises(experiment.ProbeError):
+            experiment.generate_tree_attempts(*args)
+    assert calls == ([False, True] if case in {"format_recovered", "second_bad"} else [False])
+    assert [item["raw_output"] for item in report["generation_attempts"]] == observed
+    if len(calls) == 2:
+        assert report["generation_attempts"][0]["validation_code"] == "tree_output_fenced_json"
+        assert report["generation_attempts"][0]["prompt"] != report["generation_attempts"][1]["prompt"]
+
+
+@pytest.mark.parametrize("case", ["valid", "too_many", "false_reason", "wrong_prompt", "changed_final", "old_variant",
+                                  "bad_first_timing", "changed_grid", "logical_conflict", "wrong_citation"])
+def test_import_replays_retry_records_and_counts_both_attempts(inputs, example, case):
+    report, pdf = example
+    variant = experiment.TREE_RECOVERY_VARIANT
+    v3_report(report, inputs, variant)
+    report["prompt"] = experiment.experiment_prompt(variant)[0]
+    answer = observation(report["source"])
+    report["raw_output"] = json.dumps(answer)
+    report["answer"], report["rotation_consistency"] = experiment.validate_tree_observation(
+        report["raw_output"], report["source"], True,
+    )
+    final = {key: copy.deepcopy(report[key]) for key in ("raw_output", "generation", "token_usage")}
+    first = copy.deepcopy(final)
+    first.update(prompt=report["prompt"], raw_output="```json\n" + report["raw_output"] + "\n```",
+                 validation_code="tree_output_fenced_json")
+    final.update(prompt=experiment.experiment_prompt(variant, retry=True)[0], validation_code=None)
+    report["generation_attempts"] = [first, final]
+    if case == "too_many":
+        report["generation_attempts"].insert(0, copy.deepcopy(first))
+    elif case == "false_reason":
+        first["validation_code"] = "tree_output_tree_schema"
+    elif case == "wrong_prompt":
+        final["prompt"] = first["prompt"]
+    elif case == "changed_final":
+        final["generation"]["wall_seconds"] += 1
+    elif case == "old_variant":
+        report["generation_variant"] = experiment.TREE_VARIANT
+        report["prompt"] = experiment.experiment_prompt(experiment.TREE_VARIANT)[0]
+    elif case == "bad_first_timing":
+        first["generation"]["wall_seconds"] = -1
+    elif case == "changed_grid":
+        first["token_usage"].update(image_grid_thw=[1, 16, 32], processed_image_pixels=131072)
+    elif case in {"logical_conflict", "wrong_citation"}:
+        if case == "logical_conflict":
+            answer["observation"]["direction"] = "left"
+        else:
+            answer["citation_ids"] = ["unknown"]
+        first["raw_output"] = json.dumps(answer)
+    if case == "valid":
+        receipt = verify(report, pdf, inputs)
+        assert receipt["summary"]["generation_seconds"] == 2
+        assert receipt["generation_attempt_count"] == 2 and receipt["total_generated_tokens"] == 200
+        assert receipt["semantic_correctness_verified"] is False
+    else:
+        with pytest.raises(generation.EvidenceError):
+            verify(report, pdf, inputs)
 
 
 @pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])

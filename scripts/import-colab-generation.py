@@ -78,6 +78,57 @@ def verify_crop_png(path: Path, expected: dict, reported: dict) -> None:
         raise EvidenceError("generation_crop_png_format_mismatch") from None
 
 
+def validate_stage(stage: dict, total_gib: float) -> None:
+    require(finite(stage["wall_seconds"]) and stage["wall_seconds"] > 0, "invalid_generation_timing")
+    for point in ("memory_before", "memory_after"):
+        memory(stage[point])
+        require(stage[point]["total_gib"] == total_gib, "gpu_device_memory_changed")
+
+
+def validate_tokens(tokens: dict, max_pixels: int) -> None:
+    require(type(tokens["input_tokens"]) is int and 0 < tokens["input_tokens"] <= 4096
+            and type(tokens["generated_tokens"]) is int
+            and 0 < tokens["generated_tokens"] <= tokens["max_new_tokens"]
+            and type(tokens["max_new_tokens"]) is int and tokens["max_new_tokens"] == experiment.MAX_NEW_TOKENS
+            and tokens["eos_reached"] is True, "invalid_generation_tokens_or_stop")
+    grid = tokens["image_grid_thw"]
+    require(isinstance(grid, list) and len(grid) == 3
+            and all(type(value) is int and value > 0 for value in grid)
+            and grid[0] == 1 and grid[1] % 2 == grid[2] % 2 == 0, "invalid_generation_image_grid")
+    area = math.prod(grid) * 16 * 16
+    require(type(tokens["processed_image_pixels"]) is int and tokens["processed_image_pixels"] == area
+            and type(tokens["max_image_pixels"]) is int
+            and tokens["max_image_pixels"] == max_pixels and area <= max_pixels,
+            "invalid_generation_image_budget")
+
+
+def verify_recovery_attempts(report: dict, source: dict, max_pixels: int, total_gib: float) -> list[dict]:
+    attempts = report["generation_attempts"]
+    require(isinstance(attempts, list) and 1 <= len(attempts) <= 2, "invalid_generation_attempt_count")
+    for index, attempt in enumerate(attempts):
+        require(isinstance(attempt, dict)
+                and set(attempt) == {"prompt", "raw_output", "token_usage", "generation", "validation_code"}
+                and attempt["prompt"] == experiment.experiment_prompt(experiment.TREE_RECOVERY_VARIANT, retry=bool(index))[0],
+                "invalid_generation_attempt_prompt")
+        validate_stage(attempt["generation"], total_gib)
+        validate_tokens(attempt["token_usage"], max_pixels)
+        require(attempt["token_usage"]["image_grid_thw"] == report["token_usage"]["image_grid_thw"]
+                and isinstance(attempt["raw_output"], str) and len(attempt["raw_output"]) <= 16000,
+                "invalid_generation_attempt_output")
+        if index == len(attempts) - 1:
+            require(attempt["validation_code"] is None and all(evidence.canonical(attempt[key]) == evidence.canonical(report[key])
+                    for key in ("raw_output", "token_usage", "generation")), "generation_final_attempt_mismatch")
+        else:
+            try:
+                experiment.validate_tree_observation(attempt["raw_output"], source, True)
+            except experiment.ProbeError as error:
+                require(str(error) in experiment.TREE_FORMAT_RETRY_ERRORS and attempt["validation_code"] == str(error),
+                        "generation_retry_not_permitted")
+            else:
+                raise EvidenceError("generation_retry_not_permitted")
+    return attempts
+
+
 def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path | None = None) -> dict:
     report = evidence.parse(data)
     _, source = experiment.select_source(inputs, pages)
@@ -108,9 +159,14 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
         require(report.get("semantic_correctness_verified", False) is False
                 and report.get("assistant_grounding_review", "pending") == "pending", "invalid_semantic_review_scope")
         old_sha = sha(SYSTEM_PROMPT_V1.encode())
+        variant = report.get("generation_variant")
+        tree_observation = isinstance(variant, str) and variant in experiment.TREE_PROMPTS
         if "prompt" in report:
             prompt = report["prompt"]
-            known_prompts = {**SYSTEM_PROMPT_HISTORY, experiment.TREE_PROMPT_VERSION: experiment.TREE_PROMPT_SHA256}
+            known_prompts = dict(SYSTEM_PROMPT_HISTORY)
+            for tree_variant in experiment.TREE_PROMPTS:
+                identity, _ = experiment.experiment_prompt(tree_variant)
+                known_prompts[identity["version"]] = identity["sha256"]
             require(isinstance(prompt, dict) and set(prompt) == {"version", "sha256"}
                     and isinstance(prompt["version"], str)
                     and prompt["version"] in known_prompts
@@ -121,17 +177,16 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
             require(report["profile"] == experiment.LEGACY_PROFILE, "generation_prompt_missing")
             attribution = {"version": "visual-grounding-v1", "sha256": old_sha,
                            "basis": "inferred_from_451338c_not_recorded_in_report"}
-        tree_observation = report.get("generation_variant") == experiment.TREE_VARIANT
         if report["profile"] == experiment.PROFILE:
-            expected_prompt = experiment.TREE_PROMPT_VERSION if tree_observation else SYSTEM_PROMPT_VERSION
+            expected_prompt = experiment.experiment_prompt(variant)[0]["version"] if tree_observation else SYSTEM_PROMPT_VERSION
             require(attribution["version"] == expected_prompt, "generation_prompt_profile_mismatch")
         else:
-            require(not tree_observation and attribution["version"] != experiment.TREE_PROMPT_VERSION,
+            require(not tree_observation and attribution["version"] in SYSTEM_PROMPT_HISTORY,
                     "generation_prompt_profile_mismatch")
         max_pixels = experiment.MAX_PIXELS
         image_input = None
         crop_png_verified = False
-        if attribution["version"] in (SYSTEM_PROMPT_VERSION, experiment.TREE_PROMPT_VERSION):
+        if attribution["version"] == SYSTEM_PROMPT_VERSION or tree_observation:
             variant = report["generation_variant"]
             require(variant in experiment.GENERATION_VARIANTS, "generation_variant_mismatch")
             require(report["semantic_correctness_verified"] is False
@@ -190,32 +245,21 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
                 and runtime["minimum_free_gib"] == 10.0, "generation_memory_preflight_mismatch")
         memory(runtime["memory"])
         require(runtime["memory"]["free_gib"] >= runtime["minimum_free_gib"], "generation_memory_preflight_failed")
+        total_gib = runtime["memory"]["total_gib"]
         for name in ("model_load", "generation"):
-            stage = report[name]
-            require(finite(stage["wall_seconds"]) and stage["wall_seconds"] > 0, "invalid_generation_timing")
-            for point in ("memory_before", "memory_after"):
-                memory(stage[point])
-                require(stage[point]["total_gib"] == runtime["memory"]["total_gib"], "gpu_device_memory_changed")
+            validate_stage(report[name], total_gib)
         require(report["model_load"]["memory_before"]["free_gib"] >= runtime["minimum_free_gib"],
                 "generation_memory_preflight_failed")
         tokens = report["token_usage"]
-        require(type(tokens["input_tokens"]) is int and 0 < tokens["input_tokens"] <= 4096
-                and type(tokens["generated_tokens"]) is int
-                and 0 < tokens["generated_tokens"] <= tokens["max_new_tokens"]
-                and type(tokens["max_new_tokens"]) is int and tokens["max_new_tokens"] == experiment.MAX_NEW_TOKENS
-                and tokens["eos_reached"] is True, "invalid_generation_tokens_or_stop")
-        grid = tokens["image_grid_thw"]
-        require(isinstance(grid, list) and len(grid) == 3
-                and all(type(value) is int and value > 0 for value in grid)
-                and grid[0] == 1 and grid[1] % 2 == grid[2] % 2 == 0, "invalid_generation_image_grid")
-        area = math.prod(grid) * 16 * 16
-        require(type(tokens["processed_image_pixels"]) is int and tokens["processed_image_pixels"] == area
-                and type(tokens["max_image_pixels"]) is int
-                and tokens["max_image_pixels"] == max_pixels and area <= max_pixels,
-                "invalid_generation_image_budget")
+        validate_tokens(tokens, max_pixels)
         require(isinstance(report["raw_output"], str) and len(report["raw_output"]) <= 16000,
                 "invalid_generation_output")
         assessment = None
+        attempts = []
+        if variant == experiment.TREE_RECOVERY_VARIANT:
+            attempts = verify_recovery_attempts(report, source, max_pixels, total_gib)
+        else:
+            require("generation_attempts" not in report, "unexpected_generation_attempts")
         if tree_observation:
             answer, assessment = experiment.validate_tree_observation(report["raw_output"], source, True)
             require(evidence.canonical(assessment) == evidence.canonical(report["rotation_consistency"]),
@@ -229,6 +273,8 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
         raise
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, experiment.ProbeError):
         raise EvidenceError("invalid_generation_report_structure") from None
+    stages = [attempt["generation"] for attempt in attempts] if attempts else [report["generation"]]
+    memory_stages = [report["model_load"], *stages]
     return {
         "generation_report_sha256": sha(data), "generation_report_consistent": True,
         "dependency_profile": dependencies,
@@ -242,16 +288,18 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
         "image_input": image_input,
         **({"crop_png_bytes_and_pixels_verified": True} if crop_png_verified else {}),
         **({"rotation_consistency_status": assessment["status"]} if assessment is not None else {}),
+        **({"generation_attempt_count": len(attempts),
+            "total_generated_tokens": sum(attempt["token_usage"]["generated_tokens"] for attempt in attempts)}
+           if attempts else {}),
         "summary": {"model_id": report["model_id"], "model_revision": report["model_revision"],
                     "precision": report["selected_dtype"], "page_number": source["page_number"],
                     "row": source["row"], "citation_scope": source["citation_scope"],
                     "answer_contract_valid": True, "model_load_seconds": report["model_load"]["wall_seconds"],
-                    "generation_seconds": report["generation"]["wall_seconds"],
+                    "generation_seconds": (round(sum(stage["wall_seconds"] for stage in stages), 6)
+                                           if attempts else report["generation"]["wall_seconds"]),
                     "generated_tokens": tokens["generated_tokens"],
-                    "peak_allocated_gpu_gib": max(report[name]["memory_after"]["peak_allocated_gib"]
-                                                   for name in ("model_load", "generation")),
-                    "peak_reserved_gpu_gib": max(report[name]["memory_after"]["peak_reserved_gib"]
-                                                  for name in ("model_load", "generation"))},
+                    "peak_allocated_gpu_gib": max(stage["memory_after"]["peak_allocated_gib"] for stage in memory_stages),
+                    "peak_reserved_gpu_gib": max(stage["memory_after"]["peak_reserved_gib"] for stage in memory_stages)},
     }
 
 
