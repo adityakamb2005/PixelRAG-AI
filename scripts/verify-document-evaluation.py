@@ -161,7 +161,8 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
             "human_grounding_review_complete": False, "rows": review}
 
 
-def verify_and_import(archive: Path, prepared: Path, destination: Path, expected_bundle: str) -> dict:
+def verify_and_import(archive: Path, prepared: Path, destination: Path, expected_bundle: str, *,
+                      retrieval_only: bool = False) -> dict:
     manifest = read_json(prepared / "corpus.json")
     page_map(manifest)
     questions = read_json(prepared / "questions.json")
@@ -174,12 +175,25 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
     data = bounded(archive, ARCHIVE_LIMIT)
     members = read_archive(data, files)
     run = parse_json(members["run.json"])
-    require(run["bundle_sha256"] == expected_bundle and run["mode"] == "retrieved" and run["status"] == "completed"
+    accepted_statuses = {"completed", "stopped"} if retrieval_only else {"completed"}
+    require(run["bundle_sha256"] == expected_bundle and run["mode"] == "retrieved" and run["status"] in accepted_statuses
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
             "baseline_archive_lineage_mismatch")
     ranking_bytes = members["rankings.json"]
+    if retrieval_only:
+        require(run.get("retrieval_checkpoint_sha256") == sha(ranking_bytes), "retrieval_checkpoint_unverified")
     retrieval, rankings = verify_rankings(ranking_bytes, manifest, questions, members)
     score = score_retrieval(retrieval, manifest, questions, references)
+    if retrieval_only:
+        destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+        for name, payload in (("retrieval.zip", data), ("rankings.json", ranking_bytes)):
+            with (destination / name).open("xb") as handle:
+                handle.write(payload)
+        write_json(destination / "retrieval-metrics.json", score)
+        receipt = {"archive_sha256": sha(data), "faiss_replay_passed": True, "retrieval_only": True,
+                   "source_run_status": run["status"], "semantic_correctness_verified": False}
+        write_json(destination / "verification.json", receipt)
+        return receipt
     answer_bytes = members["generation/answers.json"]
     selections = {item["id"]: [hit["original_page"] for hit in rankings[item["id"]][:EVIDENCE_LIMIT]] for item in questions}
     answers = parse_json(answer_bytes)
@@ -255,7 +269,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "prepared", "destination", "bundle-receipt"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
+    mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
@@ -264,7 +280,7 @@ def main() -> int:
         if args.oracle_baseline:
             receipt = verify_and_import_oracle(args.archive, args.oracle_baseline, args.prepared, destination, bundle)
         else:
-            receipt = verify_and_import(args.archive, args.prepared, destination, bundle)
+            receipt = verify_and_import(args.archive, args.prepared, destination, bundle, retrieval_only=args.retrieval_only)
         print({"verified": True, **receipt})
         return 0
     except Exception as error:

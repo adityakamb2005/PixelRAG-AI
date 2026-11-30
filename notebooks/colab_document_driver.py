@@ -101,7 +101,7 @@ def run_document_baseline(resume=""):
         if not resume:
             files.upload_file(str(upload))
         root = unpack_document_bundle(upload, workspace)
-        print("2/4  Verifying the candidate dependencies and pinned model snapshots", flush=True)
+        print("2/4  Preparing the pinned dependency profile", flush=True)
         env = environment(workspace)
         reusable = CONTENT / "pixelrag-gpu-clr4b95d"
         if resume and all((origin / name).is_dir() and not (origin / name).is_symlink()
@@ -115,12 +115,11 @@ def run_document_baseline(resume=""):
         else:
             env = install(workspace, root, env)
             receipt["reused_dependency_cache"] = False
-        generation = model_snapshot(workspace, root, env, True, {})
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         runner = [sys.executable, str(root / "notebooks/colab_document_eval.py")]
         input_args = ["--inputs", str(root / "inputs")]
         if retrieval is None:
-            print("3/4  Rendering all pages, embedding with Qwen and merging FAISS rankings", flush=True)
+            print("3/4  Verifying the embedding model, rendering all pages and freezing FAISS rankings", flush=True)
             embedding = model_snapshot(workspace, root, env, False, {})
             retrieval = workspace / "retrieval"
             run(workspace, "retrieval", [*runner, "retrieve", *input_args, "--snapshot", str(embedding),
@@ -130,9 +129,12 @@ def run_document_baseline(resume=""):
                     "completed_retrieval_missing_rankings")
             with (workspace / "retrieval-checkpoint.json").open("x", encoding="utf-8") as file:
                 json.dump({"bundle_sha256": DOCUMENT_BUNDLE_SHA, "rankings_sha256": sha(rankings.read_bytes())}, file)
+            retrieval = document_checkpoint(workspace)
         else:
             print("3/4  Reusing the verified retrieval checkpoint", flush=True)
-        print("4/4  Generating baseline answers from retrieved pages and packaging private results", flush=True)
+        receipt["retrieval_checkpoint_sha256"] = sha((retrieval / "rankings.json").read_bytes())
+        print("4/4  Verifying the generation model, answering and packaging private results", flush=True)
+        generation = model_snapshot(workspace, root, env, True, {})
         answers = workspace / "baseline"
         run(workspace, "generation", [*runner, "generate", *input_args, "--snapshot", str(generation),
                                        "--retrieval", str(retrieval), "--output", str(answers)], offline, 1800)

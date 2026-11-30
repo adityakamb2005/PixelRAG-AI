@@ -151,8 +151,52 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
         scope["document_checkpoint"](original)
 
 
-def test_independent_merge_and_cpu_replay(visual_source):
-    _, manifest, questions = visual_source
+def test_vlm_snapshot_failure_still_packages_verified_rankings(tmp_path, monkeypatch):
+    scope = {"__name__": "test_driver"}
+    cell = builder.notebook_cell(b"fixture", {}, ["part-01"])
+    exec(compile(cell.strip().removesuffix("run_document_baseline()"), "test-retrieval-first", "exec"), scope)
+    downloaded = []
+    monkeypatch.setitem(sys.modules, "google.colab", SimpleNamespace(files=SimpleNamespace(
+        upload_file=lambda _path: None, download=downloaded.append,
+    )))
+    scope.update(CONTENT=tmp_path, hardware=lambda: {}, unpack_document_bundle=lambda _upload, work: work,
+                 install=lambda _work, _root, env: env)
+    snapshots = []
+
+    def snapshot(work, _root, _env, generation, _diagnostics):
+        snapshots.append(generation)
+        if generation:
+            assert (work / "retrieval-checkpoint.json").is_file()
+            raise scope["ValidationStopped"]("vlm_snapshot_unavailable")
+        return work / "embedding-model"
+
+    def run(_work, label, command, _env, _timeout):
+        assert label == "retrieval"
+        retrieval = Path(command[command.index("--output") + 1])
+        part = retrieval / "part-01"
+        part.mkdir(parents=True)
+        (part / "index.faiss").write_bytes(b"fixture index")
+        (part / "embeddings.npy").write_bytes(b"fixture vectors")
+        (retrieval / "query-embeddings.npy").write_bytes(b"fixture query")
+        corpus.write_json(retrieval / "rankings.json", {
+            "completed": True, "query_vectors_sha256": corpus.sha(b"fixture query"),
+            "parts": [{"id": "part-01", "index_sha256": corpus.sha(b"fixture index"),
+                       "vectors_sha256": corpus.sha(b"fixture vectors")}],
+        })
+
+    scope.update(model_snapshot=snapshot, run=run)
+    scope["run_document_baseline"]()
+    assert snapshots == [False, True]
+    with ZipFile(downloaded[-1]) as result:
+        receipt = json.loads(result.read("run.json"))
+        assert receipt["status"] == "stopped" and receipt["failure_code"] == "vlm_snapshot_unavailable"
+        assert receipt["retrieval_checkpoint_sha256"] == corpus.sha(result.read("rankings.json"))
+        assert result.read("retrieval/part-01/index.faiss") == b"fixture index"
+        assert "generation/answers.json" not in result.namelist()
+
+
+def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
+    prepared, manifest, questions = visual_source
     query = np.eye(1, 2048, dtype=np.float32)
     rows = np.eye(6, 2048, dtype=np.float32)
     rows[4] = query[0]
@@ -186,6 +230,32 @@ def test_independent_merge_and_cpu_replay(visual_source):
                           "cuda": "13.0", "production_python_312_profile_validated": False},
               "parts": details, "query_vectors_sha256": corpus.sha(query_bytes), "queries": [{**questions[0], "hits": merged}]}
     assert verifier.verify_rankings(json.dumps(report).encode(), manifest, questions, payloads)[1]["q001"] == merged
+    corpus.write_json(prepared / "references.private.json", {"original_sha256": manifest["original_sha256"],
+        "references": {"q001": {"split": "development", "category": "fixture", "groups": [[5]],
+                                "criteria": ["Synthetic criterion."]}}})
+    payloads["rankings.json"] = json.dumps(report).encode()
+    valid_digest = corpus.sha(payloads["rankings.json"])
+    record = {"status": "stopped", "mode": "retrieved", "bundle_sha256": "b" * 64,
+              "retrieval_checkpoint_sha256": valid_digest, "production_pipeline_verified": False,
+              "semantic_correctness_verified": False}
+    for run_id, digest in (("valid", valid_digest), ("bad", "c" * 64)):
+        archive = tmp_path / f"{run_id}.zip"
+        with ZipFile(archive, "w") as output:
+            for name, data in payloads.items():
+                output.writestr(name, data)
+            output.writestr("run.json", json.dumps({**record, "retrieval_checkpoint_sha256": digest}))
+        imported = tmp_path / run_id
+        if run_id == "bad":
+            with pytest.raises(ValueError, match="retrieval_checkpoint_unverified"):
+                verifier.verify_and_import(archive, prepared, imported, record["bundle_sha256"], retrieval_only=True)
+            assert not imported.exists()
+        else:
+            with pytest.raises(ValueError, match="baseline_archive_lineage_mismatch"):
+                verifier.verify_and_import(archive, prepared, imported, record["bundle_sha256"])
+            receipt = verifier.verify_and_import(archive, prepared, imported, record["bundle_sha256"], retrieval_only=True)
+            assert receipt["faiss_replay_passed"] and receipt["retrieval_only"]
+            assert corpus.read_json(imported / "retrieval-metrics.json")["queries"][0]["hit_at_1"] is True
+            assert not (imported / "answers.json").exists()
     report["queries"][0]["hits"][0]["score"] = 0.8
     with pytest.raises(ValueError, match="ranking_replay_mismatch"):
         verifier.verify_rankings(json.dumps(report).encode(), manifest, questions, payloads)

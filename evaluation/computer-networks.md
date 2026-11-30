@@ -51,6 +51,11 @@ If generation stops after retrieval finished, paste
 the original private workspace name printed near the start of the first run.
 Recovery checks the original upload, ranking receipt and stored vectors/indexes
 before running generation. The result is saved in a new workspace.
+The initial run freezes and verifies retrieval before preparing the generation
+snapshot. If that snapshot or generation fails, add `--retrieval-only` to the
+local verifier command below to score the stopped ZIP's frozen rankings. That
+mode still replays FAISS and omits answer grading. Keep the private ZIP for
+diagnosis or run the recovery cell to obtain the completed answer archive.
 
 The run renders both parts with the normal bounded renderer and merges exact
 cosine search across their independent FAISS indexes. It records the top five
