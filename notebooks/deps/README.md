@@ -48,6 +48,12 @@ the archived historical profile. Resolution and wheel availability do not establ
 
 ## CUDA 13 candidate smoke test
 
+For a single upload and **Run all**, open the
+[complete GPU validation notebook](../pixelrag_complete_gpu_validation.ipynb).
+The [one-upload guide](../../docs/free-vlm-experiment.md#one-upload-cuda-13-validation)
+explains how to build the private input bundle and save the result ZIP. The
+commands below remain available for running individual stages.
+
 The candidate uses a separate CPython 3.13 dependency target and the existing
 pinned FP16 image/query smoke. The historical notebooks retain their dependency
 selection.

@@ -24,6 +24,8 @@ dist/
 *.gguf
 *.gpg
 database.sql
+pixelrag-complete-gpu-input*.zip
+pixelrag-complete-gpu-results*.zip
 generation.json
 generation (*).json
 retrieval.json

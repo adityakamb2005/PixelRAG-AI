@@ -10,7 +10,8 @@ test('private evidence and weights cannot become tracked source; public fixtures
   for (const file of ['.local/evaluation/report.json', '.worktrees/cache.bin', 'notes.PDF', 'page-vectors.npz',
     'model.safetensors', 'pytorch_model-00001.bin', 'backup/index.faiss', 'generation (2).json',
     'retrieval.json', 'evaluation.json', 'retrieval (2).json', 'generation (copy).json',
-    'weights.pt', 'vectors.npy', 'backup/database.sql', 'backup/restore.gpg'])
+    'weights.pt', 'vectors.npy', 'backup/database.sql', 'backup/restore.gpg',
+    'pixelrag-complete-gpu-input.zip', 'pixelrag-complete-gpu-results-pixelrag-gpu-run.zip'])
     assert.equal(privateArtifact(file), true, file);
   for (const file of ['tests/fixtures/render.pdf', 'tests/fixtures/generation.json', 'notebooks/vlm-model-pin.json',
     'evaluation/avl-manifest.schema.json', 'apps/web/public/logo.svg', 'notebooks/pixelrag_colab_vlm.ipynb'])

@@ -80,6 +80,33 @@ access. Download private evidence before the ephemeral VM disappears.
 
 ## Run with one private upload
 
+### One-upload CUDA 13 validation
+
+The [complete GPU validation notebook](../notebooks/pixelrag_complete_gpu_validation.ipynb)
+automates the experimental path from T4 preflight to both controlled V3
+reports. Generate its separate input ZIP from the authorized source files.
+
+```powershell
+. .\scripts\dev-environment.ps1
+services/ai/.venv/Scripts/python.exe scripts/prepare-complete-colab.py
+```
+
+Select free **T4 GPU** in a private Python 3.13 Colab session. Use **Runtime → Run
+all**, then choose the printed `pixelrag-complete-gpu-input.zip` when prompted.
+Save the result ZIP to `.local/evaluation/colab/complete-gpu/` on A:. Each run
+uses a new runtime workspace and reuses snapshots only after checksum checks.
+The notebook installs the pinned [uv wheel](https://pypi.org/project/uv/0.13.6/#files),
+checks the isolated candidate lock, and verifies every input before installing or
+running the uploaded source. Its inputs are the original PDF, the matching
+page 7 image and report pair, and the reviewed source and locks.
+
+Success produces `run.json`, the private smoke report and vectors, and separate
+generation and verification JSON for both variants. A stopped run identifies the
+failing stage and preserves available evidence. Keep the ZIPs and their contents
+private. Review both actual answers against the diagram after execution.
+
+### Generation-only notebook
+
 From the repository root, prepare a fresh bundle from the verified original PDF,
 report pair and existing CPU preflight PNGs:
 
