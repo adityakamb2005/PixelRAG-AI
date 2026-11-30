@@ -81,3 +81,29 @@ confirmation.
 
 Advance 4B to the frozen held-out comparison. The 50% answerable development pass
 rate and the narrow GPU margin are insufficient for production selection.
+
+## Held-out run
+
+Prepare the private one-upload notebook with the verified original PDF using
+`scripts/prepare-document-contract-retry.py --candidate-4b --held-out --portable-pdf
+<original.pdf>` and the same `--bundle`, `--baseline`, `--prepared` and
+`--destination` paths as the development comparison. Use a new ignored
+destination. Passing the original `--workspace` is optional. Open
+`pixelrag_document_candidate_held_out.ipynb` privately in free Colab with a T4 and
+run its code cell. If prompted, select `pixelrag-document-held-out-input.zip`.
+
+The study uses all 11 preregistered held-out cases and exactly the original top
+three page images for each. It sends no expected answers, rubric criteria, 2B
+outputs, oracle pages or retry prompt to generation. The original baseline is the
+2B comparator. Report the full split, plus a sensitivity result excluding q017
+because its reference-page diagnostic was already reviewed. The q017 oracle
+answer cannot substitute for either paired answer.
+
+Import the downloaded archive using
+`scripts/verify-document-evaluation.py --held-out-candidate-baseline
+<verified-baseline-directory>` with `--bundle-receipt` set to the new private
+`verification.json`. The verifier binds the run to the frozen rubric, archive,
+rankings, split, candidate and per-case input processing. A stopped archive is
+preserved without producing a semantic score. Use the same rubric, citation
+checks and paired measures as in development. Review the results independently
+before revisiting model, prompt or evidence selection.

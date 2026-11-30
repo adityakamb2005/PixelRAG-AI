@@ -137,7 +137,7 @@ def test_restore_rejects_changed_source_evidence(restored_upload):
         followups.restored_payloads(*args)
 
 
-@pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle"])
+@pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle", "held_out"])
 def test_portable_followup_restores_missing_workspace_and_packages_results(
         restored_upload, visual_source, tmp_path, monkeypatch, execution):
     upload, specification, selection, args, image = restored_upload
@@ -196,12 +196,20 @@ def test_portable_followup_restores_missing_workspace_and_packages_results(
                  model_snapshot=lambda *_: tmp_path / "fixture-model")
 
     def execute():
-        scope["run_document_contract_retry"](
-            missing, selection, "a" * 64, b"fixture runner", oracle_selection=selection, candidate_selection=selection,
+        kwargs = ({"candidate_split": "held_out"} if execution == "held_out"
+                  else {"oracle_selection": selection, "candidate_selection": selection})
+        scope["run_document_contract_retry"](missing, selection, "a" * 64, b"fixture runner",
             candidate_manifest=json.dumps({"revision": "b" * 40}).encode(),
-            restored=None if execution == "no_bundle" else specification)
+            restored=None if execution == "no_bundle" else specification, **kwargs)
 
     execute()
+    if execution == "held_out":
+        assert len(uploads) == len(installs) == 1 and stages == ["locked_preflight", "candidate_4b"]
+        with ZipFile(downloads[-1]) as archive:
+            receipt = json.loads(archive.read("run.json"))
+            assert receipt["mode"] == "candidate_4b" and receipt["candidate_split"] == "held_out"
+            assert receipt["status"] == "completed"
+        return
     if execution in ("fresh", "invalid_checkpoint"):
         execute()
         complete = ["locked_preflight", "oracle", "contract_retry", "candidate_4b"]
@@ -791,6 +799,37 @@ def test_retry_selection_excludes_held_out_and_valid_answers(visual_source, tmp_
     *_, candidate, candidate_digest = verifier.followup_context(baseline, prepared, record["bundle_sha256"],
                                                                  mode=runner.CANDIDATE_MODE)
     assert list(candidate) == ["q001", "q003"] and candidate_digest == digest
+    *_, held_out, held_out_digest = verifier.followup_context(baseline, prepared, record["bundle_sha256"],
+        mode=runner.CANDIDATE_MODE, candidate_split="held_out")
+    assert held_out == {"q002": [1, 2, 3]} and held_out_digest == digest
+
+    archive = tmp_path / "held-out.zip"
+    stop = {"status": "stopped", "mode": runner.CANDIDATE_MODE, "candidate_split": "held_out",
+            "input_mode": "restored_bundle", "restoration_bundle_sha256": "a" * 64, "failure_code": "interrupted",
+            "bundle_sha256": record["bundle_sha256"], "production_pipeline_verified": False,
+            "semantic_correctness_verified": False}
+    reference_sha = corpus.sha((prepared / "references.private.json").read_bytes())
+    for case in ("q001", "q002"):
+        with ZipFile(archive, "w") as exported:
+            exported.writestr("run.json", json.dumps(stop))
+            exported.writestr(f"generation/{case}.json", "{}")
+        destination = tmp_path / "held-out"
+        args = (archive, baseline, prepared, destination, record["bundle_sha256"])
+        with pytest.raises(ValueError, match="held_out_reference_changed"):
+            verifier.verify_and_import_followup(*args, mode=runner.CANDIDATE_MODE, candidate_split="held_out")
+        with pytest.raises(ValueError):
+            verifier.verify_and_import_followup(*args, mode=runner.CANDIDATE_MODE, expected_restoration="a" * 64)
+        options = {"mode": runner.CANDIDATE_MODE, "candidate_split": "held_out", "expected_restoration": "a" * 64,
+                   "expected_reference": reference_sha}
+        if case == "q001":
+            with pytest.raises(ValueError):
+                verifier.verify_and_import_followup(*args, **options)
+            assert not destination.exists()
+        else:
+            imported = verifier.verify_and_import_followup(*args, **options)
+            assert imported["status"] == "stopped" and imported["failure_code"] == "interrupted"
+            assert (destination / "candidate_4b.zip").read_bytes() == archive.read_bytes()
+            assert not (destination / "answers.json").exists()
 
 
 def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answers():

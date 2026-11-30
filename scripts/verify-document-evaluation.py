@@ -271,7 +271,10 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
     return receipt
 
 
-def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mode: str):
+def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mode: str,
+                     candidate_split: str = "development"):
+    require(candidate_split == "development" or (mode == CANDIDATE_MODE and candidate_split == "held_out"),
+            "invalid_candidate_split")
     manifest = read_json(prepared / "corpus.json")
     page_map(manifest)
     questions = read_json(prepared / "questions.json")
@@ -305,9 +308,9 @@ def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mo
         require(all(parse_json(baseline_members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
                 "persisted_answer_copy_changed")
         selections = {row["id"]: sources[row["id"]] for row in answers["answers"]
-                      if references["references"][row["id"]]["split"] == "development"
+                      if references["references"][row["id"]]["split"] == candidate_split
                       and (mode == CANDIDATE_MODE or row["output_contract_valid"] is False)}
-        require(bool(selections), "no_development_cases_for_followup")
+        require(bool(selections), "no_cases_for_followup")
     else:
         selections = oracle_selection(retrieval, manifest, questions, references)
     return retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha
@@ -328,18 +331,34 @@ def followup_restoration(run: dict, expected: str | None) -> dict:
 
 
 def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, destination: Path,
-                               expected_bundle: str, *, mode: str, expected_restoration: str | None = None) -> dict:
+                               expected_bundle: str, *, mode: str, expected_restoration: str | None = None,
+                               candidate_split: str = "development", expected_reference: str | None = None) -> dict:
     retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha = followup_context(
-        baseline, prepared, expected_bundle, mode=mode)
+        baseline, prepared, expected_bundle, mode=mode, candidate_split=candidate_split)
+    if candidate_split == "held_out":
+        require(sha(reference_bytes) == expected_reference, "held_out_reference_changed")
     references = parse_json(reference_bytes)
     allowed = {"run.json", "generation/answers.json", *(f"generation/{key}.json" for key in selections)}
     data = bounded(archive, ARCHIVE_LIMIT)
     members = read_archive(data, allowed)
     run = parse_json(members["run.json"])
-    require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode and run["status"] == "completed"
+    require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
             "followup_archive_lineage_mismatch")
+    if mode == CANDIDATE_MODE:
+        require(run.get("candidate_split", "development") == candidate_split, "followup_candidate_split_mismatch")
     restoration = followup_restoration(run, expected_restoration)
+    if candidate_split == "held_out" and run["status"] == "stopped":
+        code = run.get("failure_code")
+        require(isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", code), "invalid_followup_stop_receipt")
+        result = {"status": "stopped", "failure_code": code, "candidate_split": candidate_split,
+                  "archive_sha256": sha(data), "semantic_correctness_verified": False, **restoration}
+        destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+        with (destination / f"{mode}.zip").open("xb") as handle:
+            handle.write(data)
+        write_json(destination / "verification.json", result)
+        return result
+    require(run["status"] == "completed", "followup_archive_lineage_mismatch")
     if mode in ("contract_retry", CANDIDATE_MODE):
         require(run.get("baseline_answers_sha256") == baseline_answer_sha, "retry_baseline_answers_changed")
     answer_bytes = members["generation/answers.json"]
@@ -363,6 +382,8 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
     result = {"archive_sha256": sha(data), "baseline_rankings_sha256": rank_hash,
               f"{mode}_cases": len(selections), "semantic_correctness_verified": False, **restoration}
+    if mode == CANDIDATE_MODE:
+        result["candidate_split"] = candidate_split
     write_json(destination / "verification.json", result)
     return result
 
@@ -407,6 +428,8 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
             require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
                     and run["semantic_correctness_verified"] is False and run["production_pipeline_verified"] is False,
                     "combined_followup_scope_mismatch")
+            if mode == CANDIDATE_MODE:
+                require(run.get("candidate_split", "development") == "development", "followup_candidate_split_mismatch")
             restoration = followup_restoration(run, expected_restoration)
             if run["status"] == "completed":
                 imported = verify_and_import_followup(path, baseline, prepared, verified / mode, expected_bundle,
@@ -433,6 +456,7 @@ def main() -> int:
     mode.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
     mode.add_argument("--retry-baseline", type=Path, help="Previously verified baseline directory for a contract-retry result")
     mode.add_argument("--candidate-baseline", type=Path, help="Previously verified baseline directory for a 4B comparison")
+    mode.add_argument("--held-out-candidate-baseline", type=Path, help="Previously verified baseline for the held-out 4B comparison")
     mode.add_argument("--combined-baseline", type=Path, help="Previously verified baseline directory for a combined result")
     mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
@@ -445,10 +469,12 @@ def main() -> int:
         if args.combined_baseline:
             receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination,
                                                  bundle, expected_restoration=restoration)
-        elif baseline := args.oracle_baseline or args.retry_baseline or args.candidate_baseline:
+        elif baseline := args.oracle_baseline or args.retry_baseline or args.candidate_baseline or args.held_out_candidate_baseline:
             scope = "oracle" if args.oracle_baseline else ("contract_retry" if args.retry_baseline else CANDIDATE_MODE)
             receipt = verify_and_import_followup(args.archive, baseline, args.prepared, destination, bundle,
-                                                 mode=scope, expected_restoration=restoration)
+                                                 mode=scope, expected_restoration=restoration,
+                                                 candidate_split="held_out" if args.held_out_candidate_baseline else "development",
+                                                 expected_reference=bundle_receipt.get("reference_sha256"))
         else:
             receipt = verify_and_import(args.archive, args.prepared, destination, bundle, retrieval_only=args.retrieval_only)
         print({"verified": True, **receipt})

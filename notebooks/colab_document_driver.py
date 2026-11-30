@@ -96,6 +96,9 @@ def document_dependencies(workspace, root, origin, *, install_missing=True):
     env = environment(workspace)
     if cached(origin):
         return candidate_environment(env, root, origin), True
+    for path in globals().get("DOCUMENT_RESTORED_WORKSPACES", {}).values():
+        if isinstance(path, Path) and path.parent == CONTENT and not path.is_symlink() and cached(path):
+            return candidate_environment(env, root, path), True
     reusable = CONTENT / "pixelrag-gpu-clr4b95d"
     if cached(reusable):
         return candidate_environment(env, root, previous_workspace(str(reusable))), True
@@ -235,10 +238,14 @@ def followup_failure(error):
 
 
 def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
-                                candidate_manifest=None, candidate_selection=None, restored=None):
+                                candidate_manifest=None, candidate_selection=None, restored=None,
+                                candidate_split="development"):
     require((candidate_selection is None or candidate_manifest is not None and oracle_selection is not None)
             and (candidate_manifest is None or oracle_selection is None or candidate_selection is not None),
             "followup_selection_missing")
+    require(candidate_split == "development" or (
+        candidate_split == "held_out" and candidate_manifest is not None and oracle_selection is None
+    ), "invalid_candidate_split")
     plans = {}
     if oracle_selection is not None:
         plans["oracle"] = oracle_selection
@@ -276,7 +283,8 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
             receipt["last_stage"] = "fresh_hardware"
             receipt["hardware"] = hardware(workspace, diagnostics)
             receipt["last_stage"] = "restore_upload"
-            cached = globals().get("DOCUMENT_RESTORED_WORKSPACE")
+            saved_workspaces = globals().setdefault("DOCUMENT_RESTORED_WORKSPACES", {})
+            cached = saved_workspaces.get(restored["sha256"])
             reuse = (isinstance(cached, Path) and cached.parent == CONTENT
                      and cached.is_dir() and not cached.is_symlink())
             origin = cached if reuse else workspace
@@ -305,7 +313,7 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         env, receipt["reused_dependency_cache"] = document_dependencies(
             workspace, root, origin, install_missing=restored is not None)
         if fresh and not reuse:
-            globals()["DOCUMENT_RESTORED_WORKSPACE"] = workspace
+            saved_workspaces[restored["sha256"]] = workspace
         receipt["last_stage"] = "cuda_probe"
         probe_dir = workspace / "candidate-preflight"
         probe_dir.mkdir(mode=0o700)
@@ -339,7 +347,7 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
     for mode, plan in plans.items():
         stage_receipt = baseline_receipt
         if mode == "candidate_4b":
-            stage_receipt = dict(receipt)
+            stage_receipt = {**receipt, "candidate_split": candidate_split}
             if "failure_code" not in receipt:
                 try:
                     stage_receipt["last_stage"] = "candidate_manifest"
