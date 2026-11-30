@@ -44,6 +44,14 @@ checksums against the report. The earlier run stopped before a hardware receipt
 with `colab_tools_unavailable` and exported only its stop receipt. Both ZIPs are
 preserved privately with their independent checksums.
 
+A later follow-up also stopped with `colab_tools_unavailable` before inspecting
+the original workspace. That code grouped the content directory and two native
+tools into one check, so the old receipts cannot distinguish the missing item.
+The corrected bootstrap records host conditions and probe method separately.
+Cached recovery checks CUDA from a child process using the isolated install.
+For a new run, `nvidia-smi` is optional when the runtime PyTorch probe can verify
+one T4 and sufficient memory. Git is required only for a new installation.
+
 | Measure | Overall | Development | Held out |
 | --- | ---: | ---: | ---: |
 | Hit@1, answerable cases | 18/20 | 8/10 | 10/10 |

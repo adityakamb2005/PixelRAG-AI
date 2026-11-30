@@ -55,7 +55,8 @@ def shared_bootstrap(source: str) -> str:
     """Use the already-reviewed Colab helpers without running the original experiment."""
     constants = {"GIB", "MAX_BUNDLE", "MAX_SOURCE", "CONTENT", "PROFILE", "LOCK", "LOCK_SHA", "UPSTREAM",
                  "UV_WHEEL_SHA", "EMBED_REVISION", "VLM_REVISION"}
-    helpers = {"ValidationStopped", "require", "sha", "archive_members", "hardware", "environment", "run",
+    helpers = {"ValidationStopped", "require", "sha", "archive_members", "colab_workspace", "colab_files",
+               "download_results", "runtime_host", "torch_hardware", "nvidia_hardware", "hardware", "environment", "run",
                "read_receipt", "stdout_receipt", "previous_workspace", "candidate_environment", "install", "model_snapshot"}
     code = []
     found = set()

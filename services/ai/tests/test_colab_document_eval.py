@@ -131,7 +131,8 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
 
     monkeypatch.setitem(sys.modules, "google.colab",
                         SimpleNamespace(files=SimpleNamespace(upload_file=reject, download=downloaded.append)))
-    scope["hardware"] = lambda: {}
+    scope["hardware"] = lambda *_, **__: {}
+    scope["runtime_host"] = lambda _: {}
     scope["unpack_document_bundle"] = lambda upload, work: work if upload.read_bytes() == base else reject()
     scope["install"] = reject
     snapshots, stages = [], []
@@ -202,7 +203,7 @@ def test_vlm_snapshot_failure_still_packages_verified_rankings(tmp_path, monkeyp
     monkeypatch.setitem(sys.modules, "google.colab", SimpleNamespace(files=SimpleNamespace(
         upload_file=lambda _path: None, download=downloaded.append,
     )))
-    scope.update(CONTENT=tmp_path, hardware=lambda: {}, unpack_document_bundle=lambda _upload, work: work,
+    scope.update(CONTENT=tmp_path, hardware=lambda *_, **__: {}, unpack_document_bundle=lambda _upload, work: work,
                  install=lambda _work, _root, env: env)
     snapshots = []
 
@@ -266,7 +267,8 @@ def test_combined_followups_download_once_and_keep_independent_receipts(visual_s
         output.mkdir()
         corpus.write_json(output / "answers.json", {"fixture": True})
 
-    scope.update(CONTENT=tmp_path, hardware=lambda: {}, document_checkpoint=lambda path: path / "retrieval",
+    scope.update(CONTENT=tmp_path, hardware=lambda *_, **__: {}, runtime_host=lambda _: {},
+                 document_checkpoint=lambda path: path / "retrieval",
                  unpack_document_bundle=unpack, document_dependencies=lambda *_, **kw: ({}, not kw["install_missing"]),
                  model_snapshot=lambda *_: tmp_path, run=run)
     selection = {"ranking_sha256": corpus.sha(b"frozen rankings"), "selection": {"q001": [1]}}

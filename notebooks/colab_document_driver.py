@@ -101,27 +101,33 @@ def document_dependencies(workspace, root, origin, *, install_missing=True):
 
 
 def run_document_baseline(resume=""):
-    from google.colab import files
-
-    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-", dir=CONTENT))
+    workspace = colab_workspace("pixelrag-document-")
+    diagnostics = {}
+    files = colab_files(diagnostics)
     print(f"Private run workspace {workspace.name}", flush=True)
     receipt = {"status": "stopped", "mode": "retrieved", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
-               "production_pipeline_verified": False, "semantic_correctness_verified": False}
+               "production_pipeline_verified": False, "semantic_correctness_verified": False,
+               "runtime_diagnostics": diagnostics}
     retrieval = answers = None
     try:
         print("1/4  Checking the T4 and verifying the single private upload", flush=True)
-        receipt["hardware"] = hardware()
         origin = workspace
         if resume:
+            runtime_host(diagnostics)
             origin = document_workspace(resume)
             retrieval = document_checkpoint(origin)
             receipt["resumed_from"] = resume
+        else:
+            receipt["hardware"] = hardware(workspace, diagnostics)
         upload = origin / "upload.zip"
         if not resume:
+            require(callable(getattr(files, "upload_file", None)), "colab_upload_bridge_unavailable")
             files.upload_file(str(upload))
         root = unpack_document_bundle(upload, workspace)
         print("2/4  Preparing the pinned dependency profile", flush=True)
         env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin)
+        if resume:
+            receipt["hardware"] = hardware(workspace, diagnostics, env=env)
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         runner = [sys.executable, str(root / "notebooks/colab_document_eval.py")]
         input_args = ["--inputs", str(root / "inputs")]
@@ -152,24 +158,26 @@ def run_document_baseline(resume=""):
     except Exception as error:
         receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
         print(f"Stopped ({receipt['failure_code']}). Private evidence will be packaged.", flush=True)
-    files.download(str(document_package(workspace, receipt, retrieval, answers)))
+    download_results(files, document_package(workspace, receipt, retrieval, answers))
 
 
 def run_document_oracle(resume=""):
-    from google.colab import files
-
-    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-oracle-", dir=CONTENT))
+    workspace = colab_workspace("pixelrag-document-oracle-")
+    diagnostics = {}
+    files = colab_files(diagnostics)
     selection = workspace / "selection.json"
     output = workspace / "oracle"
     result = {"status": "stopped", "mode": "oracle", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
-              "production_pipeline_verified": False, "semantic_correctness_verified": False}
+              "production_pipeline_verified": False, "semantic_correctness_verified": False,
+              "runtime_diagnostics": diagnostics}
     try:
         if resume:
-            result["hardware"] = hardware()
+            runtime_host(diagnostics)
             origin = document_workspace(resume)
             retrieval = document_checkpoint(origin)
             root = unpack_document_bundle(origin / "upload.zip", workspace)
             env, result["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+            result["hardware"] = hardware(workspace, diagnostics, env=env)
             snapshot = model_snapshot(workspace, root, env, True, {})
             offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
             result["resumed_from"] = resume
@@ -177,6 +185,7 @@ def run_document_oracle(resume=""):
             require("DOCUMENT_RUN_CONTEXT" in globals(), "baseline_runtime_unavailable")
             retrieval, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
         print("Upload the separate selection-only JSON prepared from the verified baseline rankings.", flush=True)
+        require(callable(getattr(files, "upload_file", None)), "colab_upload_bridge_unavailable")
         files.upload_file(str(selection))
         run(workspace, "oracle", [sys.executable, str(root / "notebooks/colab_document_eval.py"),
                                   "generate", "--inputs", str(root / "inputs"), "--snapshot", str(snapshot),
@@ -186,7 +195,7 @@ def run_document_oracle(resume=""):
     except Exception as error:
         result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
         print(f"Stopped ({result['failure_code']}). Private evidence will be packaged.", flush=True)
-    files.download(str(document_package(workspace, result, None, output if output.exists() else None, oracle=True)))
+    download_results(files, document_package(workspace, result, None, output, oracle=True))
 
 
 def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval, offline, selection, receipt):
@@ -213,17 +222,17 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
 
 def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
                                 candidate_manifest=None):
-    from google.colab import files
-
     require(oracle_selection is None or candidate_manifest is None, "followup_modes_are_exclusive")
     mode = "candidate_4b" if candidate_manifest is not None else "contract_retry"
-    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-followups-", dir=CONTENT))
+    workspace = colab_workspace("pixelrag-document-followups-")
+    diagnostics = {}
+    files = colab_files(diagnostics)
     receipt = {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "production_pipeline_verified": False,
-               "semantic_correctness_verified": False}
+               "semantic_correctness_verified": False, "runtime_diagnostics": diagnostics}
     root = snapshot = retrieval = offline = retry_runner = None
     try:
         print("Verifying the original checkpoint and cached experiment inputs", flush=True)
-        receipt["hardware"] = hardware()
+        runtime_host(diagnostics)
         origin = document_workspace(resume)
         retrieval = document_checkpoint(origin)
         ranking_digest = sha((retrieval / "rankings.json").read_bytes())
@@ -237,6 +246,7 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         receipt["baseline_answers_sha256"] = baseline_digest
         root = unpack_document_bundle(origin / "upload.zip", workspace)
         env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+        receipt["hardware"] = hardware(workspace, diagnostics, env=env)
         if candidate_manifest is None:
             snapshot = model_snapshot(workspace, root, env, True, {})
         else:
@@ -262,10 +272,10 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
     retry = document_followup_step(workspace / mode.replace("_", "-"), mode, retry_runner, inputs, snapshot,
                                    retrieval, offline, selection, receipt)
     if oracle_selection is None:
-        files.download(str(retry))
+        download_results(files, retry)
     else:
         archive_path = workspace / f"{workspace.name}-results.zip"
         with ZipFile(archive_path, "x") as archive:
             archive.write(oracle, "oracle.zip")
             archive.write(retry, "contract-retry.zip")
-        files.download(str(archive_path))
+        download_results(files, archive_path)

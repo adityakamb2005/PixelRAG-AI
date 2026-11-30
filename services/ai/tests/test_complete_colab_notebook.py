@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 import stat
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from zipfile import ZipFile, ZipInfo
 
 import pytest
@@ -72,6 +72,73 @@ def test_child_environment_omits_session_secrets_and_overrides(notebook, tmp_pat
     env = notebook["environment"](tmp_path)
     assert "fixture" not in env.values()
     assert env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1" and env["TMPDIR"] == str(tmp_path)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_hardware_uses_cuda_even_without_git_or_nvidia_smi(notebook, tmp_path, monkeypatch, cached):
+    monkeypatch.setitem(notebook, "runtime_host", lambda diagnostics: {"python": "3.13.16"})
+    monkeypatch.setattr(notebook["shutil"], "which", lambda *_, **__: None)
+    observed = []
+
+    def torch_hardware(workspace, env, diagnostics):
+        observed.append(env)
+        return {"gpu": "Tesla T4", "capability": "7.5", "free_gpu_mib": 14900, "total_gpu_mib": 15360}
+
+    monkeypatch.setitem(notebook, "torch_hardware", torch_hardware)
+    environment = {"PATH": "/usr/bin", "PYTHONPATH": "/content/verified/candidate"} if cached else None
+    diagnostics = {}
+    assert notebook["hardware"](tmp_path, diagnostics, env=environment)["free_gpu_mib"] == 14900
+    assert diagnostics["gpu_probe_method"] == ("cached_torch" if cached else "runtime_torch")
+    assert diagnostics["git_available"] is False and diagnostics["nvidia_smi_available"] is False
+    assert observed[0].get("PYTHONPATH") == (environment["PYTHONPATH"] if cached else None)
+    with pytest.raises(notebook["ValidationStopped"], match="colab_git_unavailable_for_install"):
+        notebook["install"](tmp_path, tmp_path, {"PATH": "/bin"})
+
+
+def test_failed_nvidia_smi_uses_torch_and_records_safe_failure(notebook, tmp_path, monkeypatch):
+    monkeypatch.setitem(notebook, "runtime_host", lambda _: {})
+    monkeypatch.setattr(notebook["shutil"], "which", lambda name, **_: f"/usr/bin/{name}")
+
+    def unavailable(*_):
+        raise notebook["ValidationStopped"]("nvidia_smi_process_unavailable")
+
+    monkeypatch.setitem(notebook, "nvidia_hardware", unavailable)
+    monkeypatch.setitem(notebook, "torch_hardware", lambda *_: {"gpu": "CPU"})
+    diagnostics = {}
+    with pytest.raises(notebook["ValidationStopped"], match="requires_t4_gpu"):
+        notebook["hardware"](tmp_path, diagnostics)
+    assert diagnostics["nvidia_smi_failure_code"] == "nvidia_smi_process_unavailable"
+    assert diagnostics["gpu_probe_method"] == "runtime_torch"
+
+
+def test_missing_content_is_reported_separately_from_cuda(notebook, tmp_path, monkeypatch):
+    monkeypatch.setitem(notebook, "CONTENT", tmp_path / "missing")
+    monkeypatch.setitem(notebook, "sys", SimpleNamespace(platform="linux", version_info=(3, 13)))
+    monkeypatch.setattr(notebook["platform"], "machine", lambda: "x86_64")
+    diagnostics = {}
+    with pytest.raises(notebook["ValidationStopped"], match="colab_content_missing_or_unsafe"):
+        notebook["runtime_host"](diagnostics)
+    assert diagnostics == {"content_available": False, "platform_supported": True}
+
+
+@pytest.mark.parametrize("devices", [0, 1, 2])
+def test_isolated_cuda_probe_reports_real_check_outcomes(notebook, tmp_path, devices):
+    package = tmp_path / "fixture_package"
+    package.mkdir()
+    (package / "torch.py").write_text(f"""
+from types import SimpleNamespace
+cuda = SimpleNamespace(is_available=lambda: {devices} > 0, device_count=lambda: {devices},
+    mem_get_info=lambda _: (14900 * 1048576, 15360 * 1048576), get_device_name=lambda _: 'Tesla T4',
+    get_device_capability=lambda _: (7, 5))
+""", encoding="ascii")
+    env = {**notebook["environment"](tmp_path), "PYTHONPATH": str(package)}
+    diagnostics = {}
+    if devices == 1:
+        assert notebook["torch_hardware"](tmp_path, env, diagnostics)["capability"] == "7.5"
+    else:
+        code = "cuda_unavailable" if devices == 0 else "requires_one_t4_gpu"
+        with pytest.raises(notebook["ValidationStopped"], match=f"hardware_probe_{code}"):
+            notebook["torch_hardware"](tmp_path, env, diagnostics)
 
 
 def write_json(path, value):
@@ -183,7 +250,8 @@ def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_p
     colab.files.download = lambda path: downloaded.append(Path(path))
     monkeypatch.setitem(sys.modules, "google.colab", colab)
     monkeypatch.setitem(notebook, "CONTENT", tmp_path)
-    monkeypatch.setitem(notebook, "hardware", lambda: {"fixture": True})
+    monkeypatch.setitem(notebook, "hardware", lambda *_, **__: {"fixture": True})
+    monkeypatch.setitem(notebook, "runtime_host", lambda _: {})
     monkeypatch.setitem(notebook, "unpack_bundle", lambda *_: root)
     def install(*args):
         assert not resume, "recovery must not reinstall"
