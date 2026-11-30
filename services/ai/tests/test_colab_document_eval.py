@@ -37,6 +37,12 @@ def array_bytes(matrix):
     return stream.getvalue()
 
 
+def fixture_measurement(wall=0.5):
+    memory = {"total_gib": 14.5, "free_gib": 9.0, "allocated_gib": 3.0, "reserved_gib": 4.0,
+              "peak_allocated_gib": 3.5, "peak_reserved_gib": 4.2}
+    return {"wall_seconds": wall, "memory_before": memory.copy(), "memory_after": memory.copy()}
+
+
 @pytest.fixture
 def visual_source(source, tmp_path):
     directory = tmp_path / "inputs"
@@ -213,7 +219,8 @@ def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
         prefix = f"retrieval/{part['id']}"
         payloads.update({f"{prefix}/index.faiss": serialized, f"{prefix}/embeddings.npy": encoded})
         indexes.append(runner.PartIndex(part["id"], part["original_first"], pages, index))
-        details.append({"id": part["id"], "pages": pages, "image_embeddings": [{}] * len(pages),
+        details.append({"id": part["id"], "pages": pages, "render_wall_seconds": 2.0,
+                        "image_embeddings": [fixture_measurement()] * len(pages),
                         "index_sha256": corpus.sha(serialized), "vectors_sha256": corpus.sha(encoded)})
     merged = runner.merge_question(indexes, query)
     assert [item["original_page"] for item in merged] == [5, 2, 3, 4, 6]
@@ -228,7 +235,9 @@ def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
               "runtime": {"gpu": "Tesla T4", "torch": versions["torch"], "torchvision": versions["torchvision"],
                           "compute_capability": [7, 5], "selected_dtype": "float16", "python": "3.13.16",
                           "cuda": "13.0", "production_python_312_profile_validated": False},
-              "parts": details, "query_vectors_sha256": corpus.sha(query_bytes), "queries": [{**questions[0], "hits": merged}]}
+              "model_load": fixture_measurement(10), "parts": details, "query_vectors_sha256": corpus.sha(query_bytes),
+              "queries": [{**questions[0], "hits": merged, "query_embedding": fixture_measurement(2),
+                           "faiss_wall_seconds": 0.001}]}
     assert verifier.verify_rankings(json.dumps(report).encode(), manifest, questions, payloads)[1]["q001"] == merged
     corpus.write_json(prepared / "references.private.json", {"original_sha256": manifest["original_sha256"],
         "references": {"q001": {"split": "development", "category": "fixture", "groups": [[5]],
@@ -254,7 +263,11 @@ def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
                 verifier.verify_and_import(archive, prepared, imported, record["bundle_sha256"])
             receipt = verifier.verify_and_import(archive, prepared, imported, record["bundle_sha256"], retrieval_only=True)
             assert receipt["faiss_replay_passed"] and receipt["retrieval_only"]
-            assert corpus.read_json(imported / "retrieval-metrics.json")["queries"][0]["hit_at_1"] is True
+            metrics = corpus.read_json(imported / "retrieval-metrics.json")
+            assert metrics["queries"][0]["hit_at_1"] is True
+            assert metrics["performance"]["page_embeddings"]["observations"] == 6
+            assert metrics["performance"]["page_embeddings"]["wall_seconds_total"] == 3.0
+            assert metrics["performance"]["faiss_search"]["wall_seconds_total"] == 0.001
             assert not (imported / "answers.json").exists()
     report["queries"][0]["hits"][0]["score"] = 0.8
     with pytest.raises(ValueError, match="ranking_replay_mismatch"):
@@ -335,11 +348,13 @@ def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection
     source = {"citation_id": citation, "original_page": 6, "part": "part-02", "local_page": 2, "sha256": "a" * 64}
     raw = json.dumps({"answer_status": "grounded", "citation_ids": [citation], "content": "Synthetic answer."})
     row = {"id": "q001", "sources": [source], "raw_output": raw, "answer": runner.validate_answer(raw, [source], True),
-           "output_contract_valid": True, "token_usage": {"input_tokens": 20, "generated_tokens": 15,
+           "output_contract_valid": True, "generation": fixture_measurement(3),
+           "token_usage": {"input_tokens": 20, "generated_tokens": 15,
                                                           "eos_reached": True, "image_grid_thw": [[1, 2, 2]]}}
     report = {"mode": "oracle", "rankings_sha256": corpus.sha(rank_bytes), "completed": True,
               "dependencies": verifier.dependency_identity(identity), "runtime": runtime, "profile": runner.PROFILE,
               "prompt": runner.PROMPT, "model_revision": runner.pin()["revision"], "snapshot_checksums_verified": True,
+              "model_load": fixture_measurement(10),
               "generation_executed": True, "independent_grounding_review_complete": False,
               "application_citations_verified": False, "answers": [row]}
 
@@ -353,12 +368,28 @@ def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection
 
     good = tmp_path / "oracle.zip"
     hardcopy(good)
-    assert verifier.verify_and_import_oracle(good, baseline, prepared, tmp_path / "import", bundle)["oracle_cases"] == 1
+    imported = tmp_path / "import"
+    assert verifier.verify_and_import_oracle(good, baseline, prepared, imported, bundle)["oracle_cases"] == 1
+    metrics = corpus.read_json(imported / "grounding-review.private.json")["performance"]
+    assert metrics["generation"]["wall_seconds_p95_nearest_rank"] == 3
+    assert metrics["generation"]["peak_reserved_gib"] == 4.2
     source["original_page"] = 5
     bad = tmp_path / "bad-oracle.zip"
     hardcopy(bad)
     with pytest.raises(ValueError, match="generation_sources_changed"):
         verifier.verify_and_import_oracle(bad, baseline, prepared, tmp_path / "bad-import", bundle)
+
+
+def test_measurements_reject_invalid_latency_and_inconsistent_gpu_peaks():
+    values = verifier.measurements([fixture_measurement(value) for value in range(1, 21)])
+    assert values["wall_seconds_median"] == 10.5 and values["wall_seconds_p95_nearest_rank"] == 19
+    for value in (float("nan"), -1, True):
+        with pytest.raises(ValueError, match="invalid_wall_time"):
+            verifier.measurements([fixture_measurement(value)])
+    measurement = fixture_measurement()
+    measurement["memory_after"]["peak_reserved_gib"] = 15.0
+    with pytest.raises(ValueError, match="invalid_gpu_memory_measurement"):
+        verifier.measurements([measurement])
 
 
 def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answers():

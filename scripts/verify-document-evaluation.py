@@ -7,6 +7,7 @@ import io
 import math
 from pathlib import Path
 import stat
+from statistics import median
 import sys
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
@@ -29,6 +30,47 @@ from pixelrag_ai.config import UPSTREAM_REVISION
 from pixelrag_ai.model_snapshot import model_pin
 
 ARCHIVE_LIMIT = 40 * 1024**2
+
+
+def nonnegative(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def duration(value: float) -> float:
+    require(nonnegative(value), "invalid_wall_time")
+    return value
+
+
+def latencies(values: list[float]) -> dict:
+    wall = sorted(duration(value) for value in values)
+    return {"observations": len(wall), "wall_seconds_total": math.fsum(wall), "wall_seconds_median": median(wall),
+            "wall_seconds_p95_nearest_rank": wall[math.ceil(0.95 * len(wall)) - 1]}
+
+
+def measurements(records: list[dict]) -> dict:
+    times = latencies([record["wall_seconds"] for record in records])
+    peak_allocated = peak_reserved = 0.0
+    for record in records:
+        for state in (record["memory_before"], record["memory_after"]):
+            total, free = state["total_gib"], state["free_gib"]
+            allocated, reserved = state["allocated_gib"], state["reserved_gib"]
+            peak_current, peak_cached = state["peak_allocated_gib"], state["peak_reserved_gib"]
+            require(all(nonnegative(value) for value in (total, free, allocated, reserved, peak_current, peak_cached))
+                    and 0 < total and free <= total and allocated <= reserved <= peak_cached <= total
+                    and allocated <= peak_current <= peak_cached, "invalid_gpu_memory_measurement")
+            peak_allocated = max(peak_allocated, peak_current)
+            peak_reserved = max(peak_reserved, peak_cached)
+    return {**times, "peak_allocated_gib": peak_allocated, "peak_reserved_gib": peak_reserved}
+
+
+def retrieval_measurements(report: dict) -> dict:
+    return {
+        "model_load": measurements([report["model_load"]]),
+        "part_rendering": latencies([part["render_wall_seconds"] for part in report["parts"]]),
+        "page_embeddings": measurements([item for part in report["parts"] for item in part["image_embeddings"]]),
+        "query_embeddings": measurements([query["query_embedding"] for query in report["queries"]]),
+        "faiss_search": latencies([query["faiss_wall_seconds"] for query in report["queries"]]),
+    }
 
 
 def read_archive(data: bytes, allowed: set[str]) -> dict[str, bytes]:
@@ -158,6 +200,8 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
                        "unanswerable_abstention": None if groups else bool(answer and answer["answer_status"] == "insufficient_evidence"),
                        "cited_original_pages": cited_pages, "factual_review": "pending"})
     return {"evaluated_cases": len(review), "structurally_valid": sum(row["contract_valid"] for row in review),
+            "performance": {"model_load": measurements([report["model_load"]]),
+                            "generation": measurements([row["generation"] for row in report["answers"]])},
             "human_grounding_review_complete": False, "rows": review}
 
 
@@ -184,6 +228,7 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
         require(run.get("retrieval_checkpoint_sha256") == sha(ranking_bytes), "retrieval_checkpoint_unverified")
     retrieval, rankings = verify_rankings(ranking_bytes, manifest, questions, members)
     score = score_retrieval(retrieval, manifest, questions, references)
+    score["performance"] = retrieval_measurements(retrieval)
     if retrieval_only:
         destination.mkdir(mode=0o700, parents=True, exist_ok=False)
         for name, payload in (("retrieval.zip", data), ("rankings.json", ranking_bytes)):

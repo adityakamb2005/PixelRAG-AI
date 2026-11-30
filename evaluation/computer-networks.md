@@ -78,6 +78,10 @@ float32 vectors and replays ranks and scores. It verifies every experimental
 citation against the images actually sent and creates a review grid for
 independent fact-level grading. Citation coverage measures page identity and
 evidence-group membership. It does not establish whether the answer is true.
+The private reports summarize measured wall times with the median and
+nearest-rank p95, plus maximum allocated and reserved GPU memory. Model loads,
+page embeddings, query embeddings, FAISS search, and generation keep their
+own timings. Baseline and reference-page generation retain separate summaries.
 
 If the review reports missing support at the generation evidence cutoff, run
 `run_document_oracle()` in a new cell in the same connected notebook. Upload only
