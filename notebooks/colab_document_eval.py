@@ -6,7 +6,9 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
 import io
+import json
 from pathlib import Path
+import re
 import shutil
 import sys
 from time import perf_counter
@@ -24,12 +26,14 @@ from document_corpus import (
 )
 from colab_retrieval import build_index, digest, render_pages, search, validate_pages
 from colab_t4 import (
-    CANDIDATE_DEPENDENCY_PROFILE, ColabFP16Embedder, checked, load_fp16, measured,
+    CANDIDATE_DEPENDENCY_PROFILE, ColabFP16Embedder, ProbeError, checked, load_fp16, measured,
     preflight, runtime_modules, verify_dependencies, verify_upstream,
 )
 from colab_vlm import MAX_NEW_TOKENS, MAX_PIXELS, pin, verify_vlm_snapshot
 from pixelrag_ai.config import Settings, UPSTREAM_REVISION
-from pixelrag_ai.model_snapshot import _root, _verify_file, _verify_file_set, model_pin, prepare_pinned_files, verify_snapshot
+from pixelrag_ai.model_snapshot import (
+    SnapshotError, _root, _verify_file, _verify_file_set, model_pin, prepare_pinned_files, verify_snapshot,
+)
 from pixelrag_ai.models import AnswerResponse
 from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
@@ -328,6 +332,22 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         "application_citations_verified": False, "answers": results})
 
 
+def safe_failure_code(error: Exception) -> str:
+    if isinstance(error, (ProbeError, SnapshotError)) and re.fullmatch(r"[a-z0-9_]{1,80}", str(error)):
+        return str(error)
+    if type(error) is ValueError and str(error) in {
+        "candidate_needs_13_5_gib_free_vram", "candidate_needs_12_gib_free_disk", "candidate_snapshot_identity_mismatch",
+        "generation_dependency_profile_mismatch", "generation_input_budget_exceeded", "retrieval_identity_mismatch",
+        "oracle_ranking_mismatch", "invalid_oracle_pages", "candidate_retrieved_sources_changed",
+        "retry_retrieved_sources_changed", "rendered_page_changed", "generation_image_checksum_mismatch",
+        "unsafe_evidence_directory", "invalid_evidence_path", "missing_or_unsafe_input",
+    }:
+        return str(error)
+    if type(error).__name__ == "OutOfMemoryError":
+        return "cuda_out_of_memory"
+    return "unexpected_child_failure"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("retrieve", "generate"))
@@ -351,8 +371,7 @@ def main() -> int:
                            candidate_4b=args.candidate_4b, download_candidate=args.download_candidate)
         return 0
     except Exception as error:
-        # Child diagnostics and notebook output stay free of document content.
-        print(f"Stopped during {args.stage} ({type(error).__name__}).", file=sys.stderr)
+        print(json.dumps({"code": safe_failure_code(error), "stage": args.stage}), flush=True)
         return 1
 
 

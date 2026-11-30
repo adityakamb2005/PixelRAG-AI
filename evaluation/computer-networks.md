@@ -45,8 +45,9 @@ with `colab_tools_unavailable` and exported only its stop receipt. Both ZIPs are
 preserved privately with their independent checksums.
 
 A later follow-up also stopped with `colab_tools_unavailable` before inspecting
-the original workspace. That code grouped the content directory and two native
-tools into one check, so the old receipts cannot distinguish the missing item.
+the original workspace. Both stopped runs created and packaged a directory
+under `/content`. The remaining checks were whether `git` and `nvidia-smi`
+were discoverable on `PATH`. The old receipts did not record which lookup failed.
 The corrected bootstrap records host conditions and probe method separately.
 Cached recovery checks CUDA from a child process using the isolated install.
 For a new run, `nvidia-smi` is optional when the runtime PyTorch probe can verify
@@ -201,6 +202,14 @@ or embedding run is needed. Both experiment archives arrive in one download, wit
 separate stop receipts if a stage fails. Import it with `--combined-baseline` and
 the same remaining verifier arguments. The held-out oracle case is diagnostic and
 does not enter the development retry or baseline score.
+
+Also pass `--candidate-4b` to run the [paired model trial](vlm-candidates.md)
+after the two 2B stages. Each stage writes its own archive before the next starts.
+If the 4B machine or memory checks fail, the combined ZIP retains any completed
+2B results, the 4B stop receipt, and any safe partial results. The importer
+checks each completed member independently and preserves stopped members without
+assigning an accuracy score. Keep the original runtime connected and save the
+reported ZIP before disconnecting.
 
 The [generation model comparison](vlm-candidates.md) defines a separate paired
 test that keeps the same development questions, images and prompt while changing

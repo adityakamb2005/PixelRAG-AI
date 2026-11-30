@@ -204,6 +204,7 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
     result = {**receipt, "status": "stopped", "mode": mode}
     try:
         if "failure_code" not in result:
+            result["last_stage"] = mode
             plan = workspace / "selection.json"
             with plan.open("x", encoding="utf-8") as stream:
                 json.dump(selection, stream)
@@ -221,61 +222,86 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
 
 
 def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
-                                candidate_manifest=None):
-    require(oracle_selection is None or candidate_manifest is None, "followup_modes_are_exclusive")
-    mode = "candidate_4b" if candidate_manifest is not None else "contract_retry"
+                                candidate_manifest=None, candidate_selection=None):
+    require((candidate_selection is None or candidate_manifest is not None and oracle_selection is not None)
+            and (candidate_manifest is None or oracle_selection is None or candidate_selection is not None),
+            "followup_selection_missing")
+    plans = {}
+    if oracle_selection is not None:
+        plans["oracle"] = oracle_selection
+    if candidate_manifest is None or candidate_selection is not None:
+        plans["contract_retry"] = selection
+    if candidate_manifest is not None:
+        plans["candidate_4b"] = candidate_selection if candidate_selection is not None else selection
     workspace = colab_workspace("pixelrag-document-followups-")
+    print(f"Private follow-up workspace: {workspace}", flush=True)
     diagnostics = {}
     files = colab_files(diagnostics)
     receipt = {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "production_pipeline_verified": False,
-               "semantic_correctness_verified": False, "runtime_diagnostics": diagnostics}
-    root = snapshot = retrieval = offline = retry_runner = None
+               "semantic_correctness_verified": False, "runtime_diagnostics": diagnostics,
+               "last_stage": "runtime_host"}
+    root = retrieval = env = offline = followup_runner = None
     try:
         print("Verifying the original checkpoint and cached experiment inputs", flush=True)
         runtime_host(diagnostics)
+        receipt["last_stage"] = "original_checkpoint"
         origin = document_workspace(resume)
         retrieval = document_checkpoint(origin)
         ranking_digest = sha((retrieval / "rankings.json").read_bytes())
-        require(ranking_digest == selection["ranking_sha256"]
-                and (oracle_selection is None or ranking_digest == oracle_selection["ranking_sha256"]),
+        require(all(ranking_digest == plan["ranking_sha256"] for plan in plans.values()),
                 "followup_rankings_changed")
         baseline = origin / "baseline" / "answers.json"
         require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
                 and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
                 and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
         receipt["baseline_answers_sha256"] = baseline_digest
+        receipt["last_stage"] = "private_bundle"
         root = unpack_document_bundle(origin / "upload.zip", workspace)
+        receipt["last_stage"] = "cached_dependencies"
         env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+        receipt["last_stage"] = "cuda_probe"
         receipt["hardware"] = hardware(workspace, diagnostics, env=env)
-        if candidate_manifest is None:
-            snapshot = model_snapshot(workspace, root, env, True, {})
-        else:
-            manifest = json.loads(candidate_manifest)
-            revision = manifest["revision"]
-            require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid_candidate_snapshot_revision")
-            with (root / "notebooks/vlm-candidate-qwen3-vl-4b.json").open("xb") as stream:
-                stream.write(candidate_manifest)
-            snapshot = CONTENT / "pixelrag-candidate-models" / revision
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
-        retry_runner = root / "notebooks" / "colab_document_contract_retry.py"
-        with retry_runner.open("xb") as stream:
+        followup_runner = root / "notebooks" / "colab_document_followup.py"
+        with followup_runner.open("xb") as stream:
             stream.write(runner_source)
     except Exception as error:
         receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
         print(f"Stopped ({receipt['failure_code']}). Private evidence will be packaged.", flush=True)
 
-    inputs = root / "inputs" if root is not None else None
-    if oracle_selection is not None:
-        oracle_runner = root / "notebooks/colab_document_eval.py" if root is not None else None
-        oracle = document_followup_step(workspace / "oracle", "oracle", oracle_runner, inputs, snapshot,
-                                        retrieval, offline, oracle_selection, receipt)
-    retry = document_followup_step(workspace / mode.replace("_", "-"), mode, retry_runner, inputs, snapshot,
-                                   retrieval, offline, selection, receipt)
-    if oracle_selection is None:
-        download_results(files, retry)
+    snapshot = None
+    baseline_receipt = {**receipt, "snapshot_diagnostics": {}}
+    if "failure_code" not in receipt and ("oracle" in plans or "contract_retry" in plans):
+        try:
+            baseline_receipt["last_stage"] = "baseline_snapshot"
+            snapshot = model_snapshot(workspace, root, env, True, baseline_receipt["snapshot_diagnostics"])
+        except Exception as error:
+            baseline_receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+    archives = {}
+    for mode, plan in plans.items():
+        stage_receipt = baseline_receipt
+        if mode == "candidate_4b":
+            stage_receipt = dict(receipt)
+            if "failure_code" not in receipt:
+                try:
+                    stage_receipt["last_stage"] = "candidate_manifest"
+                    manifest = json.loads(candidate_manifest)
+                    revision = manifest["revision"]
+                    require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid_candidate_snapshot_revision")
+                    with (root / "notebooks/vlm-candidate-qwen3-vl-4b.json").open("xb") as stream:
+                        stream.write(candidate_manifest)
+                    snapshot = CONTENT / "pixelrag-candidate-models" / revision
+                except Exception as error:
+                    stage_receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        name = mode.replace("_", "-")
+        archives[f"{name}.zip"] = document_followup_step(
+            workspace / name, mode, followup_runner, root / "inputs" if root is not None else None,
+            snapshot, retrieval, offline, plan, stage_receipt)
+    if len(archives) == 1:
+        archive_path = next(iter(archives.values()))
     else:
         archive_path = workspace / f"{workspace.name}-results.zip"
         with ZipFile(archive_path, "x") as archive:
-            archive.write(oracle, "oracle.zip")
-            archive.write(retry, "contract-retry.zip")
-        download_results(files, archive_path)
+            for name, result in archives.items():
+                archive.write(result, name)
+    download_results(files, archive_path)

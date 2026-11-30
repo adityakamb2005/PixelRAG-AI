@@ -11,6 +11,7 @@ import stat
 from statistics import median
 import sys
 from tempfile import TemporaryDirectory
+import time
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
@@ -351,12 +352,26 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     return result
 
 
+def publish_combined_import(verified: Path, destination: Path) -> None:
+    for delay in (0.05, 0.15, 0.45, 1.0, None):
+        require(not destination.exists() and not destination.is_symlink(), "followup_destination_exists")
+        try:
+            verified.rename(destination)
+            return
+        except PermissionError as error:
+            # Windows can deny a move temporarily while a freshly written file is in use.
+            if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+
+
 def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, destination: Path,
                                expected_bundle: str) -> dict:
-    modes = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
+    required = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
+    modes = {**required, "candidate-4b.zip": CANDIDATE_MODE}
     data = bounded(archive, ARCHIVE_LIMIT)
     members = read_archive(data, set(modes))
-    require(members.keys() == modes.keys(), "combined_followup_members_changed")
+    require(required.keys() <= members.keys(), "combined_followup_members_changed")
     questions = read_json(prepared / "questions.json")
     validate_questions(questions)
     allowed = {"run.json", "generation/answers.json", *(f"generation/{q['id']}.json" for q in questions)}
@@ -367,6 +382,8 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
         verified = staging / "verified"
         verified.mkdir(mode=0o700)
         for filename, mode in modes.items():
+            if filename not in members:
+                continue
             nested = members[filename]
             path = staging / filename
             path.write_bytes(nested)
@@ -386,8 +403,7 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
                 result["experiments"][mode] = {"status": "stopped", "failure_code": code, "archive_sha256": sha(nested)}
         (verified / "followups.zip").write_bytes(data)
         write_json(verified / "verification.json", result)
-        require(not destination.exists() and not destination.is_symlink(), "followup_destination_exists")
-        verified.rename(destination)
+        publish_combined_import(verified, destination)
     return result
 
 

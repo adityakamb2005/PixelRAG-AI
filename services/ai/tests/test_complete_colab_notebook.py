@@ -80,8 +80,8 @@ def test_hardware_uses_cuda_even_without_git_or_nvidia_smi(notebook, tmp_path, m
     monkeypatch.setattr(notebook["shutil"], "which", lambda *_, **__: None)
     observed = []
 
-    def torch_hardware(workspace, env, diagnostics):
-        observed.append(env)
+    def torch_hardware(workspace, env, diagnostics, *, candidate):
+        observed.append((env, candidate))
         return {"gpu": "Tesla T4", "capability": "7.5", "free_gpu_mib": 14900, "total_gpu_mib": 15360}
 
     monkeypatch.setitem(notebook, "torch_hardware", torch_hardware)
@@ -90,7 +90,7 @@ def test_hardware_uses_cuda_even_without_git_or_nvidia_smi(notebook, tmp_path, m
     assert notebook["hardware"](tmp_path, diagnostics, env=environment)["free_gpu_mib"] == 14900
     assert diagnostics["gpu_probe_method"] == ("cached_torch" if cached else "runtime_torch")
     assert diagnostics["git_available"] is False and diagnostics["nvidia_smi_available"] is False
-    assert observed[0].get("PYTHONPATH") == (environment["PYTHONPATH"] if cached else None)
+    assert observed[0][0].get("PYTHONPATH") == observed[0][1] == (environment["PYTHONPATH"] if cached else None)
     with pytest.raises(notebook["ValidationStopped"], match="colab_git_unavailable_for_install"):
         notebook["install"](tmp_path, tmp_path, {"PATH": "/bin"})
 
@@ -103,7 +103,7 @@ def test_failed_nvidia_smi_uses_torch_and_records_safe_failure(notebook, tmp_pat
         raise notebook["ValidationStopped"]("nvidia_smi_process_unavailable")
 
     monkeypatch.setitem(notebook, "nvidia_hardware", unavailable)
-    monkeypatch.setitem(notebook, "torch_hardware", lambda *_: {"gpu": "CPU"})
+    monkeypatch.setitem(notebook, "torch_hardware", lambda *_, **__: {"gpu": "CPU"})
     diagnostics = {}
     with pytest.raises(notebook["ValidationStopped"], match="requires_t4_gpu"):
         notebook["hardware"](tmp_path, diagnostics)
@@ -134,7 +134,11 @@ cuda = SimpleNamespace(is_available=lambda: {devices} > 0, device_count=lambda: 
     env = {**notebook["environment"](tmp_path), "PYTHONPATH": str(package)}
     diagnostics = {}
     if devices == 1:
-        assert notebook["torch_hardware"](tmp_path, env, diagnostics)["capability"] == "7.5"
+        assert notebook["torch_hardware"](tmp_path, env, diagnostics, candidate=str(package))["capability"] == "7.5"
+        different_workspace = tmp_path / "wrong-cache"
+        different_workspace.mkdir()
+        with pytest.raises(notebook["ValidationStopped"], match="hardware_probe_cached_torch_origin_mismatch"):
+            notebook["torch_hardware"](different_workspace, env, {}, candidate=str(different_workspace))
     else:
         code = "cuda_unavailable" if devices == 0 else "requires_one_t4_gpu"
         with pytest.raises(notebook["ValidationStopped"], match=f"hardware_probe_{code}"):

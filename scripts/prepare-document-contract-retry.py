@@ -19,23 +19,29 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
             oracle_selection: Path | None = None, workspace: str | None = None, candidate_4b: bool = False) -> dict:
     builder = runpy.run_path(str(ROOT / "scripts/prepare-document-colab.py"))
     verifier = runpy.run_path(str(ROOT / "scripts/verify-document-evaluation.py"))
-    require(not candidate_4b or oracle_selection is None, "followup_modes_are_exclusive")
+    combined = oracle_selection is not None
     receipt = read_json(bundle / "verification.json")
     source = bounded(bundle / "pixelrag-document-evaluation-input.zip", builder["MAX_BUNDLE"])
     require(sha(source) == receipt["bundle_sha256"], "original_retry_bundle_changed")
     retrieval, rankings, _, cases, answer_digest = verifier["followup_context"](
-        baseline, prepared, receipt["bundle_sha256"], mode="candidate_4b" if candidate_4b else "contract_retry")
+        baseline, prepared, receipt["bundle_sha256"], mode="candidate_4b" if candidate_4b and not combined else "contract_retry")
     parts = [part["id"] for part in retrieval["parts"]]
     driver = builder["notebook_cell"](source, receipt["members"], parts).removesuffix("run_document_baseline()\n")
     runner = subprocess.check_output(["git", "show", ":notebooks/colab_document_eval.py"], cwd=ROOT, timeout=15)
     require(0 < len(runner) <= builder["MAX_SOURCE"], "retry_runner_source_limit")
     compile(runner, "contract-retry-runner", "exec")
     candidate_manifest = None
+    candidate_plan = None
     if candidate_4b:
         candidate_manifest = subprocess.check_output(["git", "show", ":notebooks/vlm-candidate-qwen3-vl-4b.json"],
                                                      cwd=ROOT, timeout=15)
         _, expected_sha = verifier["candidate_pin"]()
         require(sha(candidate_manifest) == expected_sha, "candidate_pin_mismatch")
+        if combined:
+            _, candidate_rankings, _, candidate_cases, candidate_answers_sha = verifier["followup_context"](
+                baseline, prepared, receipt["bundle_sha256"], mode="candidate_4b")
+            require(candidate_rankings == rankings and candidate_answers_sha == answer_digest, "followup_baseline_changed")
+            candidate_plan = {"ranking_sha256": sha(rankings), "selection": candidate_cases}
     selection = {"ranking_sha256": sha(rankings), "selection": cases}
     oracle = None
     if oracle_selection is not None:
@@ -54,10 +60,9 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
             f"require(sha(runner_source) == {sha(runner)!r}, 'retry_runner_source_changed')\n"
             f"workspace_name = {workspace_input}\n"
             f"run_document_contract_retry(workspace_name, {selection!r}, {answer_digest!r}, runner_source, "
-            f"oracle_selection={oracle!r}, candidate_manifest={candidate_manifest!r})\n")
-    filename = "run-document-followups.py" if oracle is not None else "run-document-contract-retry.py"
-    if candidate_4b:
-        filename = "run-document-candidate-4b.py"
+            f"oracle_selection={oracle!r}, candidate_manifest={candidate_manifest!r}, candidate_selection={candidate_plan!r})\n")
+    filename = ("run-document-followups.py" if combined else
+                "run-document-candidate-4b.py" if candidate_4b else "run-document-contract-retry.py")
     compile(cell, filename, "exec")
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     with (destination / filename).open("x", encoding="utf-8", newline="\n") as stream:
@@ -70,6 +75,8 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
         result["held_out_cases_included_in_retries"] = result.pop("held_out_cases_included")
     if candidate_manifest is not None:
         result["candidate_model_manifest_sha256"] = sha(candidate_manifest)
+    if candidate_plan is not None:
+        result["candidate_cases"] = list(candidate_plan["selection"])
     write_json(destination / "verification.json", result)
     return result
 
@@ -90,7 +97,10 @@ def main() -> int:
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         print("Private contract retry preparation failed.", file=sys.stderr)
         return 1
-    if args.candidate_4b:
+    if args.candidate_4b and args.oracle_selection:
+        print(f"Prepared {len(result['oracle_cases'])} reference-page cases, {len(result['cases'])} retries, "
+              f"and {len(result['candidate_cases'])} paired candidate cases.")
+    elif args.candidate_4b:
         print(f"Prepared {len(result['cases'])} paired development cases for the 4B candidate.")
     else:
         print(f"Prepared {len(result['cases'])} development retries and {len(result.get('oracle_cases', []))} reference-page cases.")

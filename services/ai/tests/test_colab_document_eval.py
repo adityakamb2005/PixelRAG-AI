@@ -239,7 +239,8 @@ def test_vlm_snapshot_failure_still_packages_verified_rankings(tmp_path, monkeyp
         assert "generation/answers.json" not in result.namelist()
 
 
-def test_combined_followups_download_once_and_keep_independent_receipts(visual_source, tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_candidate", [False, True])
+def test_combined_followups_download_once_and_keep_independent_receipts(visual_source, tmp_path, monkeypatch, include_candidate):
     prepared, _, _ = visual_source
     cell = builder.notebook_cell(b"fixture", {}, ["part-01"])
     scope = {}
@@ -262,9 +263,14 @@ def test_combined_followups_download_once_and_keep_independent_receipts(visual_s
         if label == "oracle":
             assert "--oracle" in command
             raise scope["ValidationStopped"]("oracle_fixture_failure")
-        assert "--contract-retry" in command
         output = Path(command[command.index("--output") + 1])
         output.mkdir()
+        if label == "candidate_4b":
+            assert "--candidate-4b" in command and "--download-candidate" in command
+            assert Path(command[command.index("--snapshot") + 1]).name == "a" * 40
+            corpus.write_json(output / "q001.json", {"partial_fixture": True})
+            raise scope["ValidationStopped"]("candidate_4b_candidate_needs_13_5_gib_free_vram")
+        assert "--contract-retry" in command
         corpus.write_json(output / "answers.json", {"fixture": True})
 
     scope.update(CONTENT=tmp_path, hardware=lambda *_, **__: {}, runtime_host=lambda _: {},
@@ -272,9 +278,12 @@ def test_combined_followups_download_once_and_keep_independent_receipts(visual_s
                  unpack_document_bundle=unpack, document_dependencies=lambda *_, **kw: ({}, not kw["install_missing"]),
                  model_snapshot=lambda *_: tmp_path, run=run)
     selection = {"ranking_sha256": corpus.sha(b"frozen rankings"), "selection": {"q001": [1]}}
+    candidate = {"candidate_manifest": json.dumps({"revision": "a" * 40}).encode(),
+                 "candidate_selection": selection} if include_candidate else {}
     scope["run_document_contract_retry"](origin.name, selection, corpus.sha(b"frozen answers"), b"fixture runner",
-                                         oracle_selection=selection)
-    assert stages == ["oracle", "contract_retry"] and len(downloaded) == 1
+                                         oracle_selection=selection, **candidate)
+    assert stages == ["oracle", "contract_retry", *(["candidate_4b"] if include_candidate else [])]
+    assert len(downloaded) == 1
     bundle = corpus.sha(b"fixture")
 
     def import_retry(archive, _baseline, _prepared, destination, expected, *, mode):
@@ -290,9 +299,55 @@ def test_combined_followups_download_once_and_keep_independent_receipts(visual_s
     assert receipt["experiments"]["oracle"]["failure_code"] == "oracle_fixture_failure"
     assert receipt["experiments"]["contract_retry"]["status"] == "completed"
     assert (output / "oracle.zip").is_file() and (output / "followups.zip").is_file()
+    if include_candidate:
+        assert receipt["experiments"]["candidate_4b"]["status"] == "stopped"
+        assert receipt["experiments"]["candidate_4b"]["failure_code"] == "candidate_4b_candidate_needs_13_5_gib_free_vram"
+        with ZipFile(output / "candidate-4b.zip") as partial:
+            assert json.loads(partial.read("generation/q001.json")) == {"partial_fixture": True}
     with pytest.raises(ValueError, match="combined_followup_scope_mismatch"):
         verifier.verify_and_import_combined(Path(downloaded[0]), origin, prepared, tmp_path / "rejected", "0" * 64)
     assert not (tmp_path / "rejected").exists()
+
+
+@pytest.mark.parametrize(("failure", "code"), [
+    (ValueError("candidate_needs_13_5_gib_free_vram"), "candidate_needs_13_5_gib_free_vram"),
+    (runner.ProbeError("experiment_dependency_profile_mismatch"), "experiment_dependency_profile_mismatch"),
+    (ValueError("private document fixture text"), "unexpected_child_failure"),
+])
+def test_generation_cli_exports_only_safe_diagnostics(monkeypatch, capsys, failure, code):
+    monkeypatch.setattr(sys, "argv", ["runner", "generate", "--inputs", "unused", "--snapshot", "unused",
+                                     "--output", "unused", "--retrieval", "unused"])
+
+    def fail(*_, **__):
+        raise failure
+
+    monkeypatch.setattr(runner, "run_generation", fail)
+    assert runner.main() == 1
+    result = capsys.readouterr()
+    assert json.loads(result.out) == {"code": code, "stage": "generate"} and not result.err
+
+
+def test_combined_import_retries_windows_sharing_without_overwriting(tmp_path, monkeypatch):
+    verified, destination = tmp_path / "staged", tmp_path / "result"
+    verified.mkdir()
+    rename = type(verified).rename
+    calls = []
+
+    def busy_then_success(path, target):
+        calls.append(target)
+        if len(calls) < 3:
+            error = PermissionError("fixture")
+            error.winerror = 32
+            raise error
+        return rename(path, target)
+
+    monkeypatch.setattr(type(verified), "rename", busy_then_success)
+    monkeypatch.setattr(verifier.time, "sleep", lambda _: None)
+    verifier.publish_combined_import(verified, destination)
+    assert destination.is_dir() and len(calls) == 3
+    with pytest.raises(ValueError, match="followup_destination_exists"):
+        verifier.publish_combined_import(verified, destination)
+    assert len(calls) == 3
 
 
 def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
