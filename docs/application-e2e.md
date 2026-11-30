@@ -190,7 +190,9 @@ requires a genuine answer using the images the application actually retrieves.
    ```
 
    This performs authenticated multipart upload, durable indexing polling, canonical
-   page listing, conversation creation, questions and citation-source authorization.
+   page listing, original-PDF authorization, conversation creation, questions and
+   citation-source authorization. The evaluator rereads the conversation and checks
+   that persisted turns and citations match the responses returned when each turn finished.
    It creates real resources in that user's account and saves private reports under
    `.local/evaluation/results/`. Its automatic gate is separate from human review;
    `milestone_complete` intentionally stays false.

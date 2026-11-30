@@ -13,29 +13,49 @@ test('evaluation rejects false provenance and inconsistent human labels before a
   assert.throws(() => validateManifest({ ...manifest, questions: [{ ...manifest.questions[0], relevant_pages: [] }, manifest.questions[1]] }), /disagree/);
 });
 
-test('mock transport verifies evaluator flow only; never marks real milestone completed', async () => {
-  let questions = 0;
-  const fetchImpl = async (url, options) => {
+function fixtureTransport({ persisted = items => items, original = {}, nextCursor = null } = {}) {
+  const history = [];
+  return async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer test-token');
     const route = url.pathname;
     let body;
     if (route === '/v1/documents') body = { document: { id: 'doc', status: 'ready', page_count: 1 } };
-    else if (route === '/v1/documents/doc/pages') body = { items: [{ id: 'page', page_number: 1 }] };
-    else if (route === '/v1/conversations') body = { id: 'conversation' };
-    else if (route.endsWith('/messages')) {
-      const supported = questions++ === 0;
-      body = { assistant_message: { status: 'completed', answer_status: supported ? 'grounded' : 'insufficient_evidence', content: 'MOCK TEST ONLY', citations: supported ? [{ document_id: 'doc', page_id: 'page', page_number: 1, index_version: 'version' }] : [] } };
+    else if (route === '/v1/documents/doc/pages') body = { items: [{ id: 'page', document_id: 'doc', page_number: 1 }] };
+    else if (route === '/v1/documents/doc/content') body = { content_type: 'application/pdf', url: 'https://storage.invalid/original',
+      expires_at: new Date(Date.now() + 300000).toISOString(), ...original };
+    else if (route === '/v1/conversations') {
+      history.length = 0;
+      body = { id: 'conversation' };
+    } else if (route.endsWith('/messages') && options.method === 'POST') {
+      const supported = history.length === 0;
+      const base = { conversation_id: 'conversation', status: 'completed' };
+      const user = { ...base, id: `u${history.length}`, role: 'user', content: JSON.parse(options.body).content, citations: [] };
+      const answer = { ...base, id: `a${history.length}`, role: 'assistant',
+        answer_status: supported ? 'grounded' : 'insufficient_evidence', content: 'MOCK TEST ONLY',
+        citations: supported ? [{ document_id: 'doc', page_id: 'page', page_number: 1, index_version: 'version' }] : [] };
+      history.push(user, answer);
+      body = { user_message: user, assistant_message: answer };
+    } else if (route.endsWith('/messages') && options.method === 'GET') {
+      assert.equal(url.searchParams.get('limit'), '100');
+      const results = persisted(structuredClone(history));
+      if (nextCursor && !url.searchParams.has('cursor')) body = { items: results.slice(0, 2), next_cursor: nextCursor };
+      else body = { items: nextCursor ? results.slice(2) : results, next_cursor: null };
     } else if (route.endsWith('/image')) body = { content_type: 'image/png', url: 'https://storage.invalid/private', expires_at: new Date(Date.now() + 300000).toISOString() };
     else throw new Error('Unexpected mock request');
     return Response.json(body);
   };
+}
+
+test('mock transport verifies signed sources and persisted turns without marking a milestone complete', async () => {
+  const fetchImpl = fixtureTransport({ nextCursor: 'cursor/?# fixture' });
   const report = await runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf, fetchImpl });
   assert.equal(report.automatic_gate_pass, true);
   assert.equal(report.milestone_complete, false);
+  assert.equal(report.original_pdf_source_authorized, true);
+  assert.equal(report.persisted_history_verified, true);
   assert.ok(report.results.every(r => r.browser_page_navigation === 'pending'));
   assert.ok(!JSON.stringify(report).includes('test-token'));
   assert.ok(!JSON.stringify(report).includes('https://storage.invalid/private'));
-  questions = 0;
   const invalidExpiryFetch = async (url, options) => {
     const response = await fetchImpl(url, options);
     return url.pathname.endsWith('/image') ? Response.json({ ...await response.json(), expires_at: 'invalid-date' }) : response;
@@ -43,6 +63,21 @@ test('mock transport verifies evaluator flow only; never marks real milestone co
   const invalidReport = await runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf, fetchImpl: invalidExpiryFetch });
   assert.equal(invalidReport.results[0].source_membership_valid, false);
   assert.equal(invalidReport.automatic_gate_pass, false);
+});
+
+test('evaluator catches changed persisted citations and invalid original viewer authorization', async () => {
+  const run = options => runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf,
+    fetchImpl: fixtureTransport(options) });
+  const changed = await run({ persisted: history => {
+    history[1].citations[0].page_number = 2;
+    return history;
+  } });
+  assert.equal(changed.persisted_history_verified, false);
+  assert.equal(changed.automatic_gate_pass, false);
+  assert.equal(changed.results[0].source_membership_valid, true);
+  const invalid = await run({ original: { content_type: 'image/png' } });
+  assert.equal(invalid.original_pdf_source_authorized, false);
+  assert.equal(invalid.automatic_gate_pass, false);
 });
 
 test('evaluation refuses wrong PDF bytes and remote cleartext before API calls', async () => {

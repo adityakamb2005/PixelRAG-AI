@@ -1,6 +1,7 @@
 import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 export function validateManifest(manifest) {
@@ -25,6 +26,40 @@ export function validateManifest(manifest) {
   if (!manifest.questions.some(q => q.answerable) || !manifest.questions.some(q => !q.answerable))
     throw new Error('Include an answerable question and an unsupported question.');
   return manifest;
+}
+
+function validSignedAsset(asset, types) {
+  const expiry = Date.parse(asset?.expires_at);
+  if (!types.includes(asset?.content_type) || !Number.isFinite(expiry) || expiry <= Date.now()) return false;
+  try {
+    const url = new URL(asset.url);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+async function persistedMessages(request, conversationId, expectedCount) {
+  const history = new Map();
+  const seen = new Set();
+  let cursor = null;
+  // Each accepted request creates one user and one assistant message in a fresh conversation.
+  for (let page = 0; page <= Math.ceil(expectedCount / 100); page++) {
+    const query = new URLSearchParams({ limit: '100' });
+    if (cursor) query.set('cursor', cursor);
+    const result = await request(`/v1/conversations/${conversationId}/messages?${query}`);
+    if (!Array.isArray(result.items) || result.items.length > 100) return null;
+    for (const message of result.items) {
+      if (!message?.id || message.conversation_id !== conversationId || history.has(message.id)) return null;
+      history.set(message.id, message);
+    }
+    if (history.size > expectedCount) return null;
+    cursor = result.next_cursor;
+    if (cursor === null) return history.size === expectedCount ? history : null;
+    if (typeof cursor !== 'string' || !cursor || cursor.length > 2000 || seen.has(cursor) || !result.items.length) return null;
+    seen.add(cursor);
+  }
+  return null;
 }
 
 export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = fetch, pollMs = 2000, maxPolls = Number.POSITIVE_INFINITY, timeoutMs = 7_200_000, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
@@ -61,13 +96,25 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
   }
   const { items: pages } = await request(`/v1/documents/${document.id}/pages`);
   const pageMap = new Map(pages.map(p => [p.id, p]));
-  if (pages.length !== document.page_count) throw new Error('Incomplete canonical page mapping.');
+  if (pages.length !== document.page_count || pageMap.size !== pages.length ||
+      pages.length < 1 || pages.length > 100 ||
+      pages.some((page, index) => !page.id || page.document_id !== document.id || page.page_number !== index + 1))
+    throw new Error('Incomplete canonical page mapping.');
+  const originalSource = await request(`/v1/documents/${document.id}/content`);
+  const originalSourceAuthorized = validSignedAsset(originalSource, ['application/pdf']);
   const conversation = await request('/v1/conversations', { method: 'POST', body: { title: 'Handwritten AVL evaluation', document_ids: [document.id] } });
   const results = [];
+  const expectedMessages = new Map();
   for (const question of manifest.questions) {
     const turnStarted = Date.now();
-    const { assistant_message: answer } = await request(`/v1/conversations/${conversation.id}/messages`, { method: 'POST', key: randomUUID(), body: { content: question.query, top_k: 5 } });
-    if (answer.status !== 'completed') throw new Error('API did not return a completed answer.');
+    const { assistant_message: answer, user_message: user } = await request(`/v1/conversations/${conversation.id}/messages`, { method: 'POST', key: randomUUID(), body: { content: question.query, top_k: 5 } });
+    if (answer?.status !== 'completed' || answer.role !== 'assistant' || answer.conversation_id !== conversation.id ||
+        user?.status !== 'completed' || user.role !== 'user' || user.conversation_id !== conversation.id ||
+        user.content !== question.query || !answer.id || !user.id || answer.id === user.id ||
+        expectedMessages.has(answer.id) || expectedMessages.has(user.id))
+      throw new Error('API did not return a complete answer turn in the expected conversation.');
+    expectedMessages.set(user.id, user);
+    expectedMessages.set(answer.id, answer);
     const citations = answer.citations;
     let validSources = true;
     for (const citation of citations) {
@@ -77,8 +124,7 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
         continue;
       }
       const asset = await request(`/v1/documents/${document.id}/pages/${citation.page_id}/image`);
-      const expiry = Date.parse(asset.expires_at);
-      if (!['image/png', 'image/jpeg'].includes(asset.content_type) || !asset.url || !Number.isFinite(expiry) || expiry <= Date.now()) validSources = false;
+      if (!validSignedAsset(asset, ['image/png', 'image/jpeg'])) validSources = false;
     }
     const relevant = citations.some(c => question.relevant_pages.includes(c.page_number));
     const automaticPass = validSources && (question.answerable
@@ -88,9 +134,12 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
       answer, source_membership_valid: validSources, cited_relevant_page: relevant, automatic_pass: automaticPass, latency_ms: Date.now() - turnStarted,
       human_explanation_review: 'pending', browser_page_navigation: 'pending' });
   }
+  const history = await persistedMessages(request, conversation.id, expectedMessages.size);
+  const historyVerified = !!history && [...expectedMessages].every(([id, message]) => isDeepStrictEqual(history.get(id), message));
   return { run_id: randomUUID(), completed_at: new Date().toISOString(), fixture_id: manifest.fixture_id, pdf_sha256: manifest.sha256,
     document_id: document.id, conversation_id: conversation.id, elapsed_ms: Date.now() - started,
-    automatic_gate_pass: results.every(r => r.automatic_pass), milestone_complete: false,
+    original_pdf_source_authorized: originalSourceAuthorized, persisted_history_verified: historyVerified,
+    automatic_gate_pass: originalSourceAuthorized && historyVerified && results.every(r => r.automatic_pass), milestone_complete: false,
     limitations: ['Public responses expose cited pages, not raw retrieval ranks: no Recall@5 claim.', 'Human diagram explanation review and browser navigation still required.', 'Inspect AI index manifest separately for upstream/model/hardware provenance.'], results };
 }
 
