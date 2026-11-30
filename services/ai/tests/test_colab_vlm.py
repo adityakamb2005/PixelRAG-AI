@@ -251,7 +251,7 @@ def test_generation_snapshot_rejects_directory_links(minimal_snapshot, tmp_path)
         (minimal_snapshot / ".cache").symlink_to(external, target_is_directory=True)
     except OSError:
         pytest.skip("Creating directory symlinks is unavailable on this host")
-    with pytest.raises(ValueError, match="snapshot_.*unsafe"):
+    with pytest.raises(vlm.SnapshotError, match="^snapshot_unreviewed_entry$"):
         vlm.verify_vlm_snapshot(minimal_snapshot)
 
 
