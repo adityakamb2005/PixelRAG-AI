@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 import faiss
 import numpy as np
+import pymupdf
 import pytest
 
 from test_document_corpus import corpus, source
@@ -28,6 +29,7 @@ def load_tool(name):
 
 
 builder = load_tool("prepare-document-colab")
+followups = load_tool("prepare-document-contract-retry")
 verifier = load_tool("verify-document-evaluation")
 
 
@@ -99,6 +101,140 @@ def test_model_inputs_reject_reference_files_and_pdf_mutation(visual_source):
     pdf.write_bytes(pdf.read_bytes() + b"%changed")
     with pytest.raises(ValueError, match="subset_checksum_mismatch"):
         runner.read_inputs(directory)
+
+
+@pytest.fixture
+def restored_upload(source, visual_source):
+    prepared, manifest, _ = visual_source
+    with pymupdf.open(source) as pdf:
+        image = pdf[4].get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
+        pixels = image.tobytes("png")
+    entry = {"width": image.width, "height": image.height, "path": "pages/page-1.png", "sha256": corpus.sha(pixels)}
+    ranks = {"corpus": manifest, "parts": [{"id": "part-02", "pages": [{"image": entry}]}]}
+    rankings = json.dumps(ranks).encode()
+    selection = {"ranking_sha256": corpus.sha(rankings), "selection": {"q001": [5]}}
+    files = {name: name.encode() for name in builder.SOURCE_FILES}
+    lock = "services/ai/candidates/cu130-py313.lock"
+    files[lock] = (ROOT / lock).read_bytes()
+    source_zip = builder.zipped_bytes(files, 0)
+    original = builder.zipped_bytes({"source.zip": source_zip}, 0)
+    args = (source, prepared, ranks, rankings, [selection], original, corpus.sha(source_zip), builder.MAX_BUNDLE)
+    payloads = followups.restored_payloads(*args)
+    assert set(payloads) == {"source.zip", "inputs/corpus.json", "inputs/questions.json", "retrieval/rankings.json",
+                             "retrieval/part-02/pages/page-1.png"}
+    assert payloads["retrieval/part-02/pages/page-1.png"] == pixels
+    upload = builder.zipped_bytes(payloads, 0)
+    specification = {"sha256": corpus.sha(upload), "members": {name: corpus.sha(data) for name, data in payloads.items()}}
+    return upload, specification, selection, args, entry
+
+
+def test_restore_rejects_changed_source_evidence(restored_upload):
+    _, _, _, args, entry = restored_upload
+    with pytest.raises(ValueError, match="expanded_restore_bundle_size_limit"):
+        followups.restored_payloads(*args[:-1], 1)
+    entry["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="restore_original_page_image_mismatch"):
+        followups.restored_payloads(*args)
+
+
+@pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle"])
+def test_portable_followup_restores_missing_workspace_and_packages_results(
+        restored_upload, visual_source, tmp_path, monkeypatch, execution):
+    upload, specification, selection, args, image = restored_upload
+    prepared, manifest, _ = visual_source
+    cell = builder.notebook_cell(b"original upload", {}, ["part-01", "part-02"])
+    scope = {}
+    exec(compile(cell.strip().removesuffix("run_document_baseline()"), "portable-followup", "exec"), scope)
+    downloads, uploads, installs, stages = [], [], [], []
+    missing = "pixelrag-document-ab123_cd"
+    if execution == "invalid_checkpoint":
+        (tmp_path / missing).mkdir()
+
+    def pick(path):
+        uploads.append(path)
+        Path(path).write_bytes(upload)
+
+    def hardware_probe(*_args, **_kwargs):
+        if execution == "without_gpu":
+            raise scope["ValidationStopped"]("hardware_probe_cuda_unavailable")
+        return {"gpu": "Tesla T4"}
+
+    def install(workspace, root, env):
+        installs.append(workspace)
+        (workspace / "candidate").mkdir()
+        (workspace / "upstream").mkdir()
+        return scope["candidate_environment"](env, root, workspace)
+
+    def run(work, label, command, env, _timeout):
+        stages.append(label)
+        assert env["HF_HUB_OFFLINE"] == "1"
+        if label == "locked_preflight":
+            assert command[-3:] == ["--dependency-profile", scope["PROFILE"], "--preflight"]
+            report = work / "locked_preflight.stdout"
+            corpus.write_json(report, {"dependency_profile": {"id": scope["PROFILE"], "lock_sha256": scope["LOCK_SHA"]},
+                                       "selected_dtype": "float16"})
+            return report
+        assert "--restored-evidence" in command and not any(flag == "index" for flag in command)
+        inputs = Path(command[command.index("--inputs") + 1])
+        assert runner.read_inputs(inputs, restored_evidence=True)[0] == manifest
+        with pytest.raises(ValueError, match="unexpected_corpus_input_members"):
+            runner.read_inputs(inputs)
+        retrieval = Path(command[command.index("--retrieval") + 1])
+        assert (retrieval / "rankings.json").read_bytes() == args[3]
+        assert runner.evidence_view(manifest, 5, image, retrieval)[0]["local_page"] == 1
+        output = Path(command[command.index("--output") + 1])
+        output.mkdir()
+        corpus.write_json(output / "q001.json", {"synthetic_fixture": True})
+        if label == "contract_retry" and execution == "interrupted":
+            raise KeyboardInterrupt
+        corpus.write_json(output / "answers.json", {"synthetic_fixture": True})
+
+    monkeypatch.setitem(sys.modules, "google.colab", SimpleNamespace(files=SimpleNamespace(
+        upload_file=pick, download=downloads.append,
+    )))
+    scope.update(CONTENT=tmp_path, runtime_host=lambda _: {}, hardware=hardware_probe, install=install, run=run,
+                 model_snapshot=lambda *_: tmp_path / "fixture-model")
+
+    def execute():
+        scope["run_document_contract_retry"](
+            missing, selection, "a" * 64, b"fixture runner", oracle_selection=selection, candidate_selection=selection,
+            candidate_manifest=json.dumps({"revision": "b" * 40}).encode(),
+            restored=None if execution == "no_bundle" else specification)
+
+    execute()
+    if execution in ("fresh", "invalid_checkpoint"):
+        execute()
+        complete = ["locked_preflight", "oracle", "contract_retry", "candidate_4b"]
+        assert len(uploads) == len(installs) == 1 and stages == complete * 2
+    elif execution == "interrupted":
+        assert len(uploads) == len(installs) == 1 and stages == ["locked_preflight", "oracle", "contract_retry"]
+    else:
+        assert uploads == installs == stages == []
+    with ZipFile(downloads[-1]) as result:
+        assert set(result.namelist()) == {"oracle.zip", "contract-retry.zip", "candidate-4b.zip"}
+        for filename in result.namelist():
+            with ZipFile(io.BytesIO(result.read(filename))) as stage:
+                receipt = json.loads(stage.read("run.json"))
+                mode = filename[:-4].replace("-", "_")
+                if execution in ("fresh", "invalid_checkpoint"):
+                    assert receipt["status"] == "completed"
+                    assert receipt["restoration_bundle_sha256"] == specification["sha256"]
+                    assert receipt["reused_restored_upload"] is receipt["reused_dependency_cache"] is True
+                elif execution == "interrupted":
+                    if mode == "oracle":
+                        assert receipt["status"] == "completed"
+                    else:
+                        assert receipt["failure_code"] == "interrupted"
+                        assert ("generation/q001.json" in stage.namelist()) is (mode == "contract_retry")
+                else:
+                    expected = ("hardware_probe_cuda_unavailable" if execution == "without_gpu"
+                                else "document_resume_workspace_missing_or_invalid")
+                    assert stage.namelist() == ["run.json"] and receipt["failure_code"] == expected
+    if execution in ("fresh", "interrupted"):
+        with pytest.raises(ValueError, match="restored_followup_bundle_mismatch"):
+            verifier.verify_and_import_combined(Path(downloads[-1]), tmp_path, prepared, tmp_path / "rejected",
+                                                corpus.sha(b"original upload"))
+        assert not (tmp_path / "rejected").exists()
 
 
 def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monkeypatch):
@@ -286,10 +422,10 @@ def test_combined_followups_download_once_and_keep_independent_receipts(visual_s
     assert len(downloaded) == 1
     bundle = corpus.sha(b"fixture")
 
-    def import_retry(archive, _baseline, _prepared, destination, expected, *, mode):
+    def import_retry(archive, _baseline, _prepared, destination, expected, *, mode, expected_restoration):
         with ZipFile(archive) as z:
             assert json.loads(z.read("run.json"))["status"] == "completed"
-        assert expected == bundle and mode == "contract_retry"
+        assert expected == bundle and mode == "contract_retry" and expected_restoration is None
         destination.mkdir()
         return {"contract_retry_cases": 1}
 

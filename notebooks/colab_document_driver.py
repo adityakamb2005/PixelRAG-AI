@@ -1,17 +1,20 @@
 """Source of the private Colab cell assembled by prepare-document-colab.py."""
 
 
-def unpack_document_bundle(uploaded, workspace):
+def unpack_document_bundle(uploaded, workspace, *, restored=None):
     require(uploaded.is_file() and not uploaded.is_symlink() and 0 < uploaded.stat().st_size <= MAX_BUNDLE,
             "private_bundle_missing_or_oversized")
     data = uploaded.read_bytes()
-    require(sha(data) == DOCUMENT_BUNDLE_SHA, "private_bundle_sha_mismatch")
-    entries = archive_members(data, MAX_BUNDLE, len(DOCUMENT_MEMBER_SHAS))
-    require(set(entries) == set(DOCUMENT_MEMBER_SHAS) and all(
-        sha(payload) == DOCUMENT_MEMBER_SHAS[name] for name, payload in entries.items()
+    expected = DOCUMENT_BUNDLE_SHA if restored is None else restored["sha256"]
+    members = DOCUMENT_MEMBER_SHAS if restored is None else restored["members"]
+    require(sha(data) == expected, "private_bundle_sha_mismatch")
+    entries = archive_members(data, MAX_BUNDLE, len(members))
+    require(set(entries) == set(members) and all(
+        sha(payload) == members[name] for name, payload in entries.items()
     ), "private_bundle_members_mismatch")
     source = archive_members(entries.pop("source.zip"), MAX_SOURCE, len(DOCUMENT_SOURCE_FILES))
     require(set(source) == set(DOCUMENT_SOURCE_FILES) and sha(source[LOCK]) == LOCK_SHA, "source_or_lock_mismatch")
+    require(not set(source).intersection(entries), "private_bundle_source_overlap")
     root = workspace / "source"
     root.mkdir(mode=0o700)
     for name, payload in {**source, **entries}.items():
@@ -202,6 +205,7 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
     workspace.mkdir(mode=0o700)
     output = workspace / "generation"
     result = {**receipt, "status": "stopped", "mode": mode}
+    interrupted = False
     try:
         if "failure_code" not in result:
             result["last_stage"] = mode
@@ -211,18 +215,27 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
             print(f"Generating {len(selection['selection'])} cases ({mode})", flush=True)
             flag = {"oracle": "--oracle", "contract_retry": "--contract-retry", "candidate_4b": "--candidate-4b"}[mode]
             extra = ["--download-candidate"] if mode == "candidate_4b" else []
+            if receipt.get("input_mode") == "restored_bundle":
+                extra.append("--restored-evidence")
             run(workspace, mode, [sys.executable, str(runner), "generate", "--inputs", str(inputs),
                                   "--snapshot", str(snapshot), "--retrieval", str(retrieval),
                                   flag, str(plan), "--output", str(output), *extra], offline, 1800)
             result["status"] = "completed"
-    except Exception as error:
-        result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+    except (Exception, KeyboardInterrupt) as error:
+        interrupted = isinstance(error, KeyboardInterrupt)
+        result["failure_code"] = followup_failure(error)
         print(f"Stopped {mode} ({result['failure_code']})", flush=True)
-    return document_package(workspace, result, None, output, oracle=True)
+    return document_package(workspace, result, None, output, oracle=True), interrupted
+
+
+def followup_failure(error):
+    if isinstance(error, KeyboardInterrupt):
+        return "interrupted"
+    return str(error) if isinstance(error, ValidationStopped) else type(error).__name__
 
 
 def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
-                                candidate_manifest=None, candidate_selection=None):
+                                candidate_manifest=None, candidate_selection=None, restored=None):
     require((candidate_selection is None or candidate_manifest is not None and oracle_selection is not None)
             and (candidate_manifest is None or oracle_selection is None or candidate_selection is not None),
             "followup_selection_missing")
@@ -245,28 +258,71 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         print("Verifying the original checkpoint and cached experiment inputs", flush=True)
         runtime_host(diagnostics)
         receipt["last_stage"] = "original_checkpoint"
-        origin = document_workspace(resume)
-        retrieval = document_checkpoint(origin)
-        ranking_digest = sha((retrieval / "rankings.json").read_bytes())
+        try:
+            origin = document_workspace(resume)
+            retrieval = document_checkpoint(origin)
+            baseline = origin / "baseline" / "answers.json"
+            require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
+                    and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
+                    and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
+        except (ValidationStopped, OSError, ValueError, KeyError, TypeError) as error:
+            if restored is None:
+                raise
+            receipt["cached_checkpoint_unavailable"] = followup_failure(error)
+            origin = None
+        fresh = origin is None
+        receipt["input_mode"] = "restored_bundle" if fresh else "cached_workspace"
+        if fresh:
+            receipt["last_stage"] = "fresh_hardware"
+            receipt["hardware"] = hardware(workspace, diagnostics)
+            receipt["last_stage"] = "restore_upload"
+            cached = globals().get("DOCUMENT_RESTORED_WORKSPACE")
+            reuse = (isinstance(cached, Path) and cached.parent == CONTENT
+                     and cached.is_dir() and not cached.is_symlink())
+            origin = cached if reuse else workspace
+            uploaded = origin / "upload.zip"
+            if reuse:
+                print("Reusing the saved private upload in this notebook runtime.", flush=True)
+            else:
+                require(callable(getattr(files, "upload_file", None)), "colab_upload_bridge_unavailable")
+                print("Choose the verified private follow-up input ZIP.", flush=True)
+                files.upload_file(str(uploaded))
+            root = unpack_document_bundle(uploaded, workspace, restored=restored)
+            receipt["restoration_bundle_sha256"] = restored["sha256"]
+            receipt["reused_restored_upload"] = reuse
+            retrieval = root / "retrieval"
+        ranking_file = retrieval / "rankings.json"
+        require(ranking_file.is_file() and not ranking_file.is_symlink() and 0 < ranking_file.stat().st_size <= 2_000_000,
+                "followup_rankings_missing")
+        ranking_digest = sha(ranking_file.read_bytes())
         require(all(ranking_digest == plan["ranking_sha256"] for plan in plans.values()),
                 "followup_rankings_changed")
-        baseline = origin / "baseline" / "answers.json"
-        require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
-                and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
-                and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
         receipt["baseline_answers_sha256"] = baseline_digest
-        receipt["last_stage"] = "private_bundle"
-        root = unpack_document_bundle(origin / "upload.zip", workspace)
+        if not fresh:
+            receipt["last_stage"] = "private_bundle"
+            root = unpack_document_bundle(origin / "upload.zip", workspace)
         receipt["last_stage"] = "cached_dependencies"
-        env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+        env, receipt["reused_dependency_cache"] = document_dependencies(
+            workspace, root, origin, install_missing=restored is not None)
+        if fresh and not reuse:
+            globals()["DOCUMENT_RESTORED_WORKSPACE"] = workspace
         receipt["last_stage"] = "cuda_probe"
-        receipt["hardware"] = hardware(workspace, diagnostics, env=env)
+        probe_dir = workspace / "candidate-preflight"
+        probe_dir.mkdir(mode=0o700)
+        receipt["hardware"] = hardware(probe_dir, diagnostics, env=env)
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        if restored is not None:
+            receipt["last_stage"] = "locked_candidate_preflight"
+            result = stdout_receipt(run(probe_dir, "locked_preflight", [sys.executable, str(root / "notebooks/colab_t4.py"),
+                                    "--dependency-profile", PROFILE, "--preflight"], offline, 150), diagnostics)
+            require(result["dependency_profile"] == {"id": PROFILE, "lock_sha256": LOCK_SHA}
+                    and result["selected_dtype"] == "float16", "candidate_preflight_receipt_mismatch")
+            receipt["locked_preflight"] = result
         followup_runner = root / "notebooks" / "colab_document_followup.py"
         with followup_runner.open("xb") as stream:
             stream.write(runner_source)
-    except Exception as error:
-        receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+    except (Exception, KeyboardInterrupt) as error:
+        receipt["failure_code"] = followup_failure(error)
         print(f"Stopped ({receipt['failure_code']}). Private evidence will be packaged.", flush=True)
 
     snapshot = None
@@ -275,8 +331,10 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         try:
             baseline_receipt["last_stage"] = "baseline_snapshot"
             snapshot = model_snapshot(workspace, root, env, True, baseline_receipt["snapshot_diagnostics"])
-        except Exception as error:
-            baseline_receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        except (Exception, KeyboardInterrupt) as error:
+            baseline_receipt["failure_code"] = followup_failure(error)
+            if isinstance(error, KeyboardInterrupt):
+                receipt["failure_code"] = "interrupted"
     archives = {}
     for mode, plan in plans.items():
         stage_receipt = baseline_receipt
@@ -291,12 +349,14 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
                     with (root / "notebooks/vlm-candidate-qwen3-vl-4b.json").open("xb") as stream:
                         stream.write(candidate_manifest)
                     snapshot = CONTENT / "pixelrag-candidate-models" / revision
-                except Exception as error:
-                    stage_receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+                except (Exception, KeyboardInterrupt) as error:
+                    stage_receipt["failure_code"] = followup_failure(error)
         name = mode.replace("_", "-")
-        archives[f"{name}.zip"] = document_followup_step(
+        archives[f"{name}.zip"], interrupted = document_followup_step(
             workspace / name, mode, followup_runner, root / "inputs" if root is not None else None,
             snapshot, retrieval, offline, plan, stage_receipt)
+        if interrupted:
+            receipt["failure_code"] = baseline_receipt["failure_code"] = "interrupted"
     if len(archives) == 1:
         archive_path = next(iter(archives.values()))
     else:

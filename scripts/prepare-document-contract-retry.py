@@ -1,25 +1,66 @@
-"""Prepare one private, same-runtime retry for rejected development answers."""
+"""Prepare private Colab follow-ups from a verified visual retrieval baseline."""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import io
+import math
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evaluation"))
-from document_corpus import bounded, read_json, require, sha, write_json
+from document_corpus import MAX_PDF_BYTES, bounded, page_map, read_json, require, sha, write_json
+
+
+def restored_payloads(pdf: Path, prepared: Path, ranks: dict, rank_bytes: bytes,
+                      plans: list[dict], source: bytes, source_sha: str, limit: int) -> dict[str, bytes]:
+    manifest = ranks["corpus"]
+    mapping = page_map(manifest)
+    selected = sorted({page for plan in plans for pages in plan["selection"].values() for page in pages})
+    raw_pdf = bounded(pdf, MAX_PDF_BYTES)
+    require(sha(raw_pdf) == manifest["original_sha256"], "restore_original_pdf_mismatch")
+    with ZipFile(io.BytesIO(source)) as original:
+        source_zip = original.read("source.zip")
+    require(sha(source_zip) == source_sha, "restore_source_zip_mismatch")
+    payloads = {"source.zip": source_zip, "inputs/corpus.json": bounded(prepared / "corpus.json", 2_000_000),
+                "inputs/questions.json": bounded(prepared / "questions.json", 2_000_000),
+                "retrieval/rankings.json": rank_bytes}
+    size = sum(map(len, payloads.values()))
+    require(size <= limit, "expanded_restore_bundle_size_limit")
+    parts = {part["id"]: part["pages"] for part in ranks["parts"]}
+    with pymupdf.open(stream=raw_pdf, filetype="pdf") as doc:
+        require(not doc.needs_pass and len(doc) == manifest["page_count"], "restore_original_pdf_pages_mismatch")
+        for original_page in selected:
+            identity, local_page = mapping[original_page]
+            expected = parts[identity][local_page - 1]["image"]
+            page = doc[original_page - 1]
+            dimensions = tuple(math.ceil(size * 200 / 72) for size in (page.rect.width, page.rect.height))
+            require(0 < dimensions[0] * dimensions[1] <= 25_000_000, "restore_page_pixel_limit")
+            image = page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
+            data = image.tobytes("png")
+            require((image.width, image.height) == (expected["width"], expected["height"])
+                    and sha(data) == expected["sha256"], "restore_original_page_image_mismatch")
+            size += len(data)
+            require(size <= limit, "expanded_restore_bundle_size_limit")
+            payloads[f"retrieval/{identity}/pages/page-{local_page}.png"] = data
+    return payloads
 
 
 def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
-            oracle_selection: Path | None = None, workspace: str | None = None, candidate_4b: bool = False) -> dict:
+            oracle_selection: Path | None = None, workspace: str | None = None, candidate_4b: bool = False,
+            portable_pdf: Path | None = None) -> dict:
     builder = runpy.run_path(str(ROOT / "scripts/prepare-document-colab.py"))
     verifier = runpy.run_path(str(ROOT / "scripts/verify-document-evaluation.py"))
     combined = oracle_selection is not None
+    require(portable_pdf is None or (combined and candidate_4b), "restoration_requires_all_followups")
     receipt = read_json(bundle / "verification.json")
     source = bounded(bundle / "pixelrag-document-evaluation-input.zip", builder["MAX_BUNDLE"])
     require(sha(source) == receipt["bundle_sha256"], "original_retry_bundle_changed")
@@ -53,14 +94,22 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
     if workspace is not None:
         require(re.fullmatch(r"pixelrag-document-[a-z0-9_]{8}", workspace) is not None,
                 "invalid_followup_workspace")
+    restoration = restoration_zip = None
+    if portable_pdf is not None:
+        payloads = restored_payloads(portable_pdf, prepared, retrieval, rankings, [oracle, selection, candidate_plan],
+                                     source, receipt["members"]["source.zip"], builder["MAX_BUNDLE"])
+        restoration_zip = builder["zipped_bytes"](payloads, ZIP_DEFLATED)
+        require(len(restoration_zip) <= builder["MAX_BUNDLE"], "restore_bundle_size_limit")
+        restoration = {"sha256": sha(restoration_zip), "members": {name: sha(data) for name, data in payloads.items()}}
     encoded = base64.b64encode(runner).decode("ascii")
-    workspace_input = repr(workspace) if workspace else "input('Original private run workspace: ').strip()"
+    workspace_input = repr(workspace or "") if workspace or restoration else "input('Original private run workspace: ').strip()"
     cell = (f"{driver}\n\nimport base64\n"
             f"runner_source = base64.b64decode({encoded!r}, validate=True)\n"
             f"require(sha(runner_source) == {sha(runner)!r}, 'retry_runner_source_changed')\n"
             f"workspace_name = {workspace_input}\n"
             f"run_document_contract_retry(workspace_name, {selection!r}, {answer_digest!r}, runner_source, "
-            f"oracle_selection={oracle!r}, candidate_manifest={candidate_manifest!r}, candidate_selection={candidate_plan!r})\n")
+            f"oracle_selection={oracle!r}, candidate_manifest={candidate_manifest!r}, candidate_selection={candidate_plan!r}, "
+            f"restored={restoration!r})\n")
     filename = ("run-document-followups.py" if combined else
                 "run-document-candidate-4b.py" if candidate_4b else "run-document-contract-retry.py")
     compile(cell, filename, "exec")
@@ -77,6 +126,27 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
         result["candidate_model_manifest_sha256"] = sha(candidate_manifest)
     if candidate_plan is not None:
         result["candidate_cases"] = list(candidate_plan["selection"])
+    if restoration is not None:
+        with (destination / "pixelrag-document-followups-input.zip").open("xb") as stream:
+            stream.write(restoration_zip)
+        write_json(destination / "pixelrag_document_followups.ipynb", {
+            "nbformat": 4, "nbformat_minor": 5,
+            "metadata": {"accelerator": "GPU", "colab": {"gpuType": "T4", "provenance": []},
+                         "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
+            "cells": [
+                {"id": "instructions", "cell_type": "markdown", "metadata": {}, "source": [
+                    "# PixelRAG private follow-up experiments\n",
+                    "Select a free T4 runtime and run the code cell below. If the saved workspace is unavailable, "
+                    "choose `pixelrag-document-followups-input.zip` when prompted. Keep the result ZIP private.\n",
+                ]},
+                {"id": "followups", "cell_type": "code", "metadata": {}, "outputs": [], "execution_count": None,
+                 "source": cell.splitlines(keepends=True)},
+            ],
+        })
+        result["restoration_bundle_sha256"] = restoration["sha256"]
+        result["restoration_members"] = restoration["members"]
+        result["restored_source_images"] = len(payloads) - 4
+        result["reference_answers_included"] = False
     write_json(destination / "verification.json", result)
     return result
 
@@ -88,12 +158,14 @@ def main() -> int:
     parser.add_argument("--oracle-selection", type=Path, help="Include the verified reference-page run in the same cell")
     parser.add_argument("--workspace", help="Pin a known existing Colab workspace to avoid a prompt")
     parser.add_argument("--candidate-4b", action="store_true", help="Prepare a separate 4B comparison on development cases")
+    parser.add_argument("--portable-pdf", type=Path, help="Verified original PDF for a one-upload fresh-runtime notebook")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/colab").resolve()), "private_followup_destination_required")
         result = prepare(args.bundle, args.baseline, args.prepared, destination,
-                         oracle_selection=args.oracle_selection, workspace=args.workspace, candidate_4b=args.candidate_4b)
+                         oracle_selection=args.oracle_selection, workspace=args.workspace, candidate_4b=args.candidate_4b,
+                         portable_pdf=args.portable_pdf)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         print("Private contract retry preparation failed.", file=sys.stderr)
         return 1

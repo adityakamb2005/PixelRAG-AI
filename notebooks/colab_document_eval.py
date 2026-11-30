@@ -78,17 +78,20 @@ class PartIndex:
     index: faiss.IndexFlatIP
 
 
-def read_inputs(directory: Path) -> tuple[dict, list[dict]]:
+def read_inputs(directory: Path, *, restored_evidence: bool = False) -> tuple[dict, list[dict]]:
     require(directory.is_dir() and not directory.is_symlink(), "unsafe_input_directory")
     manifest = read_json(directory / "corpus.json")
     page_map(manifest)
     questions = read_json(directory / "questions.json")
     validate_questions(questions)
-    expected = {"corpus.json", "questions.json", *(part["filename"] for part in manifest["parts"])}
+    expected = {"corpus.json", "questions.json"}
+    if not restored_evidence:
+        expected.update(part["filename"] for part in manifest["parts"])
     require({path.name for path in directory.iterdir()} == expected, "unexpected_corpus_input_members")
-    for part in manifest["parts"]:
-        data = bounded(directory / part["filename"], MAX_PDF_BYTES)
-        require(data.startswith(b"%PDF-") and sha(data) == part["sha256"], "subset_checksum_mismatch")
+    if not restored_evidence:
+        for part in manifest["parts"]:
+            data = bounded(directory / part["filename"], MAX_PDF_BYTES)
+            require(data.startswith(b"%PDF-") and sha(data) == part["sha256"], "subset_checksum_mismatch")
     return manifest, questions
 
 
@@ -254,10 +257,12 @@ def generate(torch, model, processor, question: str, evidence: list[tuple[dict, 
 
 def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None, *,
                    contract_retry: Path | None = None, candidate_4b: Path | None = None,
-                   download_candidate: bool = False) -> None:
+                   download_candidate: bool = False, restored_evidence: bool = False) -> None:
     require(sum(mode is not None for mode in (oracle, contract_retry, candidate_4b)) <= 1, "generation_modes_are_exclusive")
     require(not download_candidate or candidate_4b is not None, "candidate_download_needs_comparison")
-    manifest, questions = read_inputs(inputs)
+    require(not restored_evidence or any(mode is not None for mode in (oracle, contract_retry, candidate_4b)),
+            "restored_evidence_requires_followup")
+    manifest, questions = read_inputs(inputs, restored_evidence=restored_evidence)
     ranking_bytes = bounded(retrieval / "rankings.json", 2_000_000)
     ranking_report = parse_json(ranking_bytes)
     rankings = validated_rankings(ranking_report, manifest, questions)
@@ -359,16 +364,18 @@ def main() -> int:
     mode.add_argument("--contract-retry", type=Path)
     mode.add_argument("--candidate-4b", type=Path)
     parser.add_argument("--download-candidate", action="store_true")
+    parser.add_argument("--restored-evidence", action="store_true")
     args = parser.parse_args()
     try:
         if args.stage == "retrieve":
             require(all(value is None for value in (args.oracle, args.contract_retry, args.candidate_4b, args.retrieval))
-                    and not args.download_candidate, "retrieval_rejects_labels")
+                    and not args.download_candidate and not args.restored_evidence, "retrieval_rejects_labels")
             run_retrieval(args.inputs, args.snapshot, args.output)
         else:
             require(args.retrieval is not None, "retrieval_artifacts_required")
             run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle, contract_retry=args.contract_retry,
-                           candidate_4b=args.candidate_4b, download_candidate=args.download_candidate)
+                           candidate_4b=args.candidate_4b, download_candidate=args.download_candidate,
+                           restored_evidence=args.restored_evidence)
         return 0
     except Exception as error:
         print(json.dumps({"code": safe_failure_code(error), "stage": args.stage}), flush=True)

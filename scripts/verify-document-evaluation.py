@@ -313,8 +313,22 @@ def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mo
     return retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha
 
 
+def followup_restoration(run: dict, expected: str | None) -> dict:
+    mode = run.get("input_mode")
+    digest = run.get("restoration_bundle_sha256")
+    require(mode in (None, "cached_workspace", "restored_bundle"), "invalid_followup_input_mode")
+    if mode != "restored_bundle":
+        require(digest is None, "restored_followup_bundle_mismatch")
+        return {}
+    if digest is None and run["status"] == "stopped":
+        return {"input_mode": mode}
+    require(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected)
+            and digest == expected, "restored_followup_bundle_mismatch")
+    return {"input_mode": mode, "restoration_bundle_sha256": digest}
+
+
 def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, destination: Path,
-                               expected_bundle: str, *, mode: str) -> dict:
+                               expected_bundle: str, *, mode: str, expected_restoration: str | None = None) -> dict:
     retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha = followup_context(
         baseline, prepared, expected_bundle, mode=mode)
     references = parse_json(reference_bytes)
@@ -325,6 +339,7 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode and run["status"] == "completed"
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
             "followup_archive_lineage_mismatch")
+    restoration = followup_restoration(run, expected_restoration)
     if mode in ("contract_retry", CANDIDATE_MODE):
         require(run.get("baseline_answers_sha256") == baseline_answer_sha, "retry_baseline_answers_changed")
     answer_bytes = members["generation/answers.json"]
@@ -347,7 +362,7 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     write_json(destination / "grounding-review.private.json", review)
     write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
     result = {"archive_sha256": sha(data), "baseline_rankings_sha256": rank_hash,
-              f"{mode}_cases": len(selections), "semantic_correctness_verified": False}
+              f"{mode}_cases": len(selections), "semantic_correctness_verified": False, **restoration}
     write_json(destination / "verification.json", result)
     return result
 
@@ -366,7 +381,7 @@ def publish_combined_import(verified: Path, destination: Path) -> None:
 
 
 def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, destination: Path,
-                               expected_bundle: str) -> dict:
+                               expected_bundle: str, *, expected_restoration: str | None = None) -> dict:
     required = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
     modes = {**required, "candidate-4b.zip": CANDIDATE_MODE}
     data = bounded(archive, ARCHIVE_LIMIT)
@@ -392,15 +407,18 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
             require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
                     and run["semantic_correctness_verified"] is False and run["production_pipeline_verified"] is False,
                     "combined_followup_scope_mismatch")
+            restoration = followup_restoration(run, expected_restoration)
             if run["status"] == "completed":
-                imported = verify_and_import_followup(path, baseline, prepared, verified / mode, expected_bundle, mode=mode)
+                imported = verify_and_import_followup(path, baseline, prepared, verified / mode, expected_bundle,
+                                                      mode=mode, expected_restoration=expected_restoration)
                 result["experiments"][mode] = {"status": "completed", **imported}
             else:
                 code = run.get("failure_code")
                 require(run["status"] == "stopped" and isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", code),
                         "invalid_followup_stop_receipt")
                 (verified / filename).write_bytes(nested)
-                result["experiments"][mode] = {"status": "stopped", "failure_code": code, "archive_sha256": sha(nested)}
+                result["experiments"][mode] = {"status": "stopped", "failure_code": code,
+                                               "archive_sha256": sha(nested), **restoration}
         (verified / "followups.zip").write_bytes(data)
         write_json(verified / "verification.json", result)
         publish_combined_import(verified, destination)
@@ -421,12 +439,16 @@ def main() -> int:
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/evaluation").resolve()), "private_destination_required")
-        bundle = read_json(args.bundle_receipt)["bundle_sha256"]
+        bundle_receipt = read_json(args.bundle_receipt)
+        bundle = bundle_receipt["bundle_sha256"]
+        restoration = bundle_receipt.get("restoration_bundle_sha256")
         if args.combined_baseline:
-            receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination, bundle)
+            receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination,
+                                                 bundle, expected_restoration=restoration)
         elif baseline := args.oracle_baseline or args.retry_baseline or args.candidate_baseline:
             scope = "oracle" if args.oracle_baseline else ("contract_retry" if args.retry_baseline else CANDIDATE_MODE)
-            receipt = verify_and_import_followup(args.archive, baseline, args.prepared, destination, bundle, mode=scope)
+            receipt = verify_and_import_followup(args.archive, baseline, args.prepared, destination, bundle,
+                                                 mode=scope, expected_restoration=restoration)
         else:
             receipt = verify_and_import(args.archive, args.prepared, destination, bundle, retrieval_only=args.retrieval_only)
         print({"verified": True, **receipt})

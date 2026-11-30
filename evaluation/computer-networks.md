@@ -215,6 +215,40 @@ The [generation model comparison](vlm-candidates.md) defines a separate paired
 test that keeps the same development questions, images and prompt while changing
 the generation model.
 
+### One-upload follow-ups on a fresh T4 runtime
+
+The recovered `oqxrdva8` receipt stopped all three experiments at
+`document_resume_workspace_missing_or_invalid` before the GPU probe. The Colab file
+bridge and host checks were available. No generation took place.
+
+To prepare for a replacement runtime, run the same builder with
+`--portable-pdf <verified-original.pdf>`, `--oracle-selection <oracle-selection.json>`,
+`--workspace <original-workspace-name>`, and `--candidate-4b`. The builder
+verifies the baseline FAISS results locally and renders only the selected pages
+from the original PDF at 200 DPI. It requires every rendered PNG to match the hash
+and dimensions recorded during the baseline. The private ZIP contains the frozen
+rankings, question and corpus manifests, those PNGs, and the verified source
+archive. Keep the PDF, reference answers, raw baseline answers, and embeddings
+local.
+
+Open the generated `pixelrag_document_followups.ipynb` privately in Colab, select a
+free T4, and run its single code cell. If prompted, select its matching
+`pixelrag-document-followups-input.zip` once. The cell verifies the upload, checks or
+installs the isolated CUDA 13 profile, and verifies the pinned snapshots before
+running the reference-page case, two bounded retries, and paired development
+comparison in that order. An intact original workspace or a previously verified
+upload in the same notebook session avoids another upload. A new runtime may
+need to reinstall packages and download the pinned models. No embeddings are
+recomputed.
+
+Save the single download from Colab or its Files pane. Import it with
+`scripts/verify-document-evaluation.py --combined-baseline` and the portable builder's
+`verification.json` as `--bundle-receipt`. The verifier binds a completed restored
+experiment to that input ZIP and checks its evidence against the original baseline.
+Review the completed experiments separately. Stopping the code cell can preserve
+completed stages and partial case records if the runtime stays connected long
+enough to package them. A disconnected VM cannot deliver a ZIP.
+
 ## Lessons from the handwritten baseline
 
 The previously verified Advanced Trees retrieval found the intended page at
