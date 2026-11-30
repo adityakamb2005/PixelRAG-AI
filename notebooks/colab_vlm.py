@@ -15,7 +15,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from PIL import Image, features, __version__ as PILLOW_VERSION
 
-from colab_t4 import (DEPENDENCY_PROFILE, LEGACY_DEPENDENCY_PROFILE, ProbeError,
+from colab_t4 import (CANDIDATE_DEPENDENCY_PROFILE, DEPENDENCY_PROFILE, LEGACY_DEPENDENCY_PROFILE, ProbeError,
                       dependency_identity, dependency_versions, load_fp16,
                       measured, memory, preflight, runtime_modules, verify_dependencies)
 from pixelrag_ai.model_snapshot import SnapshotError, _root, _verify_file, _verify_file_set
@@ -257,16 +257,16 @@ def generate(torch, model, processor, image: Path, source: dict, variant: str = 
 
 
 def run(inputs: Path, snapshot: Path, output: Path, variant: str = DEFAULT_VARIANT,
-        crop: list[float] | None = None) -> dict:
+        crop: list[float] | None = None, *, dependency_profile: str = DEPENDENCY_PROFILE) -> dict:
+    if dependency_profile not in (DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE):
+        raise ProbeError("unknown_dependency_profile")
     image, source = select_source(inputs)
     view, image_input = prepare_image(image, source, variant, crop)
     view.close()  # Invalid region/profile must fail before weights or GPU initialization.
     verified = verify_vlm_snapshot(snapshot)
-    dependencies = verify_dependencies()
-    if importlib.metadata.version("transformers") != "4.57.1":
-        raise ProbeError("vlm_transformers_profile_mismatch")
+    dependencies = verify_dependencies(dependency_profile)
     torch, torchvision = runtime_modules()
-    runtime = preflight(torch, torchvision)
+    runtime = preflight(torch, torchvision, dependency_profile=dependency_profile)
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     report = {
@@ -314,6 +314,8 @@ def main() -> None:
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--verify-inputs", action="store_true")
     parser.add_argument("--variant", choices=GENERATION_VARIANTS, default=DEFAULT_VARIANT)
+    parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE),
+                        default=DEPENDENCY_PROFILE)
     parser.add_argument("--crop", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"),
                         help="Explicit original-page normalized region; only manual-crop-1mp-v3")
     args = parser.parse_args()
@@ -326,7 +328,8 @@ def main() -> None:
             print(json.dumps(download(args.snapshot)))
         else:
             os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-            result = run(args.inputs, args.snapshot, args.output, args.variant, args.crop)
+            result = run(args.inputs, args.snapshot, args.output, args.variant, args.crop,
+                         dependency_profile=args.dependency_profile)
             print(json.dumps({"completed": result["completed"], "human_grounding_review": "pending",
                               "production_pipeline_verified": False}))
     except Exception as exc:

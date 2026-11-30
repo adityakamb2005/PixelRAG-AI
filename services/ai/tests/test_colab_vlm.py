@@ -269,7 +269,7 @@ def test_invalid_generation_receipt_is_private_incomplete_and_not_production(inp
     monkeypatch.setattr(vlm, "verify_vlm_snapshot", lambda _: {"verified_files": 11})
     monkeypatch.setattr(vlm.importlib.metadata, "version", lambda name: vlm.dependency_versions()[name.lower().replace("_", "-")])
     monkeypatch.setattr(vlm, "runtime_modules", lambda: (None, None))
-    monkeypatch.setattr(vlm, "preflight", lambda *_: {"synthetic": True})
+    monkeypatch.setattr(vlm, "preflight", lambda *_, **__: {"synthetic": True})
     monkeypatch.setattr(vlm, "load_fp16", lambda *_: (None, None))
     monkeypatch.setattr(vlm, "measured", lambda _, fn: (fn(), {"synthetic": True}))
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=None, Qwen3VLForConditionalGeneration=None))

@@ -199,6 +199,24 @@ def test_new_reports_require_exact_reviewed_dependency_identity(inputs, example,
         verify(report, pdf, inputs)
 
 
+def test_v3_candidate_requires_matching_wheels_and_retains_pending_review(inputs, example):
+    report, pdf = example
+    v3_report(report, inputs)
+    profile = experiment.CANDIDATE_DEPENDENCY_PROFILE
+    report["dependency_profile"] = experiment.dependency_identity(profile)
+    versions = experiment.dependency_versions(profile)
+    with pytest.raises(generation.EvidenceError, match="generation_packages_mismatch"):
+        verify(report, pdf, inputs)
+    report["packages"] = {name: versions[name.lower()] for name in report["packages"]}
+    with pytest.raises(generation.EvidenceError, match="generation_runtime_mismatch"):
+        verify(report, pdf, inputs)
+    report["runtime"].update(torch=versions["torch"], torchvision=versions["torchvision"])
+    receipt = verify(report, pdf, inputs)
+    assert receipt["dependency_profile"]["id"] == profile
+    assert receipt["semantic_correctness_verified"] is False
+    assert receipt["assistant_grounding_review"] == "requires_independent_review"
+
+
 def test_unrecognized_prompt_with_absent_digest_is_rejected(inputs, example):
     report, pdf = example
     report["prompt"] = {"version": "unknown", "sha256": None}

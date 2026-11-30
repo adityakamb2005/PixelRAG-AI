@@ -49,41 +49,91 @@ the archived historical profile. Resolution and wheel availability do not establ
 ## CUDA 13 candidate smoke test
 
 The candidate uses a separate CPython 3.13 dependency target and the existing
-pinned FP16 image/query smoke. Prepare its setup on a permitted interactive
-Colab T4 with the reviewed upstream PixelRAG installation and checksum-verified
-embedding snapshot already available. The historical notebooks keep their
-existing dependency selection.
+pinned FP16 image/query smoke. The historical notebooks retain their dependency
+selection.
 
-From the committed Windows checkout, create a source-only archive. Extract
-it privately as `/content/pixelrag-cu130-source` in Colab.
+1. From the committed Windows checkout, create the source-only archive below.
+   Open a private interactive Colab notebook, select the free **T4 GPU** runtime,
+   and confirm `python --version` reports 3.13.x. Upload the archive with the
+   notebook's file panel and extract it under `/content/pixelrag-cu130-source`.
+   Use local runtime disk for package targets and outputs.
 
 ```powershell
 New-Item -ItemType Directory -Force .local/colab | Out-Null
-git archive --format=zip --output=.local/colab/pixelrag-cu130-source.zip HEAD -- services/ai/src/pixelrag_ai services/ai/candidates/cu130-py313.lock services/ai/candidates/cu130-py313-torch.html notebooks/colab_t4.py
+git archive --format=zip --output=.local/colab/pixelrag-cu130-source.zip HEAD -- services/ai/src/pixelrag_ai services/ai/requirements-build.lock services/ai/candidates/cu130-py313.lock services/ai/candidates/cu130-py313-torch.html notebooks/colab_t4.py notebooks/colab_vlm.py notebooks/vlm-model-pin.json scripts/import-colab-results.py
 ```
 
-In the Linux session, use uv 0.13.6 and a fresh target. `UPSTREAM_TARGET` is
-the reviewed dependency target containing the existing pinned upstream install.
-Keep it after the isolated candidate path.
+2. Run the following in a Colab `%%bash` cell with uv 0.13.6 available.
+   It creates separate candidate and upstream targets and checks the lock digest
+   before installation. Allow disk for the wheel cache, installed CUDA packages,
+   the existing model snapshots and private outputs. Use fresh targets after an
+   interrupted install.
 
 ```bash
+set -eu
 ROOT=/content/pixelrag-cu130-source
 TARGET=/content/pixelrag-cu130-deps
-UPSTREAM_TARGET=/content/pixelrag-colab-deps-v2
-mkdir -m 700 "$TARGET"
+UPSTREAM_TARGET=/content/pixelrag-cu130-upstream
+LOCK="$ROOT/services/ai/candidates/cu130-py313.lock"
+printf '%s  %s\n' 8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838 "$LOCK" | sha256sum --check
+mkdir -m 700 "$TARGET" "$UPSTREAM_TARGET"
 uv pip install --no-config --target "$TARGET" --python "$(command -v python)" \
   --torch-backend cu130 --default-index https://pypi.org/simple \
   --find-links "$ROOT/services/ai/candidates/cu130-py313-torch.html" \
   --no-deps --require-hashes --only-binary=:all: \
-  -r "$ROOT/services/ai/candidates/cu130-py313.lock"
+  -r "$LOCK"
+python -m pip install --target "$UPSTREAM_TARGET" --no-deps --require-hashes \
+  --only-binary=:all: -r "$ROOT/services/ai/requirements-build.lock"
+PYTHONPATH="$UPSTREAM_TARGET" python -m pip install --target "$UPSTREAM_TARGET" \
+  --no-deps --no-build-isolation \
+  'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
 export PYTHONPATH="$TARGET:$UPSTREAM_TARGET:$ROOT/services/ai/src"
 export PYTHONNOUSERSITE=1 USE_TF=0 USE_FLAX=0 USE_TORCH=1
 python "$ROOT/notebooks/colab_t4.py" --preflight \
   --dependency-profile colab-t4-py313-cu130-candidate
 ```
 
-After preflight passes, run the same CLI without `--preflight`. Supply
-`--model-path`, `--input`, `--page`, `--question-file` and a fresh private
-`--output` alongside the candidate profile flag. Preserve the report with its
-candidate lock identity. Consider candidate selection for the V3 notebook only
-after validating the actual FP16 smoke and VLM imports on that GPU.
+   Preflight should report that lock identity, Torch 2.13.0+cu130,
+   torchvision 0.28.0+cu130, CUDA 13.0, T4 capability 7.5, FP16 and at least 10 GiB
+   free before model load. It runs a small CUDA kernel and checks native imports.
+   Stop and preserve the safe failure report if any check fails.
+
+3. Append the smoke command to the same shell setup or re-export its environment
+   in a new cell. Set `EMBED_SNAPSHOT` to the existing local revision directory
+   ending in `9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda`. Supply the permitted
+   original Advanced Trees PDF as `/content/advanced-trees.pdf`.
+
+```bash
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+printf '%s\n' 'Explain LL rotation using the diagram in my notes.' > /content/pixelrag-smoke-question.txt
+python "$ROOT/notebooks/colab_t4.py" \
+  --dependency-profile colab-t4-py313-cu130-candidate \
+  --model-path "$EMBED_SNAPSHOT" --input /content/advanced-trees.pdf --page 7 \
+  --question-file /content/pixelrag-smoke-question.txt --output /content/pixelrag-cu130-smoke
+```
+
+   Save `report.json` privately. Expect verified snapshot checksums, the original
+   PDF page number, two finite normalized `[1, 2048]` vectors, timings and GPU
+   memory for each stage, and `faiss_roundtrip: true`. Keep `embeddings.npz`
+   private. This is a single-page compatibility test.
+
+4. After the smoke passes, use the separately prepared private V3 input bundle
+   from the [VLM runbook](../../docs/free-vlm-experiment.md). Extract it as
+   `/content/pixelrag-v3-input` and set `VLM_SNAPSHOT` to the existing
+   `89644892e4d85e24eaac8bacfd4f463576704203` generation snapshot. Use the same
+   dependency environment. Each command is a separate process so the T4 only
+   holds one model at a time.
+
+```bash
+python "$ROOT/notebooks/colab_vlm.py" --verify-inputs --inputs /content/pixelrag-v3-input
+for variant in full-page-1mp-v3 full-page-2mp-v3; do
+  python "$ROOT/notebooks/colab_vlm.py" --inputs /content/pixelrag-v3-input \
+    --snapshot "$VLM_SNAPSHOT" --dependency-profile colab-t4-py313-cu130-candidate \
+    --variant "$variant" --output "/content/pixelrag-cu130-$variant"
+done
+```
+
+   Keep each `generation.json` separately and verify it using the importer in
+   the VLM runbook. The importer checks runtime and lock identity, original
+   PDF/page and image provenance, and citation scope. The diagram answer still
+   requires independent grounding review.

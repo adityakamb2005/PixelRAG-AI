@@ -43,17 +43,23 @@ def memory(value: dict) -> None:
 
 def dependency_policy(report: dict) -> dict:
     legacy = report["profile"] == experiment.LEGACY_PROFILE
-    profile = experiment.LEGACY_DEPENDENCY_PROFILE if legacy else experiment.DEPENDENCY_PROFILE
-    identity = experiment.dependency_identity(profile)
     if legacy:
         require("dependency_profile" not in report, "historical_dependency_profile_changed")
+        profile = experiment.LEGACY_DEPENDENCY_PROFILE
     else:
-        require(evidence.canonical(report["dependency_profile"]) == evidence.canonical(identity),
+        recorded = report["dependency_profile"]
+        require(isinstance(recorded, dict), "generation_dependency_profile_mismatch")
+        profile = recorded.get("id")
+        require(profile in (experiment.DEPENDENCY_PROFILE, experiment.CANDIDATE_DEPENDENCY_PROFILE),
+                "generation_dependency_profile_mismatch")
+        require(evidence.canonical(recorded) ==
+                evidence.canonical(experiment.dependency_identity(profile)),
                 "generation_dependency_profile_mismatch")
     versions = experiment.dependency_versions(profile)
     require(report["packages"] == {name: versions[name.lower()] for name in
             ("transformers", "huggingface-hub", "safetensors", "Pillow")}, "generation_packages_mismatch")
-    return {**identity, "basis": "inferred_from_archived_lock" if legacy else "recorded_in_report"}
+    return {**experiment.dependency_identity(profile),
+            "basis": "inferred_from_archived_lock" if legacy else "recorded_in_report"}
 
 
 def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
@@ -131,9 +137,14 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path) -> dict:
             require("generation_variant" not in report and "image_input" not in report,
                     "unexpected_historical_generation_variant")
         runtime = report["runtime"]
+        if dependencies["id"] == experiment.CANDIDATE_DEPENDENCY_PROFILE:
+            candidate = experiment.dependency_versions(dependencies["id"])
+            gpu_versions = (candidate["torch"], candidate["torchvision"])
+        else:
+            gpu_versions = ("2.11.0+cu130", "0.26.0+cu130")
         require(runtime["profile"] == "colab-t4-fp16-v1"
                 and re.fullmatch(r"3\.13\.\d+", runtime["python"]) is not None
-                and runtime["torch"] == "2.11.0+cu130" and runtime["torchvision"] == "0.26.0+cu130"
+                and (runtime["torch"], runtime["torchvision"]) == gpu_versions
                 and runtime["cuda"] == "13.0" and runtime["gpu"] in ("Tesla T4", "NVIDIA Tesla T4")
                 and runtime["compute_capability"] == [7, 5] and runtime["selected_dtype"] == "float16"
                 and runtime["native_bf16_tensor_cores"] is False
