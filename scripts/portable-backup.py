@@ -58,9 +58,13 @@ def source_files(source: Path):
     dump, objects = source / "database.sql", source / "objects"
     if is_indirection(dump) or not dump.is_file() or dump.stat().st_size == 0:
         raise InvalidBundle()
+    yield "database.sql", dump
+    yield from object_files(objects)
+
+
+def object_files(objects: Path):
     if is_indirection(objects) or not objects.is_dir() or {p.name for p in objects.iterdir()} != set(BUCKETS):
         raise InvalidBundle()
-    yield "database.sql", dump
     for folder, directories, files in os.walk(objects, followlinks=False, onerror=_walk_error):
         base = Path(folder)
         for name in directories:
@@ -69,7 +73,7 @@ def source_files(source: Path):
                 raise InvalidBundle()
         for name in files:
             path = base / name
-            relative = path.relative_to(source).as_posix()
+            relative = "objects/" + path.relative_to(objects).as_posix()
             if is_indirection(path) or not path.is_file() or not allowed(relative):
                 raise InvalidBundle()
             yield relative, path
@@ -88,7 +92,8 @@ def copy_and_hash(reader, writer, expected_size: int) -> str:
             raise InvalidBundle()
         remaining -= len(block)
         digest.update(block)
-        writer.write(block)
+        if writer is not None:
+            writer.write(block)
     if reader.read(1):
         raise InvalidBundle()
     return digest.hexdigest()
@@ -116,6 +121,37 @@ def summary(manifest: dict) -> dict:
     return {"ready_documents": manifest["ready_documents"], "files": len(manifest["files"])}
 
 
+def parse_manifest(raw: bytes) -> dict:
+    if not 0 < len(raw) <= MAX_MANIFEST:
+        raise InvalidBundle()
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise InvalidBundle()
+            result[key] = value
+        return result
+
+    manifest = json.loads(raw, object_pairs_hook=unique)
+    if (not isinstance(manifest, dict) or set(manifest) != {"format", "ready_documents", "files"}
+            or type(manifest["format"]) is not int or manifest["format"] != 1
+            or type(manifest["ready_documents"]) is not int or not 0 <= manifest["ready_documents"] <= MAX_FILES
+            or not isinstance(manifest["files"], dict) or not 1 <= len(manifest["files"]) <= MAX_FILES
+            or "database.sql" not in manifest["files"]):
+        raise InvalidBundle()
+    total = 0
+    for name, entry in manifest["files"].items():
+        if (not allowed(name) or not isinstance(entry, dict) or set(entry) != {"size", "sha256"}
+                or type(entry["size"]) is not int or not 0 < entry["size"] <= MAX_BYTES
+                or not isinstance(entry["sha256"], str) or re.fullmatch("[a-f0-9]{64}", entry["sha256"]) is None):
+            raise InvalidBundle()
+        total += entry["size"]
+        if total > MAX_BYTES:
+            raise InvalidBundle()
+    return manifest
+
+
 def extract(archive_path: Path, destination: Path) -> dict:
     with zipfile.ZipFile(archive_path) as bundle:
         members = bundle.infolist()
@@ -126,20 +162,16 @@ def extract(archive_path: Path, destination: Path) -> dict:
         if index.file_size > MAX_MANIFEST or any(m.compress_type != zipfile.ZIP_STORED for m in members):
             raise InvalidBundle()
         raw = bundle.read(index)
-        manifest = json.loads(raw)
+        manifest = parse_manifest(raw)
         entries = manifest["files"]
-        count = manifest["ready_documents"]
-        if (manifest["format"] != 1 or type(count) is not int or not 0 <= count <= MAX_FILES
-                or not isinstance(entries, dict) or set(entries) != names - {"manifest.json"}
-                or "database.sql" not in entries or sum(m.file_size for m in members) > MAX_ARCHIVE):
+        if set(entries) != names - {"manifest.json"} or sum(m.file_size for m in members) > MAX_ARCHIVE:
             raise InvalidBundle()
         for bucket in BUCKETS:
             (destination / "objects" / bucket).mkdir(parents=True)
         for name, entry in entries.items():
             size = entry["size"]
             digest = entry["sha256"]
-            if (not allowed(name) or type(size) is not int or not 0 < size <= MAX_BYTES
-                    or size != bundle.getinfo(name).file_size or not re.fullmatch("[a-f0-9]{64}", digest)):
+            if size != bundle.getinfo(name).file_size:
                 raise InvalidBundle()
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -147,7 +179,33 @@ def extract(archive_path: Path, destination: Path) -> dict:
                 if copy_and_hash(reader, writer, size) != digest:
                     raise InvalidBundle()
         (destination / "manifest.json").write_bytes(raw)
-    return summary(manifest)
+    return {**summary(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def verify_readback(manifest_path: Path, expected_sha: str, objects: Path) -> dict:
+    """Compare an isolated Storage readback export with the verified backup manifest."""
+    if (is_indirection(manifest_path) or not manifest_path.is_file()
+            or is_indirection(objects) or not objects.is_dir()):
+        raise InvalidBundle()
+    with filesystem_path(manifest_path).open("rb") as stream:
+        raw = stream.read(MAX_MANIFEST + 1)
+    if hashlib.sha256(raw).hexdigest() != expected_sha:
+        raise InvalidBundle()
+    manifest = parse_manifest(raw)
+    expected = {name: entry for name, entry in manifest["files"].items() if name != "database.sql"}
+    count, total = 0, 0
+    for name, path in object_files(filesystem_path(objects)):
+        entry = expected.pop(name, None)
+        if entry is None or path.stat().st_size != entry["size"]:
+            raise InvalidBundle()
+        with path.open("rb") as stream:
+            if copy_and_hash(stream, None, entry["size"]) != entry["sha256"]:
+                raise InvalidBundle()
+        count += 1
+        total += entry["size"]
+    if expected:
+        raise InvalidBundle()
+    return {"objects_verified": count, "bytes_verified": total, "manifest_sha256": expected_sha}
 
 
 def gpg_path(executable: str, path: Path) -> str:
@@ -230,8 +288,8 @@ def unpack(executable: str, home: Path, signer: str, encrypted: Path, output: Pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpg", default="gpg")
-    parser.add_argument("--keyring", required=True, type=Path)
-    parser.add_argument("--signer", required=True, type=fingerprint)
+    parser.add_argument("--keyring", type=Path)
+    parser.add_argument("--signer", type=fingerprint)
     commands = parser.add_subparsers(dest="command", required=True)
     encrypt = commands.add_parser("pack")
     encrypt.add_argument("--recipient", required=True, type=fingerprint)
@@ -239,13 +297,21 @@ def main() -> int:
     for command in (encrypt, commands.add_parser("unpack")):
         command.add_argument("input", type=Path)
         command.add_argument("output", type=Path)
+    readback = commands.add_parser("verify-readback")
+    readback.add_argument("--manifest-sha256", required=True)
+    readback.add_argument("manifest", type=Path)
+    readback.add_argument("objects", type=Path)
     args = parser.parse_args()
+    if args.command != "verify-readback" and (args.keyring is None or args.signer is None):
+        parser.error("--keyring and --signer are required for encrypted backup commands")
     try:
         inputs = args.gpg, args.keyring, args.signer
         if args.command == "pack":
             receipt = pack(*inputs, args.recipient, args.input, args.output, args.ready_documents)
-        else:
+        elif args.command == "unpack":
             receipt = unpack(*inputs, args.input, args.output)
+        else:
+            receipt = verify_readback(args.manifest, args.manifest_sha256, args.objects)
     except (InvalidBundle, KeyError, TypeError, ValueError, zipfile.BadZipFile, OSError, subprocess.SubprocessError):
         print('{"code":"backup_bundle_unconfirmed"}')
         return 1

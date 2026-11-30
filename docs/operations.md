@@ -165,9 +165,23 @@ page of each ready document, and requires catalog entries for each owned origina
 rendered page, published index and historically cited index. Missing or misplaced
 entries fail with aggregate counts. Provide SELECT access to the required columns
 of `public.documents`, `public.document_pages`, `public.citations` and
-`storage.objects` under a role with full visibility. Continue with byte checks
-against the private backup inventory and manifests, including exact object sizes
-and checksums.
+`storage.objects` under a role with full visibility.
+
+Read the restored objects back from the isolated Storage target into a fresh
+private directory with the same three bucket subdirectories used by the backup
+tool. Keep the `manifest_sha256` from the successful signature-verified
+`unpack` receipt. Compare the exact keys, sizes and streamed bytes against that
+manifest:
+
+```powershell
+& $python scripts/portable-backup.py verify-readback --manifest-sha256 $verifiedManifestSha $unpackedManifest $readbackObjects
+if ($LASTEXITCODE -ne 0) { throw 'Storage readback did not match the signed backup.' }
+```
+
+The command is local and read-only. Its receipt contains object and byte counts,
+and the manifest digest. Missing, unexpected, redirected or changed objects
+fail the gate. Use a fresh export from the restored target for this check,
+independent of the unpacked payload tree.
 
 Verify owner relationships, schema/grants/RLS, private bucket permissions and actual
 object hashes before allowing reads. Load only trusted generated FAISS artifacts;

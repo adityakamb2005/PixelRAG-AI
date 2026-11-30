@@ -64,6 +64,45 @@ def test_restore_rejects_unknown_members_before_publication(tmp_path):
     assert not (tmp_path / "outside").exists()
 
 
+def test_manifest_rejects_duplicate_object_fields():
+    raw = b'{"format":1,"format":1,"ready_documents":0,"files":{}}'
+    with pytest.raises(backup.InvalidBundle):
+        backup.parse_manifest(raw)
+
+
+@pytest.mark.parametrize("fault", ["missing", "unexpected", "wrong_bytes", "wrong_size", "manifest_changed", "junction"])
+def test_readback_rejects_missing_changed_and_unexpected_object_bytes(tmp_path, monkeypatch, fault):
+    objects = tmp_path / "objects"
+    for bucket in backup.BUCKETS:
+        (objects / bucket).mkdir(parents=True)
+    expected = objects / "documents" / str(uuid4()) / str(uuid4()) / "original.pdf"
+    expected.parent.mkdir(parents=True)
+    payload = b"fixture"
+    expected.write_bytes(payload)
+    entries = {"objects/" + expected.relative_to(objects).as_posix():
+               {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}}
+    entries["database.sql"] = {"size": 1, "sha256": "a" * 64}
+    manifest = tmp_path / "manifest.json"
+    raw = json.dumps({"format": 1, "ready_documents": 1, "files": entries}).encode()
+    manifest.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    assert backup.verify_readback(manifest, digest, objects)["bytes_verified"] == len(payload)
+    if fault == "missing":
+        expected.unlink()
+    elif fault == "unexpected":
+        (objects / "page-images" / "unowned.png").write_bytes(payload)
+    elif fault == "wrong_bytes":
+        expected.write_bytes(payload[::-1])
+    elif fault == "wrong_size":
+        expected.write_bytes(payload + b"!")
+    elif fault == "manifest_changed":
+        manifest.write_bytes(raw + b" ")
+    else:
+        monkeypatch.setattr(Path, "is_junction", lambda path: path.name == expected.parent.name)
+    with pytest.raises(backup.InvalidBundle):
+        backup.verify_readback(manifest, digest, objects)
+
+
 async def test_encrypt_restore_database_and_check_private_objects(tmp_path, signing, pool, initialized):
     gpg, home, signer = signing
     owner, document, page, version = await new_owner(pool), uuid4(), uuid4(), uuid4()
@@ -102,9 +141,17 @@ async def test_encrypt_restore_database_and_check_private_objects(tmp_path, sign
     with pytest.raises(subprocess.CalledProcessError):
         backup.unpack(gpg, home, signer, damaged, restored)
     assert not restored.exists()
-    assert backup.unpack(gpg, home, signer, encrypted, restored) == {"ready_documents": 1, "files": 5}
+    report = backup.unpack(gpg, home, signer, encrypted, restored)
+    manifest = restored / "manifest.json"
+    expected_manifest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert report == {"ready_documents": 1, "files": 5, "manifest_sha256": expected_manifest}
     assert (restored / "database.sql").read_text(encoding="utf-8") == sql
     assert {path: (restored / "objects" / path).read_bytes() for path in objects} == objects
+    readback = tmp_path / "storage-readback"
+    shutil.copytree(restored / "objects", readback)
+    assert backup.verify_readback(manifest, report["manifest_sha256"], readback) == {
+        "objects_verified": 4, "bytes_verified": sum(map(len, objects.values())), "manifest_sha256": expected_manifest,
+    }
     with pytest.raises(backup.InvalidBundle):
         backup.unpack(gpg, home, signer, encrypted, restored)
 
