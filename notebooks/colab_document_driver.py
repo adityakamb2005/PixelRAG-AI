@@ -189,41 +189,71 @@ def run_document_oracle(resume=""):
     files.download(str(document_package(workspace, result, None, output if output.exists() else None, oracle=True)))
 
 
-def run_document_contract_retry(resume, selection, baseline_digest, runner_source):
+def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval, offline, selection, receipt):
+    workspace.mkdir(mode=0o700)
+    output = workspace / "generation"
+    result = {**receipt, "status": "stopped", "mode": mode}
+    try:
+        if "failure_code" not in result:
+            plan = workspace / "selection.json"
+            with plan.open("x", encoding="utf-8") as stream:
+                json.dump(selection, stream)
+            print(f"Generating {len(selection['selection'])} cases ({mode})", flush=True)
+            flag = "--oracle" if mode == "oracle" else "--contract-retry"
+            run(workspace, mode, [sys.executable, str(runner), "generate", "--inputs", str(inputs),
+                                  "--snapshot", str(snapshot), "--retrieval", str(retrieval),
+                                  flag, str(plan), "--output", str(output)], offline, 1800)
+            result["status"] = "completed"
+    except Exception as error:
+        result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        print(f"Stopped {mode} ({result['failure_code']})", flush=True)
+    return document_package(workspace, result, None, output, oracle=True)
+
+
+def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None):
     from google.colab import files
 
-    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-contract-retry-", dir=CONTENT))
-    output = workspace / "retry"
-    result = {"status": "stopped", "mode": "contract_retry", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
-              "production_pipeline_verified": False, "semantic_correctness_verified": False}
+    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-followups-", dir=CONTENT))
+    receipt = {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "production_pipeline_verified": False,
+               "semantic_correctness_verified": False}
+    root = snapshot = retrieval = offline = retry_runner = None
     try:
         print("Verifying the original checkpoint and cached experiment inputs", flush=True)
-        result["hardware"] = hardware()
+        receipt["hardware"] = hardware()
         origin = document_workspace(resume)
         retrieval = document_checkpoint(origin)
-        rankings = retrieval / "rankings.json"
-        require(sha(rankings.read_bytes()) == selection["ranking_sha256"], "retry_rankings_changed")
+        ranking_digest = sha((retrieval / "rankings.json").read_bytes())
+        require(ranking_digest == selection["ranking_sha256"]
+                and (oracle_selection is None or ranking_digest == oracle_selection["ranking_sha256"]),
+                "followup_rankings_changed")
         baseline = origin / "baseline" / "answers.json"
         require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
                 and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
                 and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
-        result["baseline_answers_sha256"] = baseline_digest
+        receipt["baseline_answers_sha256"] = baseline_digest
         root = unpack_document_bundle(origin / "upload.zip", workspace)
-        env, result["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
+        env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
         snapshot = model_snapshot(workspace, root, env, True, {})
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
-        runner = root / "notebooks" / "colab_document_contract_retry.py"
-        with runner.open("xb") as stream:
+        retry_runner = root / "notebooks" / "colab_document_contract_retry.py"
+        with retry_runner.open("xb") as stream:
             stream.write(runner_source)
-        plan = workspace / "selection.json"
-        with plan.open("x", encoding="utf-8") as stream:
-            json.dump(selection, stream)
-        print(f"Generating one retry for each of {len(selection['selection'])} rejected development cases", flush=True)
-        run(workspace, "contract_retry", [sys.executable, str(runner), "generate", "--inputs", str(root / "inputs"),
-                                           "--snapshot", str(snapshot), "--retrieval", str(retrieval),
-                                           "--contract-retry", str(plan), "--output", str(output)], offline, 1800)
-        result["status"] = "completed"
     except Exception as error:
-        result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
-        print(f"Stopped ({result['failure_code']}). Private evidence will be packaged.", flush=True)
-    files.download(str(document_package(workspace, result, None, output, oracle=True)))
+        receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        print(f"Stopped ({receipt['failure_code']}). Private evidence will be packaged.", flush=True)
+
+    inputs = root / "inputs" if root is not None else None
+    if oracle_selection is not None:
+        oracle_runner = root / "notebooks/colab_document_eval.py" if root is not None else None
+        oracle = document_followup_step(workspace / "oracle", "oracle", oracle_runner, inputs, snapshot,
+                                        retrieval, offline, oracle_selection, receipt)
+    retry = document_followup_step(workspace / "contract-retry", "contract_retry", retry_runner, inputs, snapshot,
+                                   retrieval, offline, selection, receipt)
+    if oracle_selection is None:
+        files.download(str(retry))
+    else:
+        archive_path = workspace / f"{workspace.name}-results.zip"
+        with ZipFile(archive_path, "x") as archive:
+            archive.write(oracle, "oracle.zip")
+            archive.write(retry, "contract-retry.zip")
+        files.download(str(archive_path))

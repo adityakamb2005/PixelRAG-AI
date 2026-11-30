@@ -6,9 +6,11 @@ import argparse
 import io
 import math
 from pathlib import Path
+import re
 import stat
 from statistics import median
 import sys
+from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
@@ -334,6 +336,46 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     return result
 
 
+def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, destination: Path,
+                               expected_bundle: str) -> dict:
+    modes = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
+    data = bounded(archive, ARCHIVE_LIMIT)
+    members = read_archive(data, set(modes))
+    require(members.keys() == modes.keys(), "combined_followup_members_changed")
+    questions = read_json(prepared / "questions.json")
+    validate_questions(questions)
+    allowed = {"run.json", "generation/answers.json", *(f"generation/{q['id']}.json" for q in questions)}
+    result = {"archive_sha256": sha(data), "experiments": {}}
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="document-followups-", dir=destination.parent) as directory:
+        staging = Path(directory)
+        verified = staging / "verified"
+        verified.mkdir(mode=0o700)
+        for filename, mode in modes.items():
+            nested = members[filename]
+            path = staging / filename
+            path.write_bytes(nested)
+            inner = read_archive(nested, allowed)
+            run = parse_json(inner["run.json"])
+            require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
+                    and run["semantic_correctness_verified"] is False and run["production_pipeline_verified"] is False,
+                    "combined_followup_scope_mismatch")
+            if run["status"] == "completed":
+                imported = verify_and_import_followup(path, baseline, prepared, verified / mode, expected_bundle, mode=mode)
+                result["experiments"][mode] = {"status": "completed", **imported}
+            else:
+                code = run.get("failure_code")
+                require(run["status"] == "stopped" and isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", code),
+                        "invalid_followup_stop_receipt")
+                (verified / filename).write_bytes(nested)
+                result["experiments"][mode] = {"status": "stopped", "failure_code": code, "archive_sha256": sha(nested)}
+        (verified / "followups.zip").write_bytes(data)
+        write_json(verified / "verification.json", result)
+        require(not destination.exists() and not destination.is_symlink(), "followup_destination_exists")
+        verified.rename(destination)
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "prepared", "destination", "bundle-receipt"):
@@ -341,13 +383,16 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
     mode.add_argument("--retry-baseline", type=Path, help="Previously verified baseline directory for a contract-retry result")
+    mode.add_argument("--combined-baseline", type=Path, help="Previously verified baseline directory for a combined result")
     mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/evaluation").resolve()), "private_destination_required")
         bundle = read_json(args.bundle_receipt)["bundle_sha256"]
-        if args.oracle_baseline or args.retry_baseline:
+        if args.combined_baseline:
+            receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination, bundle)
+        elif args.oracle_baseline or args.retry_baseline:
             receipt = verify_and_import_followup(args.archive, args.oracle_baseline or args.retry_baseline,
                                                  args.prepared, destination, bundle,
                                                  mode="oracle" if args.oracle_baseline else "contract_retry")

@@ -184,6 +184,16 @@ with `scripts/verify-document-evaluation.py --retry-baseline <verified-baseline-
 and the same remaining arguments as the baseline verifier. Review the retry on its
 own and compare it with the original cases. No retry score belongs in the baseline.
 
+To run both follow-ups in one cell, pass `--oracle-selection <oracle-selection.json>`
+and `--workspace <original-workspace-name>` to the retry builder. Paste its
+`run-document-followups.py` into the existing Colab runtime. The cell checks the
+original workspace, cached dependencies, snapshots, and rankings before running
+reference-page generation and the separate development retry. No picker, restart,
+or embedding run is needed. Both experiment archives arrive in one download, with
+separate stop receipts if a stage fails. Import it with `--combined-baseline` and
+the same remaining verifier arguments. The held-out oracle case is diagnostic and
+does not enter the development retry or baseline score.
+
 ## Lessons from the handwritten baseline
 
 The previously verified Advanced Trees retrieval found the intended page at

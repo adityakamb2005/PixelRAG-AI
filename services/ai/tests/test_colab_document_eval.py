@@ -238,6 +238,61 @@ def test_vlm_snapshot_failure_still_packages_verified_rankings(tmp_path, monkeyp
         assert "generation/answers.json" not in result.namelist()
 
 
+def test_combined_followups_download_once_and_keep_independent_receipts(visual_source, tmp_path, monkeypatch):
+    prepared, _, _ = visual_source
+    cell = builder.notebook_cell(b"fixture", {}, ["part-01"])
+    scope = {}
+    exec(compile(cell.strip().removesuffix("run_document_baseline()"), "combined-followups", "exec"), scope)
+    origin = tmp_path / "pixelrag-document-ab123_cd"
+    (origin / "retrieval").mkdir(parents=True)
+    (origin / "retrieval/rankings.json").write_bytes(b"frozen rankings")
+    (origin / "baseline").mkdir()
+    (origin / "baseline/answers.json").write_bytes(b"frozen answers")
+    downloaded, stages = [], []
+    monkeypatch.setitem(sys.modules, "google.colab", SimpleNamespace(files=SimpleNamespace(download=downloaded.append)))
+
+    def unpack(_upload, workspace):
+        (workspace / "notebooks").mkdir()
+        return workspace
+
+    def run(_work, label, command, env, _timeout):
+        assert env["HF_HUB_OFFLINE"] == "1"
+        stages.append(label)
+        if label == "oracle":
+            assert "--oracle" in command
+            raise scope["ValidationStopped"]("oracle_fixture_failure")
+        assert "--contract-retry" in command
+        output = Path(command[command.index("--output") + 1])
+        output.mkdir()
+        corpus.write_json(output / "answers.json", {"fixture": True})
+
+    scope.update(CONTENT=tmp_path, hardware=lambda: {}, document_checkpoint=lambda path: path / "retrieval",
+                 unpack_document_bundle=unpack, document_dependencies=lambda *_, **kw: ({}, not kw["install_missing"]),
+                 model_snapshot=lambda *_: tmp_path, run=run)
+    selection = {"ranking_sha256": corpus.sha(b"frozen rankings"), "selection": {"q001": [1]}}
+    scope["run_document_contract_retry"](origin.name, selection, corpus.sha(b"frozen answers"), b"fixture runner",
+                                         oracle_selection=selection)
+    assert stages == ["oracle", "contract_retry"] and len(downloaded) == 1
+    bundle = corpus.sha(b"fixture")
+
+    def import_retry(archive, _baseline, _prepared, destination, expected, *, mode):
+        with ZipFile(archive) as z:
+            assert json.loads(z.read("run.json"))["status"] == "completed"
+        assert expected == bundle and mode == "contract_retry"
+        destination.mkdir()
+        return {"contract_retry_cases": 1}
+
+    monkeypatch.setattr(verifier, "verify_and_import_followup", import_retry)
+    output = tmp_path / "imported"
+    receipt = verifier.verify_and_import_combined(Path(downloaded[0]), origin, prepared, output, bundle)
+    assert receipt["experiments"]["oracle"]["failure_code"] == "oracle_fixture_failure"
+    assert receipt["experiments"]["contract_retry"]["status"] == "completed"
+    assert (output / "oracle.zip").is_file() and (output / "followups.zip").is_file()
+    with pytest.raises(ValueError, match="combined_followup_scope_mismatch"):
+        verifier.verify_and_import_combined(Path(downloaded[0]), origin, prepared, tmp_path / "rejected", "0" * 64)
+    assert not (tmp_path / "rejected").exists()
+
+
 def test_independent_merge_and_cpu_replay(visual_source, tmp_path):
     prepared, manifest, questions = visual_source
     query = np.eye(1, 2048, dtype=np.float32)

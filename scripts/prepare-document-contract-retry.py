@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -14,7 +15,8 @@ sys.path.insert(0, str(ROOT / "evaluation"))
 from document_corpus import bounded, read_json, require, sha, write_json
 
 
-def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path) -> dict:
+def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
+            oracle_selection: Path | None = None, workspace: str | None = None) -> dict:
     builder = runpy.run_path(str(ROOT / "scripts/prepare-document-colab.py"))
     verifier = runpy.run_path(str(ROOT / "scripts/verify-document-evaluation.py"))
     receipt = read_json(bundle / "verification.json")
@@ -28,19 +30,35 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path) -> 
     require(0 < len(runner) <= builder["MAX_SOURCE"], "retry_runner_source_limit")
     compile(runner, "contract-retry-runner", "exec")
     selection = {"ranking_sha256": sha(rankings), "selection": cases}
+    oracle = None
+    if oracle_selection is not None:
+        _, _, _, oracle_cases, _ = verifier["followup_context"](
+            baseline, prepared, receipt["bundle_sha256"], mode="oracle")
+        oracle = read_json(oracle_selection)
+        require(bool(oracle_cases) and oracle == {"ranking_sha256": sha(rankings), "selection": oracle_cases},
+                "original_oracle_selection_changed")
+    if workspace is not None:
+        require(re.fullmatch(r"pixelrag-document-[a-z0-9_]{8}", workspace) is not None,
+                "invalid_followup_workspace")
     encoded = base64.b64encode(runner).decode("ascii")
+    workspace_input = repr(workspace) if workspace else "input('Original private run workspace: ').strip()"
     cell = (f"{driver}\n\nimport base64\n"
             f"runner_source = base64.b64decode({encoded!r}, validate=True)\n"
             f"require(sha(runner_source) == {sha(runner)!r}, 'retry_runner_source_changed')\n"
-            "workspace_name = input('Original private run workspace: ').strip()\n"
-            f"run_document_contract_retry(workspace_name, {selection!r}, {answer_digest!r}, runner_source)\n")
-    compile(cell, "run-document-contract-retry.py", "exec")
+            f"workspace_name = {workspace_input}\n"
+            f"run_document_contract_retry(workspace_name, {selection!r}, {answer_digest!r}, runner_source, "
+            f"oracle_selection={oracle!r})\n")
+    filename = "run-document-followups.py" if oracle is not None else "run-document-contract-retry.py"
+    compile(cell, filename, "exec")
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
-    with (destination / "run-document-contract-retry.py").open("x", encoding="utf-8", newline="\n") as stream:
+    with (destination / filename).open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(cell)
     result = {"bundle_sha256": receipt["bundle_sha256"], "baseline_rankings_sha256": sha(rankings),
               "baseline_answers_sha256": answer_digest, "runner_sha256": sha(runner), "cases": list(cases),
               "held_out_cases_included": False, "gpu_executed": False}
+    if oracle is not None:
+        result["oracle_cases"] = list(oracle["selection"])
+        result["held_out_cases_included_in_retries"] = result.pop("held_out_cases_included")
     write_json(destination / "verification.json", result)
     return result
 
@@ -49,15 +67,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("bundle", "baseline", "prepared", "destination"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
+    parser.add_argument("--oracle-selection", type=Path, help="Include the verified reference-page run in the same cell")
+    parser.add_argument("--workspace", help="Pin a known existing Colab workspace to avoid a prompt")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/colab").resolve()), "private_followup_destination_required")
-        result = prepare(args.bundle, args.baseline, args.prepared, destination)
+        result = prepare(args.bundle, args.baseline, args.prepared, destination,
+                         oracle_selection=args.oracle_selection, workspace=args.workspace)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         print("Private contract retry preparation failed.", file=sys.stderr)
         return 1
-    print(f"Prepared one contract retry for each of {len(result['cases'])} development cases.")
+    print(f"Prepared {len(result['cases'])} development retries and {len(result.get('oracle_cases', []))} reference-page cases.")
     return 0
 
 
