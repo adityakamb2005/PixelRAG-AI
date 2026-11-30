@@ -265,3 +265,28 @@ duplicate, malformed and foreign-owned entries. Review any remaining objects
 and provider/version history separately. Account finalization still requires
 session revocation, retained account-record review and reconciliation of any
 late writes or retained copies. [Storage deletion and versioning](https://supabase.com/docs/guides/storage/management/delete-objects)
+
+### Finish retiring a frozen account
+
+Use a private operator connection to the verified project. Keep external writes
+to the account paused, reconcile late operations and provider version history,
+and review the applicable retention requirements before applying this step.
+
+```powershell
+& .\services\api\.venv\Scripts\python.exe -m pixelrag_api.finalize_account --owner $ownerId
+& .\services\api\.venv\Scripts\python.exe -m pixelrag_api.finalize_account --owner $ownerId --apply --confirm-owner $ownerId
+```
+
+Apply mode retires bounded batches of terminal messages, empty conversations and
+resolved request records. Check the receipt after each batch. It rejects an
+unfrozen or recently frozen account, pending work, unresolved uploads, any
+application-bucket object under the owner prefix, and Storage objects owned by that
+user in any bucket. A catalog change observed during the batch rolls back the
+application changes. Both modes require verified DB TLS, managed-project binding
+and full catalog visibility.
+
+After `ready_for_auth_removal`, the authorized project operator can remove that
+UUID through Supabase Auth administration. Then rerun inspection and require
+`auth_absent`. This result confirms the catalog snapshot. Account for the expiry
+of issued JWTs and previously signed URLs, external copies, and backup retention
+in the separate offboarding record. [Supabase user deletion and session behavior](https://supabase.com/docs/guides/auth/managing-user-data)
