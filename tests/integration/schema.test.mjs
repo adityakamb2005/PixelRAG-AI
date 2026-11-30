@@ -229,6 +229,15 @@ test('deployment verifier detects exposed buckets, excessive grants and disabled
   await db.exec('GRANT EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) TO service_role');
   try { await assert.rejects(db.exec(sql), /write gate grants/); }
   finally { await db.exec('REVOKE EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) FROM service_role'); }
+  await db.exec('CREATE ROLE unreviewed_operator; GRANT EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) TO unreviewed_operator');
+  try { await assert.rejects(db.exec(sql), /write gate function security/); }
+  finally { await db.exec('REVOKE EXECUTE ON FUNCTION pixelrag_private.freeze_account(uuid) FROM unreviewed_operator; DROP ROLE unreviewed_operator'); }
+  await db.exec('ALTER FUNCTION pixelrag_private.admit_write(uuid) SET search_path TO public');
+  try { await assert.rejects(db.exec(sql), /write gate function security/); }
+  finally { await db.exec("ALTER FUNCTION pixelrag_private.admit_write(uuid) SET search_path TO ''"); }
+  await db.exec('ALTER FUNCTION pixelrag_private.require_writable_owner() SECURITY INVOKER');
+  try { await assert.rejects(db.exec(sql), /write gate function security/); }
+  finally { await db.exec('ALTER FUNCTION pixelrag_private.require_writable_owner() SECURITY DEFINER'); }
   await db.exec('ALTER TABLE public.processing_jobs DISABLE TRIGGER account_progress');
   try { await assert.rejects(db.exec(sql), /write gate is incomplete/); }
   finally { await db.exec('ALTER TABLE public.processing_jobs ENABLE TRIGGER account_progress'); }

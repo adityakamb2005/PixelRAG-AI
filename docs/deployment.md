@@ -90,8 +90,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Database verification failed.' }
 
 The read-only verifier checks required tables/RLS, browser and service grants,
 composite ownership FKs, runtime indexes, idempotency uniqueness, enqueue privileges,
-private buckets, the restrictive Storage policy and account write gate grants and
-enabled triggers. It selects no document content.
+private buckets, the restrictive Storage policy, enabled account write triggers
+and gate function grants, execution modes and search paths. It selects no
+document content.
 It is a deployment sanity check, not a replacement for behavior tests with real
 users or a migration-history system. Keep the success/exit-code receipt without
 credentials. If 0001 is confirmed applied and 0002 failed, diagnose and apply only

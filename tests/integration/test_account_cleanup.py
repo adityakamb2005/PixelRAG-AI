@@ -8,7 +8,7 @@ import pytest
 from pixelrag_api.repository import Repository
 from pixelrag_api.worker import LostLease
 from test_postgres_races import (
-    cluster, initialized, pool, create_upload, new_owner, queue, wait_for_waiter,
+    ROOT, cluster, initialized, pool, create_upload, new_owner, queue, wait_for_waiter,
 )
 
 
@@ -88,3 +88,14 @@ async def test_freeze_privileges_are_operator_only(pool, role):
     assert not permissions['freeze'] and not permissions['gate_write']
     for name in ('schema_access', 'admit', 'gate_read'):
         assert permissions[name] is (role == 'service_role')
+
+
+async def test_native_catalog_accepts_migration_and_rejects_search_path_drift(pool):
+    verify = (ROOT / "scripts/verify-database.sql").read_text(encoding="utf-8")
+    async with pool.acquire() as conn:
+        await conn.execute(verify)
+        with pytest.raises(asyncpg.RaiseError, match="write gate function security"):
+            async with conn.transaction():
+                await conn.execute("alter function pixelrag_private.admit_write(uuid) set search_path to public")
+                await conn.execute(verify)
+        await conn.execute(verify)

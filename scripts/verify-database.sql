@@ -8,6 +8,7 @@ declare
   index_name text;
   role_name text;
 begin
+  perform pg_catalog.set_config('search_path', 'pg_catalog', true);
   foreach table_name in array tables loop
     if not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'public' and c.relname = table_name and c.relkind = 'r' and c.relrowsecurity) then
@@ -48,6 +49,23 @@ begin
       raise exception 'Account write gate access differs for %', role_name;
     end if;
   end loop;
+  if exists (
+    select from (values ('pixelrag_private.freeze_account(uuid)'::regprocedure, false),
+                        ('pixelrag_private.admit_write(uuid)'::regprocedure, true),
+                        ('pixelrag_private.require_writable_owner()'::regprocedure, true))
+      as expected(function_oid, runs_as_owner)
+    join pg_proc p on p.oid=expected.function_oid
+    where p.prosecdef<>expected.runs_as_owner
+      or not coalesce(p.proconfig @> array['search_path=""'], false)
+      or exists (
+        select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) as a
+        where a.privilege_type='EXECUTE' and a.grantee<>p.proowner
+          and not (p.oid='pixelrag_private.admit_write(uuid)'::regprocedure
+                   and a.grantee='service_role'::regrole and not a.is_grantable)
+      )
+  ) then
+    raise exception 'Account write gate function security differs from the reviewed schema';
+  end if;
   if not (select relrowsecurity from pg_class where oid='pixelrag_private.account_write_gates'::regclass)
     or exists (
       select 1 from (
