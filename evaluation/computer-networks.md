@@ -35,6 +35,54 @@ recomputed result. Structural JSON and citation checks run independently.
 The Advanced Trees V5 experiment is paused. Previous handwritten results and
 metrics retain their original scope. See [Advanced Trees grounding evidence](colab-vlm-results.md).
 
+## Verified free T4 baseline
+
+The completed run used Python 3.13.16, PyTorch 2.13.0+cu130, torchvision
+0.28.0+cu130, the pinned embedding and generation revisions, and FP16. Local
+verification replayed FAISS across both parts and matched all 109 rendered PNG
+checksums against the report. The earlier run stopped before a hardware receipt
+with `colab_tools_unavailable` and exported only its stop receipt. Both ZIPs are
+preserved privately with their independent checksums.
+
+| Measure | Overall | Development | Held out |
+| --- | ---: | ---: | ---: |
+| Hit@1, answerable cases | 18/20 | 8/10 | 10/10 |
+| Hit@3 and Hit@5, answerable cases | 20/20 | 10/10 | 10/10 |
+| All evidence groups in top three and top five | 19/20 | 10/10 | 9/10 |
+| Structurally valid outputs | 19/22 | 9/11 | 10/11 |
+| Fully correct and grounded answers, answerable cases | 6/20 | 1/10 | 5/10 |
+| Incomplete answers | 3 | 2 | 1 |
+| Failed cases, including invalid abstentions | 13 | 8 | 5 |
+| Appropriate abstentions | 0/2 | 0/1 | 0/1 |
+| Exact annotated pages among valid citation IDs | 23/40 | 10/17 | 13/23 |
+
+The assistant visually reviewed all 22 outputs against the original pages and
+the prewritten rubric. Independent human review remains open. Eighteen answers
+cited every annotated group, and one cited part of its required evidence. Extra
+cited pages sometimes corroborated the answer. Citation overlap with the rubric
+and support for an answer's factual claims are distinct measurements. Ten
+outputs made 13 distinct unsupported claims. Both unanswerable cases showed
+non-answer intent, but neither met the answer contract. One additional contract
+failure repeated a source ID. No malformed output was repaired in scoring.
+
+Thirteen answerable cases failed or were incomplete despite complete top-three
+evidence. One held-out multi-part case missed a required page at both top three
+and top five. Its generation error remains confounded by retrieval and has a
+separate provenance-bound reference-page follow-up. The model read direct
+printed statements, some numeric examples, and some exact visual sequences.
+It also mixed nearby table rows, reversed visually encoded relationships,
+substituted a diagram's input for its output, and omitted or contradicted
+evidence during multi-page reasoning. Both correct and incorrect examples
+exist for waveform reading, numerical reasoning, and multi-page reasoning.
+Errors on printed pages show that the pattern also occurs outside handwriting.
+This run fixes the baseline resolution and does not establish a resolution effect.
+
+Rendering took 13.472 s across both parts and all 109 embeddings took 47.901 s.
+Query embedding median was 55.5 ms and FAISS search median was 1.23 ms. VLM
+generation was 15.508 s median and 18.796 s nearest-rank p95 over 22 attempts.
+Generation peaked at 6.2814 GiB allocated and 9.1582 GiB reserved. This is isolated
+T4 evidence. Production Python 3.12/L4 and application acceptance remain open.
+
 ## Free T4 baseline
 
 Create the private notebook and one-upload bundle with
