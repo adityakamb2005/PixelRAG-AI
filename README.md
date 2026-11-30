@@ -15,8 +15,9 @@ The separate Qwen VLM experiment produced a valid answer/citation contract, with
 incomplete v1 explanation; the genuine v2 answer failed assistant visual review on
 rotation/root relationships. Independent human review is pending. Hosted application
 answers and clickable citations remain untested. The
-[comprehensive sprint checkpoint](docs/sprint-2026-11-01.md) records the current fixes,
-tests, provisional retrospective labels and external gates. See
+[latest sprint checkpoint](docs/sprint-2026-11-29.md) records current fixes, tests and
+external gates. The [comprehensive sprint checkpoint](docs/sprint-2026-11-01.md)
+preserves the earlier implementation and provisional retrospective labels. See
 [retrieval evidence](evaluation/colab-results.md), [VLM evidence](evaluation/colab-vlm-results.md)
 and [implementation evidence](docs/implementation-status.md).
 

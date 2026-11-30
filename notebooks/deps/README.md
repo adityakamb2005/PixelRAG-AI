@@ -45,6 +45,7 @@ uv pip install --dry-run --no-deps --require-hashes --only-binary :all: \
 Review changed versions, update the explicit profile checksum in `colab_t4.py`,
 and rerun offline validation before committing a regenerated profile. Never mutate
 the archived historical profile. Resolution and wheel availability do not establish successful T4 inference.
+
 ## CUDA 13 candidate smoke test
 
 The candidate uses a separate CPython 3.13 dependency target and the existing
@@ -86,4 +87,3 @@ After preflight passes, run the same CLI without `--preflight`. Supply
 `--output` alongside the candidate profile flag. Preserve the report with its
 candidate lock identity. Consider candidate selection for the V3 notebook only
 after validating the actual FP16 smoke and VLM imports on that GPU.
-
