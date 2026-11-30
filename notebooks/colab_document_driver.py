@@ -55,46 +55,90 @@ def document_package(workspace, receipt, retrieval, answers, *, oracle=False):
     return archive_path
 
 
-def run_document_baseline():
+def document_checkpoint(parent):
+    receipt = read_receipt(parent / "retrieval-checkpoint.json")
+    retrieval = parent / "retrieval"
+    rankings = retrieval / "rankings.json"
+    require(retrieval.is_dir() and not retrieval.is_symlink() and rankings.is_file()
+            and not rankings.is_symlink() and 0 < rankings.stat().st_size <= 2_000_000
+            and receipt == {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "rankings_sha256": sha(rankings.read_bytes())},
+            "document_retrieval_checkpoint_mismatch")
+    ranking = read_receipt(rankings)
+    require(ranking["completed"] is True and [part["id"] for part in ranking["parts"]] == DOCUMENT_PARTS,
+            "document_retrieval_checkpoint_incomplete")
+    artifacts = [(retrieval / "query-embeddings.npy", ranking["query_vectors_sha256"])]
+    for part in ranking["parts"]:
+        directory = retrieval / part["id"]
+        require(directory.is_dir() and not directory.is_symlink(), "document_checkpoint_invalid_part")
+        artifacts.extend([(directory / "index.faiss", part["index_sha256"]),
+                          (directory / "embeddings.npy", part["vectors_sha256"])])
+    for path, digest in artifacts:
+        require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 1_000_000
+                and sha(path.read_bytes()) == digest, "document_checkpoint_artifact_mismatch")
+    return retrieval
+
+
+def run_document_baseline(resume=""):
     from google.colab import files
 
     workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-", dir=CONTENT))
+    print(f"Private run workspace {workspace.name}", flush=True)
     receipt = {"status": "stopped", "mode": "retrieved", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
                "production_pipeline_verified": False, "semantic_correctness_verified": False}
     retrieval = answers = None
     try:
         print("1/4  Checking the T4 and verifying the single private upload", flush=True)
         receipt["hardware"] = hardware()
-        upload = workspace / "upload.zip"
-        files.upload_file(str(upload))
+        origin = workspace
+        if resume:
+            require(isinstance(resume, str) and re.fullmatch(r"pixelrag-document-[a-z0-9_]{8}", resume)
+                    and (CONTENT / resume).is_dir() and not (CONTENT / resume).is_symlink(),
+                    "document_resume_workspace_missing_or_invalid")
+            origin = CONTENT / resume
+            retrieval = document_checkpoint(origin)
+            receipt["resumed_from"] = resume
+        upload = origin / "upload.zip"
+        if not resume:
+            files.upload_file(str(upload))
         root = unpack_document_bundle(upload, workspace)
         print("2/4  Verifying the candidate dependencies and pinned model snapshots", flush=True)
         env = environment(workspace)
         reusable = CONTENT / "pixelrag-gpu-clr4b95d"
-        if (reusable / "candidate").is_dir() and (reusable / "upstream").is_dir():
+        if resume and all((origin / name).is_dir() and not (origin / name).is_symlink()
+                          for name in ("candidate", "upstream")):
+            env = candidate_environment(env, root, origin)
+            receipt["reused_dependency_cache"] = True
+        elif (reusable / "candidate").is_dir() and (reusable / "upstream").is_dir():
             installed = previous_workspace(str(reusable))
             env = candidate_environment(env, root, installed)
             receipt["reused_dependency_cache"] = True
         else:
             env = install(workspace, root, env)
             receipt["reused_dependency_cache"] = False
-        snapshots = {}
-        for role, generation in (("embedding", False), ("generation", True)):
-            snapshots[role] = model_snapshot(workspace, root, env, generation, {})
+        generation = model_snapshot(workspace, root, env, True, {})
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         runner = [sys.executable, str(root / "notebooks/colab_document_eval.py")]
         input_args = ["--inputs", str(root / "inputs")]
-        print("3/4  Rendering all pages, embedding with Qwen and merging FAISS rankings", flush=True)
-        retrieval = workspace / "retrieval"
-        run(workspace, "retrieval", [*runner, "retrieve", *input_args, "--snapshot", str(snapshots["embedding"]),
-                                      "--output", str(retrieval)], offline, 1800)
+        if retrieval is None:
+            print("3/4  Rendering all pages, embedding with Qwen and merging FAISS rankings", flush=True)
+            embedding = model_snapshot(workspace, root, env, False, {})
+            retrieval = workspace / "retrieval"
+            run(workspace, "retrieval", [*runner, "retrieve", *input_args, "--snapshot", str(embedding),
+                                          "--output", str(retrieval)], offline, 1800)
+            rankings = retrieval / "rankings.json"
+            require(rankings.is_file() and not rankings.is_symlink() and 0 < rankings.stat().st_size <= 2_000_000,
+                    "completed_retrieval_missing_rankings")
+            with (workspace / "retrieval-checkpoint.json").open("x", encoding="utf-8") as file:
+                json.dump({"bundle_sha256": DOCUMENT_BUNDLE_SHA, "rankings_sha256": sha(rankings.read_bytes())}, file)
+        else:
+            print("3/4  Reusing the verified retrieval checkpoint", flush=True)
         print("4/4  Generating baseline answers from retrieved pages and packaging private results", flush=True)
         answers = workspace / "baseline"
-        run(workspace, "generation", [*runner, "generate", *input_args, "--snapshot", str(snapshots["generation"]),
+        run(workspace, "generation", [*runner, "generate", *input_args, "--snapshot", str(generation),
                                        "--retrieval", str(retrieval), "--output", str(answers)], offline, 1800)
         receipt["status"] = "completed"
         global DOCUMENT_RUN_CONTEXT
-        DOCUMENT_RUN_CONTEXT = (workspace, root, snapshots["generation"], offline)
+        DOCUMENT_RUN_CONTEXT = (retrieval, root, generation, offline)
         print(f"Baseline completed in workspace {workspace.name}. Review the private result ZIP.", flush=True)
     except Exception as error:
         receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
@@ -106,7 +150,7 @@ def run_document_oracle():
     from google.colab import files
 
     require("DOCUMENT_RUN_CONTEXT" in globals(), "baseline_runtime_unavailable")
-    baseline, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
+    retrieval, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
     workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-oracle-", dir=CONTENT))
     selection = workspace / "selection.json"
     output = workspace / "oracle"
@@ -117,7 +161,7 @@ def run_document_oracle():
         files.upload_file(str(selection))
         run(workspace, "oracle", [sys.executable, str(root / "notebooks/colab_document_eval.py"),
                                   "generate", "--inputs", str(root / "inputs"), "--snapshot", str(snapshot),
-                                  "--retrieval", str(baseline / "retrieval"), "--oracle", str(selection),
+                                  "--retrieval", str(retrieval), "--oracle", str(selection),
                                   "--output", str(output)], offline, 1800)
         result["status"] = "completed"
     except Exception as error:

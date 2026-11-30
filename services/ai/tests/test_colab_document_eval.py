@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
@@ -89,6 +90,65 @@ def test_model_inputs_reject_reference_files_and_pdf_mutation(visual_source):
     pdf.write_bytes(pdf.read_bytes() + b"%changed")
     with pytest.raises(ValueError, match="subset_checksum_mismatch"):
         runner.read_inputs(directory)
+
+
+def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monkeypatch):
+    base = b"before timeout"
+    cell = builder.notebook_cell(base, {}, ["part-01"])
+    scope = {"__name__": "test_driver"}
+    exec(compile(cell.strip().removesuffix("run_document_baseline()"), "test-corpus-recovery", "exec"), scope)
+    scope["CONTENT"] = tmp_path
+    original = tmp_path / "pixelrag-document-ab123_cd"
+    retrieval = original / "retrieval"
+    part = retrieval / "part-01"
+    part.mkdir(parents=True)
+    (original / "candidate").mkdir()
+    (original / "upstream").mkdir()
+    (original / "upload.zip").write_bytes(base)
+    (part / "index.faiss").write_bytes(b"synthetic index")
+    (part / "embeddings.npy").write_bytes(b"synthetic vectors")
+    (retrieval / "query-embeddings.npy").write_bytes(b"synthetic query")
+    rank = retrieval / "rankings.json"
+    corpus.write_json(rank, {"completed": True, "query_vectors_sha256": corpus.sha(b"synthetic query"),
+                             "parts": [{"id": "part-01", "index_sha256": corpus.sha(b"synthetic index"),
+                                        "vectors_sha256": corpus.sha(b"synthetic vectors")}]})
+    corpus.write_json(original / "retrieval-checkpoint.json", {
+        "bundle_sha256": corpus.sha(base), "rankings_sha256": corpus.sha(rank.read_bytes()),
+    })
+    downloaded = []
+
+    def reject(*_):
+        raise AssertionError("Resume must not upload or install")
+
+    monkeypatch.setitem(sys.modules, "google.colab",
+                        SimpleNamespace(files=SimpleNamespace(upload_file=reject, download=downloaded.append)))
+    scope["hardware"] = lambda: {}
+    scope["unpack_document_bundle"] = lambda upload, work: work if upload.read_bytes() == base else reject()
+    scope["install"] = reject
+    snapshots, stages = [], []
+
+    def snapshot(_work, _root, _env, generation, _diagnostics):
+        assert generation is True
+        snapshots.append(generation)
+        return tmp_path / "generation-model"
+
+    def run(_work, label, command, env, _timeout):
+        assert label == "generation" and env["HF_HUB_OFFLINE"] == "1"
+        assert Path(command[command.index("--retrieval") + 1]) == retrieval
+        output = Path(command[command.index("--output") + 1])
+        output.mkdir()
+        corpus.write_json(output / "answers.json", {"fixture": True})
+        stages.append(label)
+
+    scope.update(model_snapshot=snapshot, run=run)
+    scope["run_document_baseline"](resume=original.name)
+    assert snapshots == [True] and stages == ["generation"]
+    with ZipFile(downloaded[-1]) as result:
+        assert json.loads(result.read("run.json"))["resumed_from"] == original.name
+        assert result.read("retrieval/part-01/index.faiss") == b"synthetic index"
+    (part / "index.faiss").write_bytes(b"changed index")
+    with pytest.raises(scope["ValidationStopped"], match="document_checkpoint_artifact_mismatch"):
+        scope["document_checkpoint"](original)
 
 
 def test_independent_merge_and_cpu_replay(visual_source):

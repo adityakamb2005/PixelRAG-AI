@@ -46,6 +46,12 @@ when present. Model loading happens in separate embedding and generation
 processes. A fresh runtime may install the pinned candidate and fetch the exact
 pinned weights inside Colab.
 
+If generation stops after retrieval finished, paste
+`recover-document-generation.py` into the same connected Colab runtime. Enter
+the original private workspace name printed near the start of the first run.
+Recovery checks the original upload, ranking receipt and stored vectors/indexes
+before running generation. The result is saved in a new workspace.
+
 The run renders both parts with the normal bounded renderer and merges exact
 cosine search across their independent FAISS indexes. It records the top five
 and uses up to the top three original page images for the VLM. This keeps the
