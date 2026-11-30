@@ -95,10 +95,21 @@ class MockAI:
         return {"content": "MOCK transport answer for SQL integration only.", "answer_status": "grounded", "citation_ids": [self.last_hit["id"]], "model": "mock-only"}
 
 
-@pytest.fixture
-async def system():
+@pytest.fixture(scope="module")
+async def runtime_pool():
     url = os.environ["PIXELRAG_RUNTIME_DATABASE_URL"]
     pool = await asyncpg.create_pool(url, min_size=1, max_size=1, ssl=False, timeout=10, command_timeout=10)
+    try:
+        yield pool
+    finally:
+        # PGlite's wire bridge does not complete asyncpg's Terminate handshake.
+        pool.terminate()
+
+
+@pytest.fixture
+async def system(runtime_pool):
+    url = os.environ["PIXELRAG_RUNTIME_DATABASE_URL"]
+    pool = runtime_pool
     owner, foreign = uuid4(), uuid4()
     await pool.execute("INSERT INTO auth.users(id) VALUES($1),($2)", owner, foreign)
     settings = Settings(_env_file=None, database_url=url, supabase_url="https://example.supabase.co",
@@ -109,15 +120,13 @@ async def system():
     ai = MockAI(storage)
     queue = Queue(pool, settings)
     app = create_app(settings, {"config": settings, "repo": repo, "storage": storage, "ai": ai, "auth": MockAuth(), "rate": OwnerRateLimit(1000)})
-    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {owner}"}) as client:
-        yield pool, owner, foreign, repo, storage, ai, queue, client
-    await pool.execute("DELETE FROM documents WHERE owner_id=ANY($1::uuid[])", [owner, foreign])
-    await pool.execute("DELETE FROM conversations WHERE owner_id=ANY($1::uuid[])", [owner, foreign])
-    await pool.execute("DELETE FROM idempotency_requests WHERE owner_id=ANY($1::uuid[])", [owner, foreign])
-    await pool.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])", [owner, foreign])
-    # PGlite's wire bridge does not complete asyncpg's Terminate handshake.
-    # Test-only immediate close avoids treating that emulation limit as SQL failure.
-    pool.terminate()
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {owner}"}) as client:
+            yield pool, owner, foreign, repo, storage, ai, queue, client
+    finally:
+        for table in ("documents", "conversations", "idempotency_requests"):
+            await pool.execute(f"DELETE FROM public.{table} WHERE owner_id=ANY($1::uuid[])", [owner, foreign])
+        await pool.execute("DELETE FROM auth.users WHERE id=ANY($1::uuid[])", [owner, foreign])
 
 
 async def upload(client, key=None):

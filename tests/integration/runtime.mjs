@@ -22,7 +22,9 @@ try {
   await server.start();
   const python = path.join(root, 'services/api/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const code = await new Promise((resolve, reject) => {
-    const child = spawn(python, ['-m', 'pytest', '../../tests/integration/test_runtime.py', '-vv', '--asyncio-mode=auto', '-o', 'asyncio_default_fixture_loop_scope=function', ...(process.argv[2] ? ['-k', process.argv[2]] : [])], {
+    const child = spawn(python, ['-m', 'pytest', '../../tests/integration/test_runtime.py', '-vv', '--asyncio-mode=auto',
+      '-o', 'asyncio_default_fixture_loop_scope=module', '-o', 'asyncio_default_test_loop_scope=module',
+      ...(process.argv[2] ? ['-k', process.argv[2]] : [])], {
       cwd: path.join(root, 'services/api'), stdio: 'inherit',
       env: { ...process.env, PIXELRAG_RUNTIME_DATABASE_URL: `postgresql://postgres@${server.getServerConn()}/postgres`, PIXELRAG_EXPECTED_PUBLIC_OPERATIONS: JSON.stringify(expectedOperations) },
     });

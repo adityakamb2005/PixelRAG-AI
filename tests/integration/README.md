@@ -10,7 +10,7 @@ Install the API test virtualenv, then run `npm run test:runtime` at root for act
 asyncpg calls into API/repository/worker SQL through a loopback PGlite socket. This
 executes upload -> ready -> chat/citation -> deletion with named mock auth/storage/AI,
 plus stale-lease/retry behavior. All numbered migrations run in order. Single serialized
-connection and test-only immediate pool termination are wire-emulation limitations;
+connection reused by all cases and test-only pool termination are wire-emulation limitations;
 real multi-connection lock/restart behavior needs real PostgreSQL integration.
 
 ## Opt-in real private PDF upload/failure probe
