@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import io
 from pathlib import Path
+import shutil
 import sys
 from time import perf_counter
 from uuid import NAMESPACE_URL, uuid5
@@ -28,7 +29,7 @@ from colab_t4 import (
 )
 from colab_vlm import MAX_NEW_TOKENS, MAX_PIXELS, pin, verify_vlm_snapshot
 from pixelrag_ai.config import Settings, UPSTREAM_REVISION
-from pixelrag_ai.model_snapshot import model_pin, verify_snapshot
+from pixelrag_ai.model_snapshot import _root, _verify_file, _verify_file_set, model_pin, prepare_pinned_files, verify_snapshot
 from pixelrag_ai.models import AnswerResponse
 from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
 
@@ -41,6 +42,28 @@ CONTRACT_RETRY_SYSTEM = SYSTEM_PROMPT + (
 CONTRACT_RETRY_PROMPT = {"version": "visual-grounding-contract-retry-v1", "sha256": sha(CONTRACT_RETRY_SYSTEM.encode())}
 PROFILE = "colab-t4-document-visual-baseline-v1"
 PAGE_BYTES = 20_971_520
+CANDIDATE_PIN = ROOT / "notebooks/vlm-candidate-qwen3-vl-4b.json"
+CANDIDATE_MODE = "candidate_4b"
+
+
+def candidate_pin() -> tuple[dict, str]:
+    data = bounded(CANDIDATE_PIN, 20_000)
+    return parse_json(data), sha(data)
+
+
+def prepare_candidate_snapshot(snapshot: Path, model: dict, free_gib: float, *, download: bool) -> None:
+    require(free_gib >= 13.5, "candidate_needs_13_5_gib_free_vram")
+    root = _root(snapshot, model)
+    if download and not (root.is_dir() and all((root / item["path"]).is_file() for item in model["files"])):
+        root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        require(shutil.disk_usage(root.parent).free >= 12 * 1024**3, "candidate_needs_12_gib_free_disk")
+        root, _ = prepare_pinned_files(root, model)
+    _verify_file_set(root, model)
+    for item in model["files"]:
+        _verify_file(root, item)
+    config = read_json(root / "config.json")
+    require(config.get("architectures") == [model["architecture"]] and config.get("model_type") == "qwen3_vl"
+            and not config.get("auto_map"), "candidate_snapshot_identity_mismatch")
 
 
 @dataclass
@@ -169,13 +192,13 @@ def load_selection(path: Path, ranking_bytes: bytes, manifest: dict, rankings: d
     return selection["selection"]
 
 
-def validate_answer(raw: str, sources: list[dict], stopped: bool) -> dict:
+def validate_answer(raw: str, sources: list[dict], stopped: bool, *, model_id: str | None = None) -> dict:
     require(stopped, "generation_no_eos")
     require(0 < len(raw) <= 16_000, "answer_size_limit")
     value = parse_json(raw.encode("utf-8"))
     require(isinstance(value, dict) and set(value) == {"content", "answer_status", "citation_ids"},
             "answer_schema_mismatch")
-    parsed = AnswerResponse.model_validate({**value, "model": pin()["model_id"]})
+    parsed = AnswerResponse.model_validate({**value, "model": model_id or pin()["model_id"]})
     citations = [str(uid) for uid in parsed.citation_ids]
     require(bool(parsed.content.strip()) and len(citations) == len(set(citations))
             and set(citations) <= {row["citation_id"] for row in sources}
@@ -226,8 +249,10 @@ def generate(torch, model, processor, question: str, evidence: list[tuple[dict, 
 
 
 def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None, *,
-                   contract_retry: Path | None = None) -> None:
-    require(oracle is None or contract_retry is None, "generation_modes_are_exclusive")
+                   contract_retry: Path | None = None, candidate_4b: Path | None = None,
+                   download_candidate: bool = False) -> None:
+    require(sum(mode is not None for mode in (oracle, contract_retry, candidate_4b)) <= 1, "generation_modes_are_exclusive")
+    require(not download_candidate or candidate_4b is not None, "candidate_download_needs_comparison")
     manifest, questions = read_inputs(inputs)
     ranking_bytes = bounded(retrieval / "rankings.json", 2_000_000)
     ranking_report = parse_json(ranking_bytes)
@@ -254,6 +279,11 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         selected = load_selection(contract_retry, ranking_bytes, manifest, rankings)
         require(bool(selected) and all(pages == retrieved[identifier] for identifier, pages in selected.items()),
                 "retry_retrieved_sources_changed")
+    elif candidate_4b is not None:
+        mode = CANDIDATE_MODE
+        selected = load_selection(candidate_4b, ranking_bytes, manifest, rankings)
+        require(bool(selected) and all(pages == retrieved[identifier] for identifier, pages in selected.items()),
+                "candidate_retrieved_sources_changed")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     if not selected:
         write_json(output / "answers.json", {"completed": True, "mode": mode, "rankings_sha256": sha(ranking_bytes),
@@ -261,7 +291,15 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         return
     torch, dependencies, runtime = gpu_preflight()
     require(dependencies == ranking_report["dependency_profile"], "generation_dependency_profile_mismatch")
-    verify_vlm_snapshot(snapshot)
+    identity = {}
+    model = pin()
+    if candidate_4b is None:
+        verify_vlm_snapshot(snapshot)
+    else:
+        model, manifest_sha = candidate_pin()
+        prepare_candidate_snapshot(snapshot, model, runtime["memory"]["free_gib"], download=download_candidate)
+        identity["model_file_manifest_sha256"] = manifest_sha
+    model_id, model_revision = model["model_id"], model["revision"]
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
     (model, processor), load = measured(torch, lambda: load_fp16(
         torch, snapshot, Qwen3VLForConditionalGeneration, AutoProcessor,
@@ -276,7 +314,7 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
                                                                system_prompt=system_prompt))
         row = {"id": item["id"], "sources": sources, "token_usage": tokens, "generation": stats, "raw_output": raw}
         try:
-            row["answer"] = validate_answer(raw, sources, tokens["eos_reached"])
+            row["answer"] = validate_answer(raw, sources, tokens["eos_reached"], model_id=model_id)
             row["output_contract_valid"] = True
         except (TypeError, ValueError):
             row.update(output_contract_valid=False, error_code="answer_contract_failed")
@@ -285,7 +323,7 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         print(f"Generated {len(results)}/{len(selected)} ({mode})", flush=True)
     write_json(output / "answers.json", {"schema_version": 1, "completed": True, "profile": PROFILE,
         "mode": mode, "rankings_sha256": sha(ranking_bytes), "dependencies": dependencies, "runtime": runtime,
-        "prompt": prompt, "model_revision": pin()["revision"], "snapshot_checksums_verified": True,
+        "prompt": prompt, "model_revision": model_revision, "snapshot_checksums_verified": True, **identity,
         "model_load": load, "generation_executed": True, "independent_grounding_review_complete": False,
         "application_citations_verified": False, "answers": results})
 
@@ -299,14 +337,18 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--oracle", type=Path)
     mode.add_argument("--contract-retry", type=Path)
+    mode.add_argument("--candidate-4b", type=Path)
+    parser.add_argument("--download-candidate", action="store_true")
     args = parser.parse_args()
     try:
         if args.stage == "retrieve":
-            require(args.oracle is None and args.contract_retry is None and args.retrieval is None, "retrieval_rejects_labels")
+            require(all(value is None for value in (args.oracle, args.contract_retry, args.candidate_4b, args.retrieval))
+                    and not args.download_candidate, "retrieval_rejects_labels")
             run_retrieval(args.inputs, args.snapshot, args.output)
         else:
             require(args.retrieval is not None, "retrieval_artifacts_required")
-            run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle, contract_retry=args.contract_retry)
+            run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle, contract_retry=args.contract_retry,
+                           candidate_4b=args.candidate_4b, download_candidate=args.download_candidate)
         return 0
     except Exception as error:
         # Child diagnostics and notebook output stay free of document content.

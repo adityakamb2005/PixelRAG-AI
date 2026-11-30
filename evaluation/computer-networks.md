@@ -194,6 +194,10 @@ separate stop receipts if a stage fails. Import it with `--combined-baseline` an
 the same remaining verifier arguments. The held-out oracle case is diagnostic and
 does not enter the development retry or baseline score.
 
+The [generation model comparison](vlm-candidates.md) defines a separate paired
+test that keeps the same development questions, images and prompt while changing
+the generation model.
+
 ## Lessons from the handwritten baseline
 
 The previously verified Advanced Trees retrieval found the intended page at

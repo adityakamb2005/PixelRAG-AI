@@ -16,19 +16,26 @@ from document_corpus import bounded, read_json, require, sha, write_json
 
 
 def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
-            oracle_selection: Path | None = None, workspace: str | None = None) -> dict:
+            oracle_selection: Path | None = None, workspace: str | None = None, candidate_4b: bool = False) -> dict:
     builder = runpy.run_path(str(ROOT / "scripts/prepare-document-colab.py"))
     verifier = runpy.run_path(str(ROOT / "scripts/verify-document-evaluation.py"))
+    require(not candidate_4b or oracle_selection is None, "followup_modes_are_exclusive")
     receipt = read_json(bundle / "verification.json")
     source = bounded(bundle / "pixelrag-document-evaluation-input.zip", builder["MAX_BUNDLE"])
     require(sha(source) == receipt["bundle_sha256"], "original_retry_bundle_changed")
     retrieval, rankings, _, cases, answer_digest = verifier["followup_context"](
-        baseline, prepared, receipt["bundle_sha256"], mode="contract_retry")
+        baseline, prepared, receipt["bundle_sha256"], mode="candidate_4b" if candidate_4b else "contract_retry")
     parts = [part["id"] for part in retrieval["parts"]]
     driver = builder["notebook_cell"](source, receipt["members"], parts).removesuffix("run_document_baseline()\n")
     runner = subprocess.check_output(["git", "show", ":notebooks/colab_document_eval.py"], cwd=ROOT, timeout=15)
     require(0 < len(runner) <= builder["MAX_SOURCE"], "retry_runner_source_limit")
     compile(runner, "contract-retry-runner", "exec")
+    candidate_manifest = None
+    if candidate_4b:
+        candidate_manifest = subprocess.check_output(["git", "show", ":notebooks/vlm-candidate-qwen3-vl-4b.json"],
+                                                     cwd=ROOT, timeout=15)
+        _, expected_sha = verifier["candidate_pin"]()
+        require(sha(candidate_manifest) == expected_sha, "candidate_pin_mismatch")
     selection = {"ranking_sha256": sha(rankings), "selection": cases}
     oracle = None
     if oracle_selection is not None:
@@ -47,8 +54,10 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
             f"require(sha(runner_source) == {sha(runner)!r}, 'retry_runner_source_changed')\n"
             f"workspace_name = {workspace_input}\n"
             f"run_document_contract_retry(workspace_name, {selection!r}, {answer_digest!r}, runner_source, "
-            f"oracle_selection={oracle!r})\n")
+            f"oracle_selection={oracle!r}, candidate_manifest={candidate_manifest!r})\n")
     filename = "run-document-followups.py" if oracle is not None else "run-document-contract-retry.py"
+    if candidate_4b:
+        filename = "run-document-candidate-4b.py"
     compile(cell, filename, "exec")
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     with (destination / filename).open("x", encoding="utf-8", newline="\n") as stream:
@@ -59,6 +68,8 @@ def prepare(bundle: Path, baseline: Path, prepared: Path, destination: Path, *,
     if oracle is not None:
         result["oracle_cases"] = list(oracle["selection"])
         result["held_out_cases_included_in_retries"] = result.pop("held_out_cases_included")
+    if candidate_manifest is not None:
+        result["candidate_model_manifest_sha256"] = sha(candidate_manifest)
     write_json(destination / "verification.json", result)
     return result
 
@@ -69,16 +80,20 @@ def main() -> int:
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--oracle-selection", type=Path, help="Include the verified reference-page run in the same cell")
     parser.add_argument("--workspace", help="Pin a known existing Colab workspace to avoid a prompt")
+    parser.add_argument("--candidate-4b", action="store_true", help="Prepare a separate 4B comparison on development cases")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/colab").resolve()), "private_followup_destination_required")
         result = prepare(args.bundle, args.baseline, args.prepared, destination,
-                         oracle_selection=args.oracle_selection, workspace=args.workspace)
+                         oracle_selection=args.oracle_selection, workspace=args.workspace, candidate_4b=args.candidate_4b)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         print("Private contract retry preparation failed.", file=sys.stderr)
         return 1
-    print(f"Prepared {len(result['cases'])} development retries and {len(result.get('oracle_cases', []))} reference-page cases.")
+    if args.candidate_4b:
+        print(f"Prepared {len(result['cases'])} paired development cases for the 4B candidate.")
+    else:
+        print(f"Prepared {len(result['cases'])} development retries and {len(result.get('oracle_cases', []))} reference-page cases.")
     return 0
 
 

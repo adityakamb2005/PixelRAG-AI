@@ -199,10 +199,11 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
             with plan.open("x", encoding="utf-8") as stream:
                 json.dump(selection, stream)
             print(f"Generating {len(selection['selection'])} cases ({mode})", flush=True)
-            flag = "--oracle" if mode == "oracle" else "--contract-retry"
+            flag = {"oracle": "--oracle", "contract_retry": "--contract-retry", "candidate_4b": "--candidate-4b"}[mode]
+            extra = ["--download-candidate"] if mode == "candidate_4b" else []
             run(workspace, mode, [sys.executable, str(runner), "generate", "--inputs", str(inputs),
                                   "--snapshot", str(snapshot), "--retrieval", str(retrieval),
-                                  flag, str(plan), "--output", str(output)], offline, 1800)
+                                  flag, str(plan), "--output", str(output), *extra], offline, 1800)
             result["status"] = "completed"
     except Exception as error:
         result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
@@ -210,9 +211,12 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
     return document_package(workspace, result, None, output, oracle=True)
 
 
-def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None):
+def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
+                                candidate_manifest=None):
     from google.colab import files
 
+    require(oracle_selection is None or candidate_manifest is None, "followup_modes_are_exclusive")
+    mode = "candidate_4b" if candidate_manifest is not None else "contract_retry"
     workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-followups-", dir=CONTENT))
     receipt = {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "production_pipeline_verified": False,
                "semantic_correctness_verified": False}
@@ -233,7 +237,15 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         receipt["baseline_answers_sha256"] = baseline_digest
         root = unpack_document_bundle(origin / "upload.zip", workspace)
         env, receipt["reused_dependency_cache"] = document_dependencies(workspace, root, origin, install_missing=False)
-        snapshot = model_snapshot(workspace, root, env, True, {})
+        if candidate_manifest is None:
+            snapshot = model_snapshot(workspace, root, env, True, {})
+        else:
+            manifest = json.loads(candidate_manifest)
+            revision = manifest["revision"]
+            require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid_candidate_snapshot_revision")
+            with (root / "notebooks/vlm-candidate-qwen3-vl-4b.json").open("xb") as stream:
+                stream.write(candidate_manifest)
+            snapshot = CONTENT / "pixelrag-candidate-models" / revision
         offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         retry_runner = root / "notebooks" / "colab_document_contract_retry.py"
         with retry_runner.open("xb") as stream:
@@ -247,7 +259,7 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
         oracle_runner = root / "notebooks/colab_document_eval.py" if root is not None else None
         oracle = document_followup_step(workspace / "oracle", "oracle", oracle_runner, inputs, snapshot,
                                         retrieval, offline, oracle_selection, receipt)
-    retry = document_followup_step(workspace / "contract-retry", "contract_retry", retry_runner, inputs, snapshot,
+    retry = document_followup_step(workspace / mode.replace("_", "-"), mode, retry_runner, inputs, snapshot,
                                    retrieval, offline, selection, receipt)
     if oracle_selection is None:
         files.download(str(retry))

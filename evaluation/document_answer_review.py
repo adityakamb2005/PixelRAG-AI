@@ -27,7 +27,7 @@ def summarize(answers_raw: bytes, reference_raw: bytes, review: dict, *, ranking
             and review["answer_sha256"] == sha(answers_raw)
             and review["reference_sha256"] == sha(reference_raw)
             and review["reviewer_kind"] in ("assistant", "independent_human")
-            and answers["completed"] is True and answers["mode"] in ("retrieved", "oracle", "contract_retry")
+            and answers["completed"] is True and answers["mode"] in ("retrieved", "oracle", "contract_retry", "candidate_4b")
             and isinstance(review["cases"], dict), "review_provenance_mismatch")
     rows = answers["answers"]
     ids = [row["id"] for row in rows]

@@ -24,7 +24,9 @@ from document_corpus import (
     validate_questions, validate_references, validated_rankings, write_json,
 )
 from document_answer_review import template as review_template
-from colab_document_eval import CONTRACT_RETRY_PROMPT, PROMPT, PROFILE, PartIndex, merge_question, validate_answer
+from colab_document_eval import (
+    CANDIDATE_MODE, CONTRACT_RETRY_PROMPT, PROMPT, PROFILE, PartIndex, candidate_pin, merge_question, validate_answer,
+)
 from colab_retrieval import validate_pages
 from colab_t4 import CANDIDATE_DEPENDENCY_PROFILE, dependency_identity, dependency_versions
 from colab_vlm import MAX_PIXELS, MAX_NEW_TOKENS, pin
@@ -158,7 +160,12 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
         return {"evaluated_cases": 0}
     validate_runtime(report, "dependencies")
     expected_prompt = CONTRACT_RETRY_PROMPT if mode == "contract_retry" else PROMPT
-    require(report["profile"] == PROFILE and report["model_revision"] == pin()["revision"]
+    model = pin()
+    if mode == CANDIDATE_MODE:
+        model, manifest_sha = candidate_pin()
+        require(report.get("model_file_manifest_sha256") == manifest_sha, "candidate_model_manifest_changed")
+        require(report["runtime"]["memory"]["free_gib"] >= 13.5, "candidate_hardware_budget_unverified")
+    require(report["profile"] == PROFILE and report["model_revision"] == model["revision"]
             and report["prompt"] == expected_prompt and report["snapshot_checksums_verified"] is True
             and report["generation_executed"] is True and report["independent_grounding_review_complete"] is False
             and report["application_citations_verified"] is False, "generation_scope_mismatch")
@@ -186,7 +193,7 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
                         and g[0] == 1 and g[1] % 2 == g[2] % 2 == 0
                         and g[1] * g[2] * 256 <= MAX_PIXELS for g in grid), "generation_budget_evidence_invalid")
         try:
-            answer = validate_answer(row["raw_output"], sources, tokens["eos_reached"])
+            answer = validate_answer(row["raw_output"], sources, tokens["eos_reached"], model_id=model["model_id"])
         except (ValueError, TypeError):
             require(row["output_contract_valid"] is False and "answer" not in row, "generation_contract_was_changed")
             answer = None
@@ -288,7 +295,7 @@ def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mo
             "baseline_rankings_changed")
     retrieval, rankings = verify_rankings(ranking_bytes, manifest, questions, baseline_members)
     baseline_answer_sha = None
-    if mode == "contract_retry":
+    if mode in ("contract_retry", CANDIDATE_MODE):
         baseline_answers = baseline_members["generation/answers.json"]
         baseline_answer_sha = sha(baseline_answers)
         answers = parse_json(baseline_answers)
@@ -297,8 +304,9 @@ def followup_context(baseline: Path, prepared: Path, expected_bundle: str, *, mo
         require(all(parse_json(baseline_members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
                 "persisted_answer_copy_changed")
         selections = {row["id"]: sources[row["id"]] for row in answers["answers"]
-                      if row["output_contract_valid"] is False and references["references"][row["id"]]["split"] == "development"}
-        require(bool(selections), "no_development_contract_failures")
+                      if references["references"][row["id"]]["split"] == "development"
+                      and (mode == CANDIDATE_MODE or row["output_contract_valid"] is False)}
+        require(bool(selections), "no_development_cases_for_followup")
     else:
         selections = oracle_selection(retrieval, manifest, questions, references)
     return retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha
@@ -316,12 +324,19 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode and run["status"] == "completed"
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
             "followup_archive_lineage_mismatch")
-    if mode == "contract_retry":
+    if mode in ("contract_retry", CANDIDATE_MODE):
         require(run.get("baseline_answers_sha256") == baseline_answer_sha, "retry_baseline_answers_changed")
     answer_bytes = members["generation/answers.json"]
     answers = parse_json(answer_bytes)
     rank_hash = sha(ranking_bytes)
     review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode=mode)
+    if mode == CANDIDATE_MODE:
+        before = bounded(baseline / "answers.json", 2_000_000)
+        require(sha(before) == baseline_answer_sha, "candidate_baseline_answers_changed")
+        tokens = {row["id"]: row["token_usage"] for row in parse_json(before)["answers"]}
+        require(all(all(row["token_usage"][field] == tokens[row["id"]][field]
+                        for field in ("input_tokens", "image_grid_thw")) for row in answers["answers"]),
+                "candidate_input_processing_changed")
     require(all(parse_json(members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
             "persisted_followup_answer_copy_changed")
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -383,6 +398,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
     mode.add_argument("--retry-baseline", type=Path, help="Previously verified baseline directory for a contract-retry result")
+    mode.add_argument("--candidate-baseline", type=Path, help="Previously verified baseline directory for a 4B comparison")
     mode.add_argument("--combined-baseline", type=Path, help="Previously verified baseline directory for a combined result")
     mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
@@ -392,10 +408,9 @@ def main() -> int:
         bundle = read_json(args.bundle_receipt)["bundle_sha256"]
         if args.combined_baseline:
             receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination, bundle)
-        elif args.oracle_baseline or args.retry_baseline:
-            receipt = verify_and_import_followup(args.archive, args.oracle_baseline or args.retry_baseline,
-                                                 args.prepared, destination, bundle,
-                                                 mode="oracle" if args.oracle_baseline else "contract_retry")
+        elif baseline := args.oracle_baseline or args.retry_baseline or args.candidate_baseline:
+            scope = "oracle" if args.oracle_baseline else ("contract_retry" if args.retry_baseline else CANDIDATE_MODE)
+            receipt = verify_and_import_followup(args.archive, baseline, args.prepared, destination, bundle, mode=scope)
         else:
             receipt = verify_and_import(args.archive, args.prepared, destination, bundle, retrieval_only=args.retrieval_only)
         print({"verified": True, **receipt})

@@ -406,7 +406,7 @@ def test_retry_runs_one_selected_case_with_same_sources(visual_source, tmp_path,
         runner.run_generation(prepared, tmp_path, retrieved, tmp_path / "bad", contract_retry=plan)
     plan.unlink()
     corpus.write_json(plan, {"ranking_sha256": digest, "selection": {"q001": [1, 2, 3]}})
-    monkeypatch.setattr(runner, "gpu_preflight", lambda: (None, dependencies, {}))
+    monkeypatch.setattr(runner, "gpu_preflight", lambda: (None, dependencies, {"memory": {"free_gib": 14.5}}))
     monkeypatch.setattr(runner, "measured", lambda _torch, invoke: (invoke(), {}))
     monkeypatch.setattr(runner, "verify_vlm_snapshot", lambda _path: None)
     monkeypatch.setattr(runner, "load_fp16", lambda *_args: (None, None))
@@ -426,6 +426,42 @@ def test_retry_runs_one_selected_case_with_same_sources(visual_source, tmp_path,
     report = corpus.read_json(result / "answers.json")
     assert report["mode"] == "contract_retry" and report["prompt"] == runner.CONTRACT_RETRY_PROMPT
     assert report["prompt"] != runner.PROMPT and report["answers"][0]["output_contract_valid"] is True
+
+    snapshots = []
+    monkeypatch.setattr(runner, "prepare_candidate_snapshot", lambda path, model, free_gib, *, download:
+                        snapshots.append((path, model["model_id"], free_gib, download)))
+    candidate, manifest_sha = runner.candidate_pin()
+    snapshot = tmp_path / candidate["revision"]
+    comparison = tmp_path / "comparison"
+    runner.run_generation(prepared, snapshot, retrieved, comparison, candidate_4b=plan, download_candidate=True)
+    result = corpus.read_json(comparison / "answers.json")
+    assert result["mode"] == runner.CANDIDATE_MODE and result["prompt"] == runner.PROMPT
+    assert result["model_file_manifest_sha256"] == manifest_sha and result["model_revision"] == candidate["revision"]
+    assert result["answers"][0]["answer"]["model"] == candidate["model_id"]
+    assert calls[-1] == (questions[0]["query"], [1, 2, 3], runner.SYSTEM_PROMPT)
+    assert snapshots == [(snapshot, candidate["model_id"], 14.5, True)]
+
+
+def test_candidate_snapshot_checks_memory_hashes_and_builtin_model_identity(tmp_path, monkeypatch):
+    model, _ = runner.candidate_pin()
+    assert model["model_id"] == "Qwen/Qwen3-VL-4B-Instruct" and len(model["files"]) == 12
+    snapshot = tmp_path / model["revision"]
+    monkeypatch.setattr(runner, "prepare_pinned_files", lambda *_: pytest.fail("Unexpected download"))
+    with pytest.raises(ValueError, match="candidate_needs_13_5_gib_free_vram"):
+        runner.prepare_candidate_snapshot(snapshot, model, 12.0, download=True)
+    snapshot.mkdir()
+    config = snapshot / "config.json"
+    corpus.write_json(config, {"architectures": [model["architecture"]], "model_type": "qwen3_vl"})
+    data = config.read_bytes()
+    fixture = {**model, "files": [{"path": config.name, "sha256": corpus.sha(data), "size": len(data)}]}
+    runner.prepare_candidate_snapshot(snapshot, fixture, 14.5, download=False)
+    config.write_bytes(data + b" ")
+    with pytest.raises(ValueError, match="snapshot_checksum_mismatch"):
+        runner.prepare_candidate_snapshot(snapshot, fixture, 14.5, download=False)
+    config.write_bytes(b'{"model_type":"qwen3_vl","auto_map":{"unsafe":true}}')
+    fixture["files"][0].update(sha256=corpus.sha(config.read_bytes()), size=config.stat().st_size)
+    with pytest.raises(ValueError, match="candidate_snapshot_identity_mismatch"):
+        runner.prepare_candidate_snapshot(snapshot, fixture, 14.5, download=False)
 
 
 def test_answer_checks_selected_citations_and_abstention():
@@ -559,6 +595,9 @@ def test_retry_selection_excludes_held_out_and_valid_answers(visual_source, tmp_
     monkeypatch.setattr(verifier, "check_answer_rows", lambda *_, **_kwargs: {})
     *_, selected, digest = verifier.followup_context(baseline, prepared, record["bundle_sha256"], mode="contract_retry")
     assert selected == {"q001": [1, 2, 3]} and digest == corpus.sha(answer_bytes)
+    *_, candidate, candidate_digest = verifier.followup_context(baseline, prepared, record["bundle_sha256"],
+                                                                 mode=runner.CANDIDATE_MODE)
+    assert list(candidate) == ["q001", "q003"] and candidate_digest == digest
 
 
 def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answers():
