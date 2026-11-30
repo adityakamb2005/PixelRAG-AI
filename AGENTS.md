@@ -51,31 +51,39 @@ project when independent tasks benefit; coordinate path ownership first.
 
 ## Completion
 
-### Permanent Git commit policy
+### Permanent Git commit and push policy
 
-This policy applies to every future PixelRAG-AI development session.
+This policy applies to every future PixelRAG-AI development session. The user
+has granted standing authorization to push completed, validated work to
+`origin/main`.
 
-- Every completed logical development task must end with a reviewed, appropriately
-  validated local Git commit. Do not defer completed and validated implementation
-  work to a separate checkpoint.
+- Review and validate each completed logical development task, then create a
+  descriptive, logically scoped conventional commit. Push it immediately once
+  the pre-push checks below pass.
 - Review the working tree, tracked diffs and relevant untracked files. Preserve
   existing work and stage only task-relevant files explicitly by path; never use
   `git add .` or `git add -A`.
 - Run validation appropriate to the change and resource constraints. Before each
   commit inspect `git diff --cached`, run `git diff --cached --check`, and verify
-  the staged file list contains no secrets, private documents, model weights,
-  embeddings, generated caches or unrelated changes. Preserve all repository
-  security, evidence and ownership requirements; never bypass Git hooks.
-- Use descriptive conventional commit messages and keep commits logically scoped.
-  Do not amend existing commits or rewrite history without explicit authorization.
+  the staged file list contains no credentials, private PDFs or other documents,
+  model weights, embeddings, private evaluation artifacts, temporary files,
+  generated caches or unrelated changes. Preserve repository security, evidence
+  and ownership requirements.
+- Before pushing, fetch `origin` and verify that updating `origin/main` from
+  local `main` is a fast-forward. Review all unpublished commits for private
+  artifacts and credentials, including files removed in later commits. Push
+  only reviewed, validated commits using `git push origin main`.
+- Verify that the remote `refs/heads/main` resolves to the pushed commit. If
+  remote history diverges, a security finding is confirmed, or a push or
+  synchronization check fails, stop and report the blocker. Never force-push,
+  bypass hooks or overwrite remote changes. Do not amend existing commits or
+  rewrite history without explicit authorization.
 - If material defects or required validation blockers remain, report them precisely
   and leave the affected work uncommitted. Preserve that work for continuation;
   do not describe it as completed or validated.
-- After every task report the commit hash and message, validation actually executed
-  (including failures, skips and blockers), and final Git status. If no commit was
-  created, state why.
-- Do not push without explicit user authorization. A request to commit does not
-  authorize a push.
+- After every task report the commit hash and message, validation actually
+  executed (including failures, skips and blockers), the push and synchronization
+  results, and final Git status. If a commit or push was blocked, state why.
 
 ### Windows Development Storage and Resource Constraints
 
