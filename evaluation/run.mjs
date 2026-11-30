@@ -28,12 +28,17 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
+function secureTransport(url) {
+  return url.protocol === 'https:' ||
+    (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+}
+
 function validSignedAsset(asset, types) {
   const expiry = Date.parse(asset?.expires_at);
   if (!types.includes(asset?.content_type) || !Number.isFinite(expiry) || expiry <= Date.now()) return false;
   try {
     const url = new URL(asset.url);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+    return secureTransport(url) && !url.username && !url.password;
   } catch {
     return false;
   }
@@ -67,7 +72,7 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
   const base = new URL(apiUrl);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/')
     throw new Error('API URL must be an HTTP(S) origin.');
-  if (base.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))
+  if (!secureTransport(base))
     throw new Error('Remote API requires HTTPS.');
   if (!token) throw new Error('A real user access token is required.');
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw new Error('Evaluation timeout must be positive and at most 24 hours.');

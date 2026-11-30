@@ -80,6 +80,21 @@ test('evaluator catches changed persisted citations and invalid original viewer 
   assert.equal(invalid.automatic_gate_pass, false);
 });
 
+test('signed sources must use HTTPS outside loopback', async () => {
+  const run = fetchImpl => runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf, fetchImpl });
+  const invalid = await run(fixtureTransport({ original: { url: 'http://storage.invalid/original' } }));
+  assert.equal(invalid.original_pdf_source_authorized, false);
+  assert.equal(invalid.automatic_gate_pass, false);
+  const fetchImpl = fixtureTransport({ original: { url: 'http://127.0.0.1:8080/original' } });
+  const invalidImage = await run(async (url, options) => {
+    const response = await fetchImpl(url, options);
+    return url.pathname.endsWith('/image') ? Response.json({ ...await response.json(), url: 'http://storage.invalid/image' }) : response;
+  });
+  assert.equal(invalidImage.original_pdf_source_authorized, true);
+  assert.equal(invalidImage.results[0].source_membership_valid, false);
+  assert.equal(invalidImage.automatic_gate_pass, false);
+});
+
 test('evaluation refuses wrong PDF bytes and remote cleartext before API calls', async () => {
   await assert.rejects(runEvaluation({ apiUrl: 'http://remote.invalid', token: 'test', manifest, pdf }), /HTTPS/);
   await assert.rejects(runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test', manifest, pdf: Buffer.from('different') }), /does not match/);
