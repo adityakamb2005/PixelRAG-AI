@@ -92,6 +92,10 @@ reports. Generate its separate input ZIP from the authorized source files.
 services/ai/.venv/Scripts/python.exe scripts/prepare-complete-colab.py
 ```
 
+The source archive is rebuilt from revision `2f48baa` and checked against the
+original notebook digest. The local clone must include that commit. Current
+staged or working-tree files do not change this historical bundle.
+
 Select free **T4 GPU** in a private Python 3.13 Colab session. Use **Runtime → Run
 all**, then choose the printed `pixelrag-complete-gpu-input.zip` when prompted.
 Save the result ZIP to `.local/evaluation/colab/complete-gpu/` on A:. Each run

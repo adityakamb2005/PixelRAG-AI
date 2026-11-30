@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "notebooks"), str(ROOT / "services/ai/src")]
 from colab_vlm import regular, select_source
 
+SOURCE_REVISION = "2f48baada8fa8b7b19d0d4095195b016891edcf1"
 SOURCE_SHA256 = "54ccbe50402ed86cb5f7de7ce20fdc8aabafcbadc5d51e510723f256a0953ca6"
 AI_SOURCES = (
     "__init__.py", "config.py", "embedding.py", "engine.py", "errors.py", "http_limits.py",
@@ -37,11 +38,11 @@ def sha(data: bytes) -> str:
 
 
 def source_archive() -> bytes:
-    # Store exact Git blob bytes and fixed ZIP headers, independent of Windows checkout line endings.
+    # Use the recorded source, even after production or another experiment changes.
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_STORED) as archive:
         for name in sorted(SOURCE_FILES):
-            data = subprocess.run(["git", "show", f":{name}"], cwd=ROOT, check=True,
+            data = subprocess.run(["git", "show", f"{SOURCE_REVISION}:{name}"], cwd=ROOT, check=True,
                                   capture_output=True, timeout=10).stdout
             if not 0 < len(data) <= 1_000_000:
                 raise ValueError("source_blob_size_invalid")
