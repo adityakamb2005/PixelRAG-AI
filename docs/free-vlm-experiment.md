@@ -105,6 +105,17 @@ generation and verification JSON for both variants. A stopped run identifies the
 failing stage and preserves available evidence. Keep the ZIPs and their contents
 private. Review both actual answers against the diagram after execution.
 
+To resume an interrupted run while its Colab runtime is still connected, paste
+the updated notebook **code cell** into that same notebook and set
+`RESUME_WORKSPACE` to the earlier `/content/pixelrag-gpu-…` directory. Run
+only the new cell. It checks the existing upload, uses the existing install,
+and reruns the full GPU preflight before proceeding. A fresh output directory
+preserves the previous logs. The new result receipt records whether the earlier
+preflight stdout contained one JSON object, mixed output, or unusable output.
+It records sizes and error locations without copying raw child logs. If Colab
+has replaced the runtime and removed the directory, leave the setting blank and
+run the updated notebook with the same input ZIP.
+
 ### Generation-only notebook
 
 From the repository root, prepare a fresh bundle from the verified original PDF,

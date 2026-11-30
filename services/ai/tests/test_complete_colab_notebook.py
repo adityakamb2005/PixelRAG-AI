@@ -79,22 +79,86 @@ def write_json(path, value):
     return path
 
 
+def test_preflight_accepts_a_single_pretty_receipt_with_library_stdout(notebook, tmp_path):
+    env = notebook["environment"](tmp_path)
+    path = notebook["run"](tmp_path, "preflight", [sys.executable, "-c", """
+import json, sys
+print("Library diagnostic before the JSON receipt")
+print(json.dumps({"selected_dtype":"float16","nested":{"verified":True}}, indent=2))
+print("Library message printed at shutdown")
+print("Native import warning", file=sys.stderr)
+"""], env, 15)
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(path.read_bytes())
+    diagnostics = {}
+    assert notebook["stdout_receipt"](path, diagnostics)["nested"]["verified"] is True
+    assert diagnostics["preflight"]["status"] == "mixed_stdout"
+    assert diagnostics["preflight"]["non_json_lines"] == 2
+    assert "warning" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("stdout", "code"), [
+    ("diagnostic only", "child_stdout_receipt_missing"),
+    ('note\n{"open":', "malformed_child_stdout_receipt"),
+    ('{"one":true}\n{"two":true}', "ambiguous_child_stdout_receipt"),
+    ('{"one":true}{"two":true}', "malformed_child_stdout_receipt"),
+    ("", "child_stdout_empty_or_oversized"),
+])
+def test_child_receipt_fails_closed_for_missing_malformed_or_ambiguous_stdout(notebook, tmp_path, stdout, code):
+    path = tmp_path / "preflight.stdout"
+    path.write_text(stdout, encoding="utf-8")
+    diagnostics = {}
+    with pytest.raises(notebook["ValidationStopped"], match=code):
+        notebook["stdout_receipt"](path, diagnostics)
+    assert diagnostics["preflight"]["status"] in ("unreadable", "ambiguous", "malformed")
+
+
+def test_resume_rejects_paths_outside_the_workflow_and_missing_installs(notebook, tmp_path, monkeypatch):
+    monkeypatch.setitem(notebook, "CONTENT", tmp_path)
+    with pytest.raises(notebook["ValidationStopped"], match="resume_workspace_path_invalid"):
+        notebook["previous_workspace"](str(tmp_path / "outside" / "pixelrag-gpu-clr4b95d"))
+    prior = tmp_path / "pixelrag-gpu-clr4b95d"
+    prior.mkdir()
+    with pytest.raises(notebook["ValidationStopped"], match="resume_workspace_missing"):
+        notebook["previous_workspace"](str(prior))
+
+
+def test_child_failure_never_returns_a_followable_success_receipt(notebook, tmp_path):
+    env = notebook["environment"](tmp_path)
+    with pytest.raises(notebook["ValidationStopped"], match="preflight_exit_2"):
+        notebook["run"](tmp_path, "preflight", [sys.executable, "-c",
+            "print('{\"completed\":true}'); raise SystemExit(2)"], env, 15)
+
+
 @pytest.mark.parametrize("fail_smoke", [False, True])
-def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_path, monkeypatch, fail_smoke):
+@pytest.mark.parametrize("resume", [False, True])
+def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_path, monkeypatch, fail_smoke, resume):
     root = tmp_path / "source"
     root.mkdir()
     downloaded = []
     colab = ModuleType("google.colab")
     colab.files = ModuleType("google.colab.files")
-    colab.files.upload_file = lambda path: Path(path).write_bytes(b"synthetic upload")
+    def upload(path):
+        assert not resume, "recovery must not re-upload"
+        Path(path).write_bytes(b"synthetic upload")
+    colab.files.upload_file = upload
     colab.files.download = lambda path: downloaded.append(Path(path))
     monkeypatch.setitem(sys.modules, "google.colab", colab)
     monkeypatch.setitem(notebook, "CONTENT", tmp_path)
     monkeypatch.setitem(notebook, "hardware", lambda: {"fixture": True})
     monkeypatch.setitem(notebook, "unpack_bundle", lambda *_: root)
-    monkeypatch.setitem(notebook, "install", lambda *args: {})
+    def install(*args):
+        assert not resume, "recovery must not reinstall"
+        return {}
+    monkeypatch.setitem(notebook, "install", install)
     monkeypatch.setitem(notebook, "model_snapshot", lambda *args, **kwargs: root)
     stages = []
+    prior = tmp_path / "pixelrag-gpu-clr4b95d"
+    if resume:
+        (prior / "candidate").mkdir(parents=True)
+        (prior / "upstream").mkdir()
+        (prior / "upload.zip").write_bytes(b"synthetic upload")
+        (prior / "preflight.stdout").write_text('Library banner\n{"previous_fixture": true}', encoding="utf-8")
 
     def run(workspace, label, command, env, timeout):
         assert "HF_HUB_OFFLINE" in env and timeout > 0
@@ -132,11 +196,12 @@ def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_p
         return write_json(workspace / f"{label}.json", {"verified": True})
 
     monkeypatch.setitem(notebook, "run", run)
+    selected = str(prior) if resume else ""
     if fail_smoke:
         with pytest.raises(notebook["ValidationStopped"], match="fixture_smoke_failed"):
-            notebook["main"]()
+            notebook["main"](selected)
     else:
-        notebook["main"]()
+        notebook["main"](selected)
     assert stages[:3] == ["preflight", "source_verification", "embedding_smoke"]
     expected = [item for variant in notebook["VARIANTS"] for item in (variant, f"verify-{variant}")]
     assert stages[3:] == ([] if fail_smoke else expected)
@@ -145,4 +210,10 @@ def test_run_all_orders_stages_and_packages_only_private_results(notebook, tmp_p
         receipt = json.loads(archive.read("run.json"))
         assert receipt["status"] == ("stopped" if fail_smoke else "completed")
         assert receipt["semantic_correctness_verified"] is False
+        if resume:
+            assert receipt["resumed_from"] == prior.name
+            assert receipt["previous_preflight_stdout"]["status"] == "mixed_stdout"
+            assert "Library banner" not in json.dumps(receipt)
+        else:
+            assert "resumed_from" not in receipt
         assert len(archive.namelist()) == (1 if fail_smoke else 7)
