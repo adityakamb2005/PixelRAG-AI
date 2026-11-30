@@ -54,18 +54,20 @@ class LockAuditTests(unittest.TestCase):
                 audit.summarize([("torch", "2.9.1")], response)
 
     def test_candidate_queries_public_and_local_versions_and_fails_for_either(self):
-        for affected in ("2.13.0", "2.13.0+cu130"):
-            def response(pairs):
-                self.assertIn(("torch", "2.13.0"), pairs)
-                self.assertIn(("torch", "2.13.0+cu130"), pairs)
-                return {"results": [{"vulns": [{"id": "synthetic-advisory"}]} if pair == ("torch", affected) else {}
-                                    for pair in pairs]}
+        profiles = {"--candidate-cu130": "312", "--candidate-colab-cu130": "313"}
+        for flag, python in profiles.items():
+            for affected in ("2.13.0", "2.13.0+cu130"):
+                def response(pairs):
+                    self.assertIn(("torch", "2.13.0"), pairs)
+                    self.assertIn(("torch", "2.13.0+cu130"), pairs)
+                    return {"results": [{"vulns": [{"id": "synthetic-advisory"}]}
+                                        if pair == ("torch", affected) else {} for pair in pairs]}
 
-            out = io.StringIO()
-            with self.subTest(affected=affected), patch("sys.argv", ["audit", "--candidate-cu130"]), \
-                 patch.object(audit, "request_batch", side_effect=response), redirect_stdout(out):
-                self.assertEqual(audit.main(), 1)
-            self.assertEqual(list(json.loads(out.getvalue())["scope"]), ["services/ai/candidates/cu130-py312.lock"])
+                out = io.StringIO()
+                with self.subTest(flag=flag, affected=affected), patch("sys.argv", ["audit", flag]), \
+                     patch.object(audit, "request_batch", side_effect=response), redirect_stdout(out):
+                    self.assertEqual(audit.main(), 1)
+                self.assertEqual(list(json.loads(out.getvalue())["scope"]), [f"services/ai/candidates/cu130-py{python}.lock"])
 
 
 if __name__ == "__main__":

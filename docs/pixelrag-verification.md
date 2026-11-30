@@ -301,10 +301,29 @@ November 29. Machine-readable receipts are under `.local/validation/cu130-candid
 Wheel installation, ABI loading, Qwen processor/forward checks, T4 FP16 and
 production L4 BF16 execution remain target-host gates.
 
-The Colab target uses CPython 3.13. Its [stable Torch 2.13.0 cu130 index entry](https://download.pytorch.org/whl/cu130/torch/)
-supplied the metadata checksum but omitted the target x86_64 wheel SHA-256.
-The wheel HEAD response supplied only a multipart ETag as an object identifier.
-The separate test index describes a different URL. A CPython 3.13 candidate
-needs a verified digest for the actual release artifact and its own complete
-environment resolution before testing. The existing notebook still selects
-its recorded dependency profile.
+#### Resolved CPython 3.13 Colab test profile
+
+The [Colab candidate](../services/ai/candidates/cu130-py313.lock) pins 64 Linux
+x86_64 packages for source-level use. The official stable Torch index omitted
+the wheel digest. The stable release wheel was streamed through SHA-256 without
+installation or a disk copy. Its 526,479,353 bytes matched the digest listed for
+the same filename in the publisher's test index. The compiler uses the
+[verified stable release link](../services/ai/candidates/cu130-py313-torch.html)
+and rejects missing requirement hashes or a missing Torch digest. Published
+wheel hashes matched all other target packages. The OSV audit on November 30
+returned zero findings across 66 version queries. The receipts are under
+`.local/validation/cu130-candidate/`.
+
+```powershell
+. .\scripts\dev-environment.ps1
+services/ai/.venv/Scripts/python.exe services/ai/scripts/compile_gpu_lock.py --candidate-colab-cu130
+services/ai/.venv/Scripts/python.exe scripts/audit-python-locks.py --candidate-colab-cu130
+```
+
+The resolved lock's SHA-256 is
+`8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838`.
+Use a disposable permitted Colab session for the candidate's eventual wheel
+installation and T4 FP16 checks. Validate CUDA imports, processor inputs, the
+embedding model's 2048-dimensional output and the VLM generation contract
+before selecting the candidate for the controlled V3 variants. The existing
+notebooks retain their recorded dependency profile and evidence.

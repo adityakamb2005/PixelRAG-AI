@@ -1,8 +1,8 @@
 """Query public OSV records for exact locked versions; no environment/credentials read.
 
 Default: API/AI CPU locks and pinned build tools. --include-gpu adds the reviewed
-production CUDA and current Colab profiles. --candidate-cu130 selects the separate
-CPython 3.12 candidate instead. A finding or an unavailable audit fails
+production CUDA and current Colab profiles. The candidate flags select the separate
+CPython 3.12 or 3.13 candidate instead. A finding or an unavailable audit fails
 closed. Resolution is not installation, exploitability analysis or GPU validation.
 """
 from __future__ import annotations
@@ -100,6 +100,8 @@ def main() -> int:
     scope.add_argument("--include-gpu", action="store_true")
     scope.add_argument("--candidate-cu130", action="store_true",
                        help="Audit only the isolated CPython 3.12 cu130 candidate.")
+    scope.add_argument("--candidate-colab-cu130", action="store_true",
+                       help="Audit only the isolated CPython 3.13 cu130 candidate.")
     args = parser.parse_args()
     paths = ["services/api/uv.lock", "services/api/pyproject.toml", "services/ai/uv.lock",
              "services/ai/requirements-build.lock"]
@@ -107,6 +109,8 @@ def main() -> int:
         paths += ["services/ai/requirements-gpu.lock", "notebooks/deps/colab-t4-py313.lock"]
     if args.candidate_cu130:
         paths = ["services/ai/candidates/cu130-py312.lock"]
+    if args.candidate_colab_cu130:
+        paths = ["services/ai/candidates/cu130-py313.lock"]
     try:
         scopes = {path: locked_packages(ROOT / path) for path in paths}
         exact = {pair for values in scopes.values() for pair in values}

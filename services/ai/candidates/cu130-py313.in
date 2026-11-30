@@ -1,0 +1,13 @@
+# Source-level Colab experiment dependencies. The service package targets CPython 3.12.
+numpy==2.2.6
+Pillow==13.0.0
+faiss-cpu==1.11.0
+PyMuPDF==1.27.2.3
+pydantic==2.11.7
+fastapi==0.162.0
+starlette==1.10.0
+httpx==0.28.1
+torch==2.13.0+cu130
+torchvision==0.28.0+cu130
+transformers==5.10.1
+tqdm==4.67.1
