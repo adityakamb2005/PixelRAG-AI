@@ -6,6 +6,17 @@ The embedding/generation model revisions, upstream PixelRAG revision, FAISS, HTT
 contracts, production CUDA/BF16 selections and deployment architecture are unchanged.
 No GPU or hosted answer was executed during this remediation.
 
+## CUDA candidates and existing profile advisories (2026-11-30)
+
+The isolated CPython 3.12 and 3.13 CUDA 13 profiles returned zero OSV findings
+across 67 and 66 version queries respectively. Their published target-wheel
+hashes and resolution were checked. The AI CI job audits both candidates.
+The existing profile audit completed and exited 1 across 82 versions.
+It reported Torch 2.9.1 by both public and CUDA version and Transformers
+4.57.1. Release approval requires resolving those findings for the selected
+profile and testing the candidate on target hardware. Details and reproduction
+commands are in [GPU dependency evidence](pixelrag-verification.md).
+
 ## API lifecycle failure privacy and cleanup (2026-11-28)
 
 Startup now closes an allocated DB pool even if HTTP client entry or later resource

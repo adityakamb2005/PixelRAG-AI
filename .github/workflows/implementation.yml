@@ -57,6 +57,11 @@ jobs:
         if: matrix.service == 'api'
       - run: uv run --project services/api --locked --extra test python scripts/audit-python-locks.py
         if: matrix.service == 'api'
+      - name: Audit both isolated CUDA 13 candidates
+        if: matrix.service == 'ai'
+        run: |
+          uv run --project services/ai --locked --extra test python scripts/audit-python-locks.py --candidate-cu130
+          uv run --project services/ai --locked --extra test python scripts/audit-python-locks.py --candidate-colab-cu130
       - uses: actions/setup-node@v4
         if: matrix.service == 'api'
         with:

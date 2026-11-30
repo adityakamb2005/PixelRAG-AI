@@ -313,6 +313,8 @@ and rejects missing requirement hashes or a missing Torch digest. Published
 wheel hashes matched all other target packages. The OSV audit on November 30
 returned zero findings across 66 version queries. The receipts are under
 `.local/validation/cu130-candidate/`.
+The AI CI job audits both isolated CUDA 13 locks and fails on an advisory or
+incomplete response.
 
 ```powershell
 . .\scripts\dev-environment.ps1
