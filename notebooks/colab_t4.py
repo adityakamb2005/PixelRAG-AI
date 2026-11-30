@@ -24,9 +24,11 @@ MIN_FREE_GIB = 10.0  # Conservative experiment budget, not a measured minimum.
 PROFILE = "colab-t4-fp16-v1"
 LEGACY_DEPENDENCY_PROFILE = "colab-t4-py313-legacy-v1"
 DEPENDENCY_PROFILE = "colab-t4-py313-security-v2"
+CANDIDATE_DEPENDENCY_PROFILE = "colab-t4-py313-cu130-candidate"
 DEPENDENCY_LOCKS = {
-    LEGACY_DEPENDENCY_PROFILE: ("colab-t4-py313-legacy-v1.lock", "126c6b8c2aa6a2188a8889d50212109ddd8167e5d61564ebde891a49cc2eb26e"),
-    DEPENDENCY_PROFILE: ("colab-t4-py313.lock", "b51e1534bb0eba3c9ff48f3c0cede2f1abeb6bb156709032699d694e34a9ffd7"),
+    LEGACY_DEPENDENCY_PROFILE: ("notebooks/deps/colab-t4-py313-legacy-v1.lock", "126c6b8c2aa6a2188a8889d50212109ddd8167e5d61564ebde891a49cc2eb26e"),
+    DEPENDENCY_PROFILE: ("notebooks/deps/colab-t4-py313.lock", "b51e1534bb0eba3c9ff48f3c0cede2f1abeb6bb156709032699d694e34a9ffd7"),
+    CANDIDATE_DEPENDENCY_PROFILE: ("services/ai/candidates/cu130-py313.lock", "8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838"),
 }
 
 
@@ -44,7 +46,7 @@ def dependency_versions(profile: str = DEPENDENCY_PROFILE) -> dict[str, str]:
     if profile not in DEPENDENCY_LOCKS:
         raise ProbeError("unknown_dependency_profile")
     filename, expected = DEPENDENCY_LOCKS[profile]
-    path = Path(__file__).resolve().parent / "deps" / filename
+    path = Path(__file__).resolve().parents[1] / filename
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
         raise ProbeError("dependency_lock_checksum_mismatch")
     data = path.read_bytes()
@@ -54,15 +56,15 @@ def dependency_versions(profile: str = DEPENDENCY_PROFILE) -> dict[str, str]:
             re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", data.decode("utf-8"))}
 
 
-def verify_dependencies() -> dict:
-    for name, version in dependency_versions().items():
+def verify_dependencies(profile: str = DEPENDENCY_PROFILE) -> dict:
+    for name, version in dependency_versions(profile).items():
         try:
             installed = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             raise ProbeError("experiment_dependency_profile_mismatch") from None
         if installed != version:
             raise ProbeError("experiment_dependency_profile_mismatch")
-    return dependency_identity()
+    return dependency_identity(profile)
 
 
 def memory(torch) -> dict:
@@ -82,12 +84,20 @@ def require_memory(torch) -> None:
         raise ProbeError("insufficient_free_gpu_memory")
 
 
-def preflight(torch, vision, python_version: tuple[int, int] | None = None) -> dict:
+def preflight(torch, vision, python_version: tuple[int, int] | None = None, *,
+              dependency_profile: str = DEPENDENCY_PROFILE) -> dict:
     if (python_version or sys.version_info[:2]) != (3, 13):
         raise ProbeError("expected_colab_python_313")
-    if torch.__version__ != "2.11.0+cu130" or torch.version.cuda != "13.0":
+    if dependency_profile == CANDIDATE_DEPENDENCY_PROFILE:
+        versions = dependency_versions(dependency_profile)
+        expected_torch, expected_vision = versions["torch"], versions["torchvision"]
+        actual_vision = vision.__version__
+    else:
+        expected_torch, expected_vision = "2.11.0+cu130", "0.26.0"
+        actual_vision = vision.__version__.split("+")[0]
+    if torch.__version__ != expected_torch or torch.version.cuda != "13.0":
         raise ProbeError("colab_torch_profile_changed")
-    if vision.__version__.split("+")[0] != "0.26.0" or getattr(vision.version, "cuda", None) != 13000:
+    if actual_vision != expected_vision or getattr(vision.version, "cuda", None) != 13000:
         raise ProbeError("colab_torchvision_profile_mismatch")
     if not torch.cuda.is_available():
         raise ProbeError("cuda_unavailable")
@@ -219,10 +229,11 @@ def page_image(source: Path, directory: Path, page: int) -> tuple[Path, dict]:
     return path, provenance
 
 
-def run(snapshot: Path, source: Path, page: int, question: str, output: Path) -> dict:
-    dependencies = verify_dependencies()
+def run(snapshot: Path, source: Path, page: int, question: str, output: Path, *,
+        dependency_profile: str = DEPENDENCY_PROFILE) -> dict:
+    dependencies = verify_dependencies(dependency_profile)
     torch, torchvision = runtime_modules()
-    report = preflight(torch, torchvision)
+    report = preflight(torch, torchvision, dependency_profile=dependency_profile)
     check_model_imports()
     if not question.strip() or len(question) > 8000:
         raise ProbeError("invalid_query")
@@ -266,6 +277,8 @@ def run(snapshot: Path, source: Path, page: int, question: str, output: Path) ->
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE),
+                        default=DEPENDENCY_PROFILE)
     parser.add_argument("--model-path", type=Path)
     parser.add_argument("--input", type=Path)
     parser.add_argument("--page", type=int, default=1)
@@ -274,8 +287,12 @@ def main() -> None:
     args = parser.parse_args()
     try:
         if args.preflight:
+            dependencies = (verify_dependencies(args.dependency_profile)
+                            if args.dependency_profile == CANDIDATE_DEPENDENCY_PROFILE else None)
             torch, torchvision = runtime_modules()
-            result = preflight(torch, torchvision)
+            result = preflight(torch, torchvision, dependency_profile=args.dependency_profile)
+            if dependencies is not None:
+                result["dependency_profile"] = dependencies
             check_model_imports()
             verify_upstream()
         else:
@@ -283,7 +300,8 @@ def main() -> None:
                 parser.error("Supply model path, input, question file and fresh output directory.")
             if args.question_file.stat().st_size > 32_000:
                 raise ProbeError("invalid_query")
-            result = run(args.model_path, args.input, args.page, args.question_file.read_text(), args.output)
+            result = run(args.model_path, args.input, args.page, args.question_file.read_text(), args.output,
+                         dependency_profile=args.dependency_profile)
     except Exception as exc:
         code = str(exc) if isinstance(exc, (ProbeError, SnapshotError)) else (
             "gpu_out_of_memory" if type(exc).__name__ == "OutOfMemoryError" else "colab_probe_failed")

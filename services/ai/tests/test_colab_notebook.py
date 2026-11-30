@@ -95,6 +95,38 @@ def test_runtime_mismatch_stops_before_kernel_or_model(change, code):
         probe.preflight(torch, vision, (3, 12) if change == "python" else (3, 13))
 
 
+def test_candidate_is_explicit_and_checks_loaded_native_wheels():
+    profile = probe.CANDIDATE_DEPENDENCY_PROFILE
+    versions = probe.dependency_versions(profile)
+    assert len(versions) == 64 and versions["transformers"] == "5.10.1"
+    torch = fake_torch(9.99)
+    vision = SimpleNamespace(__version__="0.28.0+cu130", version=SimpleNamespace(cuda=13000))
+    with pytest.raises(probe.ProbeError, match="colab_torch_profile_changed"):
+        probe.preflight(torch, vision, (3, 13), dependency_profile=profile)
+    torch.__version__ = "2.13.0+cu130"
+    vision.__version__ = "0.28.0+cu129"
+    with pytest.raises(probe.ProbeError, match="colab_torchvision_profile_mismatch"):
+        probe.preflight(torch, vision, (3, 13), dependency_profile=profile)
+    vision.__version__ = "0.28.0+cu130"
+    with pytest.raises(probe.ProbeError, match="insufficient_free_gpu_memory"):
+        probe.preflight(torch, vision, (3, 13), dependency_profile=profile)
+
+
+def test_candidate_cli_checks_all_pins_before_importing_native_code(monkeypatch, capsys):
+    profile = probe.CANDIDATE_DEPENDENCY_PROFILE
+    versions = probe.dependency_versions(profile)
+    runtime = Mock()
+    monkeypatch.setattr(probe, "runtime_modules", runtime)
+    monkeypatch.setattr(sys, "argv", ["probe", "--preflight", "--dependency-profile", profile])
+    monkeypatch.setattr(probe.importlib.metadata, "version",
+                        lambda name: "unreviewed" if name == "triton" else versions[name])
+    with pytest.raises(SystemExit) as failure:
+        probe.main()
+    assert failure.value.code == 1
+    runtime.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["code"] == "experiment_dependency_profile_mismatch"
+
+
 @pytest.mark.parametrize("value", [np.full((1, 2048), np.nan), np.zeros((1, 2048)), np.ones((1, 4)), np.ones((2, 2048))])
 def test_nonfinite_zero_or_wrong_dimension_cannot_be_reported_as_real_embeddings(value):
     with pytest.raises(probe.ProbeError):

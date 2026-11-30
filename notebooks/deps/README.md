@@ -45,3 +45,45 @@ uv pip install --dry-run --no-deps --require-hashes --only-binary :all: \
 Review changed versions, update the explicit profile checksum in `colab_t4.py`,
 and rerun offline validation before committing a regenerated profile. Never mutate
 the archived historical profile. Resolution and wheel availability do not establish successful T4 inference.
+## CUDA 13 candidate smoke test
+
+The candidate uses a separate CPython 3.13 dependency target and the existing
+pinned FP16 image/query smoke. Prepare its setup on a permitted interactive
+Colab T4 with the reviewed upstream PixelRAG installation and checksum-verified
+embedding snapshot already available. The historical notebooks keep their
+existing dependency selection.
+
+From the committed Windows checkout, create a source-only archive. Extract
+it privately as `/content/pixelrag-cu130-source` in Colab.
+
+```powershell
+New-Item -ItemType Directory -Force .local/colab | Out-Null
+git archive --format=zip --output=.local/colab/pixelrag-cu130-source.zip HEAD -- services/ai/src/pixelrag_ai services/ai/candidates/cu130-py313.lock services/ai/candidates/cu130-py313-torch.html notebooks/colab_t4.py
+```
+
+In the Linux session, use uv 0.13.6 and a fresh target. `UPSTREAM_TARGET` is
+the reviewed dependency target containing the existing pinned upstream install.
+Keep it after the isolated candidate path.
+
+```bash
+ROOT=/content/pixelrag-cu130-source
+TARGET=/content/pixelrag-cu130-deps
+UPSTREAM_TARGET=/content/pixelrag-colab-deps-v2
+mkdir -m 700 "$TARGET"
+uv pip install --no-config --target "$TARGET" --python "$(command -v python)" \
+  --torch-backend cu130 --default-index https://pypi.org/simple \
+  --find-links "$ROOT/services/ai/candidates/cu130-py313-torch.html" \
+  --no-deps --require-hashes --only-binary=:all: \
+  -r "$ROOT/services/ai/candidates/cu130-py313.lock"
+export PYTHONPATH="$TARGET:$UPSTREAM_TARGET:$ROOT/services/ai/src"
+export PYTHONNOUSERSITE=1 USE_TF=0 USE_FLAX=0 USE_TORCH=1
+python "$ROOT/notebooks/colab_t4.py" --preflight \
+  --dependency-profile colab-t4-py313-cu130-candidate
+```
+
+After preflight passes, run the same CLI without `--preflight`. Supply
+`--model-path`, `--input`, `--page`, `--question-file` and a fresh private
+`--output` alongside the candidate profile flag. Preserve the report with its
+candidate lock identity. Consider candidate selection for the V3 notebook only
+after validating the actual FP16 smoke and VLM imports on that GPU.
+
