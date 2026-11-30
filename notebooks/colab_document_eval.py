@@ -1,0 +1,298 @@
+"""Free T4 visual corpus evaluation with isolated per-document indexes."""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass
+import io
+from pathlib import Path
+import sys
+from time import perf_counter
+from uuid import NAMESPACE_URL, uuid5
+
+import faiss
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "evaluation"))
+from document_corpus import (
+    EVIDENCE_LIMIT, MAX_PDF_BYTES, bounded, page_map, parse_json, read_json, require, sha,
+    validate_questions, validated_rankings, write_json,
+)
+from colab_retrieval import build_index, digest, render_pages, search, validate_pages
+from colab_t4 import (
+    CANDIDATE_DEPENDENCY_PROFILE, ColabFP16Embedder, checked, load_fp16, measured,
+    preflight, runtime_modules, verify_dependencies, verify_upstream,
+)
+from colab_vlm import MAX_NEW_TOKENS, MAX_PIXELS, pin, verify_vlm_snapshot
+from pixelrag_ai.config import Settings, UPSTREAM_REVISION
+from pixelrag_ai.model_snapshot import model_pin, verify_snapshot
+from pixelrag_ai.models import AnswerResponse
+from pixelrag_ai.vlm import SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, SYSTEM_PROMPT_VERSION
+
+PROMPT = {"version": SYSTEM_PROMPT_VERSION, "sha256": SYSTEM_PROMPT_SHA256}
+PROFILE = "colab-t4-document-visual-baseline-v1"
+PAGE_BYTES = 20_971_520
+
+
+@dataclass
+class PartIndex:
+    part_id: str
+    original_first: int
+    pages: list[dict]
+    index: faiss.IndexFlatIP
+
+
+def read_inputs(directory: Path) -> tuple[dict, list[dict]]:
+    require(directory.is_dir() and not directory.is_symlink(), "unsafe_input_directory")
+    manifest = read_json(directory / "corpus.json")
+    page_map(manifest)
+    questions = read_json(directory / "questions.json")
+    validate_questions(questions)
+    expected = {"corpus.json", "questions.json", *(part["filename"] for part in manifest["parts"])}
+    require({path.name for path in directory.iterdir()} == expected, "unexpected_corpus_input_members")
+    for part in manifest["parts"]:
+        data = bounded(directory / part["filename"], MAX_PDF_BYTES)
+        require(data.startswith(b"%PDF-") and sha(data) == part["sha256"], "subset_checksum_mismatch")
+    return manifest, questions
+
+
+def merge_question(parts: list[PartIndex], vector: np.ndarray) -> list[dict]:
+    """Exact merge of independently searched indexes with comparable model scores."""
+    candidates = []
+    for part in parts:
+        for hit in search(part.index, part.pages, vector):
+            candidates.append({"part": part.part_id, "local_page": hit["page_number"],
+                               "original_page": part.original_first + hit["page_number"] - 1, "score": hit["score"]})
+    candidates.sort(key=lambda hit: (-hit["score"], hit["original_page"]))
+    return [{**hit, "rank": rank} for rank, hit in enumerate(candidates[:5], 1)]
+
+
+def gpu_preflight() -> tuple[object, dict, dict]:
+    identities = verify_dependencies(CANDIDATE_DEPENDENCY_PROFILE)
+    torch, vision = runtime_modules()
+    return torch, identities, preflight(torch, vision, dependency_profile=CANDIDATE_DEPENDENCY_PROFILE)
+
+
+def run_retrieval(inputs: Path, snapshot: Path, output: Path) -> None:
+    manifest, questions = read_inputs(inputs)
+    torch, dependencies, runtime = gpu_preflight()
+    verify_upstream()
+    verify_snapshot(snapshot)
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    model = model_pin()
+    embedder = ColabFP16Embedder(Settings(model_path=str(snapshot), model_revision=model["revision"]))
+    _, load = measured(torch, embedder._load)
+    indexes = []
+    part_reports = []
+    for part in manifest["parts"]:
+        directory = output / part["id"]
+        started = perf_counter()
+        pages, pdf = render_pages(inputs / part["filename"], directory, part["page_count"])
+        render_time = perf_counter() - started
+        require(pdf["sha256"] == part["sha256"], "rendered_subset_identity_changed")
+        vectors = []
+        stats = []
+        for page in pages:
+            image = directory / page["image"]["path"]
+            require(digest(image) == page["image"]["sha256"], "rendered_page_changed")
+            vector, timing = measured(torch, lambda: checked(embedder.images([image])))
+            vectors.append(vector[0])
+            stats.append(timing)
+            print(f"Embedded {sum(len(item.pages) for item in indexes) + len(vectors)}/{manifest['page_count']}", flush=True)
+        matrix = np.stack(vectors)
+        index = build_index(matrix, pages)
+        stored = index.reconstruct_n(0, index.ntotal)
+        index_path = directory / "index.faiss"
+        with index_path.open("xb") as stream:
+            stream.write(faiss.serialize_index(index).tobytes())
+        index_bytes = bounded(index_path, 1_000_000)
+        reloaded = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        require(reloaded.d == 2048 and reloaded.ntotal == len(pages)
+                and np.array_equal(reloaded.reconstruct_n(0, reloaded.ntotal), stored), "faiss_roundtrip_mismatch")
+        np.save(directory / "embeddings.npy", stored, allow_pickle=False)
+        indexes.append(PartIndex(part["id"], part["original_first"], pages, reloaded))
+        part_reports.append({"id": part["id"], "pages": pages, "render_wall_seconds": render_time,
+                             "image_embeddings": stats, "index_sha256": sha(index_bytes),
+                             "vectors_sha256": digest(directory / "embeddings.npy")})
+    rows = []
+    query_vectors = []
+    for item in questions:
+        vector, timing = measured(torch, lambda: checked(embedder.query(item["query"])))
+        query_vectors.append(vector[0])
+        start = perf_counter()
+        hits = merge_question(indexes, vector)
+        rows.append({**item, "hits": hits, "query_embedding": timing, "faiss_wall_seconds": perf_counter() - start})
+    np.save(output / "query-embeddings.npy", np.stack(query_vectors), allow_pickle=False)
+    report = {"schema_version": 1, "profile": PROFILE, "completed": True, "corpus": manifest,
+              "runtime": runtime, "dependency_profile": dependencies, "embedding_revision": model["revision"],
+              "upstream_revision": UPSTREAM_REVISION, "snapshot_checksums_verified": True, "model_load": load,
+              "parts": part_reports, "queries": rows, "query_vectors_sha256": digest(output / "query-embeddings.npy"),
+              "labels_used": False, "production_pipeline_verified": False}
+    validated_rankings(report, manifest, questions)
+    write_json(output / "rankings.json", report)
+
+
+def evidence_view(manifest: dict, original_page: int, image: dict, directory: Path) -> tuple[dict, bytes]:
+    mapping = page_map(manifest)
+    require(type(original_page) is int and original_page in mapping, "invalid_original_page")
+    part, local_page = mapping[original_page]
+    require(image["path"] == f"pages/page-{local_page}.png", "invalid_evidence_path")
+    path = directory / part / image["path"]
+    require(not path.parent.is_symlink() and not path.parent.parent.is_symlink(), "unsafe_evidence_directory")
+    data = bounded(path, PAGE_BYTES)
+    require(sha(data) == image["sha256"], "generation_image_checksum_mismatch")
+    citation_id = str(uuid5(NAMESPACE_URL, f"pixelrag:visual-corpus:{manifest['original_sha256']}:{original_page}"))
+    return {"citation_id": citation_id, "original_page": original_page, "part": part,
+            "local_page": local_page, "sha256": image["sha256"]}, data
+
+
+def load_selection(path: Path, ranking_bytes: bytes, manifest: dict, rankings: dict) -> dict[str, list[int]]:
+    selection = read_json(path)
+    require(isinstance(selection, dict) and set(selection) == {"ranking_sha256", "selection"}
+            and selection["ranking_sha256"] == sha(ranking_bytes)
+            and isinstance(selection["selection"], dict)
+            and set(selection["selection"]) <= set(rankings), "oracle_ranking_mismatch")
+    mapping = page_map(manifest)
+    for pages in selection["selection"].values():
+        require(isinstance(pages, list) and 1 <= len(pages) <= EVIDENCE_LIMIT
+                and all(type(page) is int and page in mapping for page in pages)
+                and len(set(pages)) == len(pages), "invalid_oracle_pages")
+    return selection["selection"]
+
+
+def validate_answer(raw: str, sources: list[dict], stopped: bool) -> dict:
+    require(stopped, "generation_no_eos")
+    require(0 < len(raw) <= 16_000, "answer_size_limit")
+    value = parse_json(raw.encode("utf-8"))
+    require(isinstance(value, dict) and set(value) == {"content", "answer_status", "citation_ids"},
+            "answer_schema_mismatch")
+    parsed = AnswerResponse.model_validate({**value, "model": pin()["model_id"]})
+    citations = [str(uid) for uid in parsed.citation_ids]
+    require(bool(parsed.content.strip()) and len(citations) == len(set(citations))
+            and set(citations) <= {row["citation_id"] for row in sources}
+            and bool(citations) == (parsed.answer_status == "grounded"), "answer_citation_mismatch")
+    return parsed.model_dump(mode="json")
+
+
+def generate(torch, model, processor, question: str, evidence: list[tuple[dict, bytes]]) -> tuple[str, dict]:
+    require(1 <= len(evidence) <= EVIDENCE_LIMIT, "generation_evidence_limit")
+    with ExitStack() as scope:
+        content = [{"type": "text", "text": f"Question: {question}"}]
+        for source, data in evidence:
+            # Only selected images and an opaque handle enter the prompt.
+            content.append({"type": "text", "text": f"Citation ID: {source['citation_id']}"})
+            page = scope.enter_context(Image.open(io.BytesIO(data), formats=["PNG"]))
+            require(page.width * page.height <= 25_000_000, "generation_source_pixel_limit")
+            image = scope.enter_context(page.convert("RGB"))
+            content.append({"type": "image", "image": image})
+        messages = [{"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+                    {"role": "user", "content": content}]
+        inputs = processor.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+            images_kwargs={"min_pixels": 65_536, "max_pixels": MAX_PIXELS},
+        ).to("cuda:0")
+        count = inputs["input_ids"].shape[-1]
+        grid = inputs["image_grid_thw"].tolist()
+        require(count <= 4096 and len(grid) == len(evidence)
+                and all(len(row) == 3 and row[0] == 1 and row[1] > 0 and row[2] > 0
+                        and row[1] % 2 == row[2] % 2 == 0
+                        and row[1] * row[2] * 256 <= MAX_PIXELS for row in grid), "generation_input_budget_exceeded")
+
+        def finite_logits(_token_ids, scores):
+            require(not (torch.isnan(scores).any().item() or torch.isposinf(scores).any().item())
+                    and torch.isfinite(scores).any(dim=-1).all().item(), "nonfinite_generation_logits")
+            return scores
+
+        with torch.inference_mode():
+            output = model.generate(**inputs, do_sample=False, max_new_tokens=MAX_NEW_TOKENS,
+                                    logits_processor=[finite_logits])
+        tokens = output[0, count:]
+        eos = model.generation_config.eos_token_id
+        eos_ids = eos if isinstance(eos, list) else [eos]
+        return processor.decode(tokens, skip_special_tokens=True), {
+            "input_tokens": int(count), "generated_tokens": len(tokens), "image_grid_thw": grid,
+            "eos_reached": len(tokens) > 0 and int(tokens[-1].item()) in eos_ids,
+        }
+
+
+def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None) -> None:
+    manifest, questions = read_inputs(inputs)
+    ranking_bytes = bounded(retrieval / "rankings.json", 2_000_000)
+    ranking_report = parse_json(ranking_bytes)
+    rankings = validated_rankings(ranking_report, manifest, questions)
+    require(ranking_report["profile"] == PROFILE and ranking_report["labels_used"] is False
+            and ranking_report["embedding_revision"] == model_pin()["revision"]
+            and ranking_report["upstream_revision"] == UPSTREAM_REVISION
+            and ranking_report["snapshot_checksums_verified"] is True, "retrieval_identity_mismatch")
+    parts = ranking_report["parts"]
+    require([part["id"] for part in parts] == [part["id"] for part in manifest["parts"]], "rendered_parts_changed")
+    images = {}
+    for part, identity in zip(parts, manifest["parts"], strict=True):
+        validate_pages(part["pages"])
+        require(len(part["pages"]) == identity["page_count"], "incomplete_rendered_pages")
+        images.update({identity["original_first"] + page["row"]: page["image"] for page in part["pages"]})
+    selected = ({identifier: [row["original_page"] for row in hits[:EVIDENCE_LIMIT]] for identifier, hits in rankings.items()}
+                if oracle is None else load_selection(oracle, ranking_bytes, manifest, rankings))
+    mode = "retrieved" if oracle is None else "oracle"
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if not selected:
+        write_json(output / "answers.json", {"completed": True, "mode": mode, "rankings_sha256": sha(ranking_bytes),
+                                             "generation_executed": False, "answers": []})
+        return
+    torch, dependencies, runtime = gpu_preflight()
+    require(dependencies == ranking_report["dependency_profile"], "generation_dependency_profile_mismatch")
+    verify_vlm_snapshot(snapshot)
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+    (model, processor), load = measured(torch, lambda: load_fp16(
+        torch, snapshot, Qwen3VLForConditionalGeneration, AutoProcessor,
+    ))
+    results = []
+    for item in questions:
+        if item["id"] not in selected:
+            continue
+        evidence = [evidence_view(manifest, page, images[page], retrieval) for page in selected[item["id"]]]
+        sources = [source for source, _ in evidence]
+        (raw, tokens), stats = measured(torch, lambda: generate(torch, model, processor, item["query"], evidence))
+        row = {"id": item["id"], "sources": sources, "token_usage": tokens, "generation": stats, "raw_output": raw}
+        try:
+            row["answer"] = validate_answer(raw, sources, tokens["eos_reached"])
+            row["output_contract_valid"] = True
+        except (TypeError, ValueError):
+            row.update(output_contract_valid=False, error_code="answer_contract_failed")
+        write_json(output / f"{item['id']}.json", row)
+        results.append(row)
+        print(f"Generated {len(results)}/{len(selected)} ({mode})", flush=True)
+    write_json(output / "answers.json", {"schema_version": 1, "completed": True, "profile": PROFILE,
+        "mode": mode, "rankings_sha256": sha(ranking_bytes), "dependencies": dependencies, "runtime": runtime,
+        "prompt": PROMPT, "model_revision": pin()["revision"], "snapshot_checksums_verified": True,
+        "model_load": load, "generation_executed": True, "independent_grounding_review_complete": False,
+        "application_citations_verified": False, "answers": results})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("retrieve", "generate"))
+    for name in ("inputs", "snapshot", "output"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--retrieval", type=Path)
+    parser.add_argument("--oracle", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.stage == "retrieve":
+            require(args.oracle is None and args.retrieval is None, "retrieval_rejects_labels")
+            run_retrieval(args.inputs, args.snapshot, args.output)
+        else:
+            require(args.retrieval is not None, "retrieval_artifacts_required")
+            run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle)
+        return 0
+    except Exception as error:
+        # Child diagnostics and notebook output stay free of document content.
+        print(f"Stopped during {args.stage} ({type(error).__name__}).", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

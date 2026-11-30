@@ -34,3 +34,44 @@ recomputed result. Structural JSON and citation checks run independently.
 
 The Advanced Trees V5 experiment is paused. Previous handwritten results and
 metrics retain their original scope. See [Advanced Trees grounding evidence](colab-vlm-results.md).
+
+## Free T4 baseline
+
+Create the private notebook and one-upload bundle with
+`scripts/prepare-document-colab.py --inputs <prepared-directory> --destination <new-ignored-directory>`.
+Open the generated notebook, select free T4, run the code cell once and choose
+its matching input ZIP. The same source is also provided as a pasteable cell.
+The notebook reuses the known compatible installation and verified snapshots
+when present. Model loading happens in separate embedding and generation
+processes. A fresh runtime may install the pinned candidate and fetch the exact
+pinned weights inside Colab.
+
+The run renders both parts with the normal bounded renderer and merges exact
+cosine search across their independent FAISS indexes. It records the top five
+and uses up to the top three original page images for the VLM. This keeps the
+existing V3 prompt, 1 MP cap per image and 512 generated-token limit with the
+same FP16 model. The question, images and opaque citation handles are the
+generation inputs. Generation latency and allocated/reserved peak GPU memory
+are recorded per question. The result ZIP includes model and lock identities,
+scores, raw answers and private vectors. Keep it on A:.
+
+Verify and import the baseline locally, using the original output of the bundle
+builder as the expected identity:
+
+```powershell
+services/ai/.venv/Scripts/python.exe scripts/verify-document-evaluation.py --archive <results.zip> --prepared <prepared-directory> --bundle-receipt <verification.json> --destination <new-ignored-result-directory>
+```
+
+The verifier checks the source mapping, rebuilds each index from bounded
+float32 vectors and replays ranks and scores. It verifies every experimental
+citation against the images actually sent and creates a review grid for
+independent fact-level grading. Citation coverage measures page identity and
+evidence-group membership. It does not establish whether the answer is true.
+
+If the review reports missing support at the generation evidence cutoff, run
+`run_document_oracle()` in a new cell in the same connected notebook. Upload only
+the generated `oracle-selection.json` from the imported results. It contains
+question IDs and selected original pages, bound to the baseline ranking digest.
+The runner supplies the resulting evidence images and opaque citation handles
+without adding reference text or page-number labels to the model prompt. Score
+these answers separately from the retrieved baseline.

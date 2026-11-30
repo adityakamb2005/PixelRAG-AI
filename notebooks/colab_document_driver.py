@@ -1,0 +1,126 @@
+"""Source of the private Colab cell assembled by prepare-document-colab.py."""
+
+
+def unpack_document_bundle(uploaded, workspace):
+    require(uploaded.is_file() and not uploaded.is_symlink() and 0 < uploaded.stat().st_size <= MAX_BUNDLE,
+            "private_bundle_missing_or_oversized")
+    data = uploaded.read_bytes()
+    require(sha(data) == DOCUMENT_BUNDLE_SHA, "private_bundle_sha_mismatch")
+    entries = archive_members(data, MAX_BUNDLE, len(DOCUMENT_MEMBER_SHAS))
+    require(set(entries) == set(DOCUMENT_MEMBER_SHAS) and all(
+        sha(payload) == DOCUMENT_MEMBER_SHAS[name] for name, payload in entries.items()
+    ), "private_bundle_members_mismatch")
+    source = archive_members(entries.pop("source.zip"), MAX_SOURCE, len(DOCUMENT_SOURCE_FILES))
+    require(set(source) == set(DOCUMENT_SOURCE_FILES) and sha(source[LOCK]) == LOCK_SHA, "source_or_lock_mismatch")
+    root = workspace / "source"
+    root.mkdir(mode=0o700)
+    for name, payload in {**source, **entries}.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(payload)
+    return root
+
+
+def document_package(workspace, receipt, retrieval, answers, *, oracle=False):
+    archive_path = workspace / f"{workspace.name}-results.zip"
+    members = {}
+    if retrieval is not None and retrieval.is_dir() and not retrieval.is_symlink() and not oracle:
+        members.update({"rankings.json": (retrieval / "rankings.json", 2_000_000),
+                        "query-embeddings.npy": (retrieval / "query-embeddings.npy", 400_000)})
+        for part in retrieval.iterdir():
+            if part.is_dir() and not part.is_symlink() and re.fullmatch("part-[0-9]{2,3}", part.name):
+                for name in ("embeddings.npy", "index.faiss"):
+                    members[f"retrieval/{part.name}/{name}"] = (part / name, 1_000_000)
+    if answers is not None and answers.is_dir() and not answers.is_symlink():
+        for file in answers.iterdir():
+            if file.name == "answers.json" or re.fullmatch("q[0-9]{3}.json", file.name):
+                members[f"generation/{file.name}"] = (file, 2_000_000)
+    included = {}
+    for name, (path, limit) in members.items():
+        if not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= limit:
+            included[name] = path
+    if receipt["status"] == "completed":
+        expected = {"generation/answers.json"}
+        if not oracle:
+            expected.update({"rankings.json", "query-embeddings.npy"})
+            expected.update(f"retrieval/{part}/{filename}" for part in DOCUMENT_PARTS
+                            for filename in ("embeddings.npy", "index.faiss"))
+        if not expected <= included.keys():
+            receipt.update(status="stopped", failure_code="required_result_files_missing")
+    with ZipFile(archive_path, "x", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("run.json", json.dumps(receipt, indent=2))
+        for name, path in sorted(included.items()):
+            archive.write(path, name)
+    return archive_path
+
+
+def run_document_baseline():
+    from google.colab import files
+
+    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-", dir=CONTENT))
+    receipt = {"status": "stopped", "mode": "retrieved", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
+               "production_pipeline_verified": False, "semantic_correctness_verified": False}
+    retrieval = answers = None
+    try:
+        print("1/4  Checking the T4 and verifying the single private upload", flush=True)
+        receipt["hardware"] = hardware()
+        upload = workspace / "upload.zip"
+        files.upload_file(str(upload))
+        root = unpack_document_bundle(upload, workspace)
+        print("2/4  Verifying the candidate dependencies and pinned model snapshots", flush=True)
+        env = environment(workspace)
+        reusable = CONTENT / "pixelrag-gpu-clr4b95d"
+        if (reusable / "candidate").is_dir() and (reusable / "upstream").is_dir():
+            installed = previous_workspace(str(reusable))
+            env = candidate_environment(env, root, installed)
+            receipt["reused_dependency_cache"] = True
+        else:
+            env = install(workspace, root, env)
+            receipt["reused_dependency_cache"] = False
+        snapshots = {}
+        for role, generation in (("embedding", False), ("generation", True)):
+            snapshots[role] = model_snapshot(workspace, root, env, generation, {})
+        offline = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        runner = [sys.executable, str(root / "notebooks/colab_document_eval.py")]
+        input_args = ["--inputs", str(root / "inputs")]
+        print("3/4  Rendering all pages, embedding with Qwen and merging FAISS rankings", flush=True)
+        retrieval = workspace / "retrieval"
+        run(workspace, "retrieval", [*runner, "retrieve", *input_args, "--snapshot", str(snapshots["embedding"]),
+                                      "--output", str(retrieval)], offline, 1800)
+        print("4/4  Generating baseline answers from retrieved pages and packaging private results", flush=True)
+        answers = workspace / "baseline"
+        run(workspace, "generation", [*runner, "generate", *input_args, "--snapshot", str(snapshots["generation"]),
+                                       "--retrieval", str(retrieval), "--output", str(answers)], offline, 1800)
+        receipt["status"] = "completed"
+        global DOCUMENT_RUN_CONTEXT
+        DOCUMENT_RUN_CONTEXT = (workspace, root, snapshots["generation"], offline)
+        print(f"Baseline completed in workspace {workspace.name}. Review the private result ZIP.", flush=True)
+    except Exception as error:
+        receipt["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        print(f"Stopped ({receipt['failure_code']}). Private evidence will be packaged.", flush=True)
+    files.download(str(document_package(workspace, receipt, retrieval, answers)))
+
+
+def run_document_oracle():
+    from google.colab import files
+
+    require("DOCUMENT_RUN_CONTEXT" in globals(), "baseline_runtime_unavailable")
+    baseline, root, snapshot, offline = DOCUMENT_RUN_CONTEXT
+    workspace = Path(tempfile.mkdtemp(prefix="pixelrag-document-oracle-", dir=CONTENT))
+    selection = workspace / "selection.json"
+    output = workspace / "oracle"
+    result = {"status": "stopped", "mode": "oracle", "bundle_sha256": DOCUMENT_BUNDLE_SHA,
+              "production_pipeline_verified": False, "semantic_correctness_verified": False}
+    try:
+        print("Upload the separate selection-only JSON prepared from the verified baseline rankings.", flush=True)
+        files.upload_file(str(selection))
+        run(workspace, "oracle", [sys.executable, str(root / "notebooks/colab_document_eval.py"),
+                                  "generate", "--inputs", str(root / "inputs"), "--snapshot", str(snapshot),
+                                  "--retrieval", str(baseline / "retrieval"), "--oracle", str(selection),
+                                  "--output", str(output)], offline, 1800)
+        result["status"] = "completed"
+    except Exception as error:
+        result["failure_code"] = str(error) if isinstance(error, ValidationStopped) else type(error).__name__
+        print(f"Stopped ({result['failure_code']}). Private evidence will be packaged.", flush=True)
+    files.download(str(document_package(workspace, result, None, output if output.exists() else None, oracle=True)))

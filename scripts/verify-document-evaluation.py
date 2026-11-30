@@ -1,0 +1,216 @@
+"""Recheck Colab visual corpus evidence and score it against private references."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import math
+from pathlib import Path
+import stat
+import sys
+from zipfile import ZipFile
+
+import faiss
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / path) for path in ("evaluation", "notebooks", "services/ai/src")]
+from document_corpus import (
+    EVIDENCE_LIMIT, bounded, oracle_selection, page_map, parse_json, read_json, require, score_retrieval, sha,
+    validate_questions, validated_rankings, write_json,
+)
+from colab_document_eval import PROMPT, PROFILE, PartIndex, merge_question, validate_answer
+from colab_retrieval import validate_pages
+from colab_t4 import CANDIDATE_DEPENDENCY_PROFILE, dependency_identity, dependency_versions
+from colab_vlm import MAX_PIXELS, MAX_NEW_TOKENS, pin
+from pixelrag_ai.config import UPSTREAM_REVISION
+from pixelrag_ai.model_snapshot import model_pin
+from uuid import NAMESPACE_URL, uuid5
+
+ARCHIVE_LIMIT = 40 * 1024**2
+
+
+def read_archive(data: bytes, allowed: set[str]) -> dict[str, bytes]:
+    require(0 < len(data) <= ARCHIVE_LIMIT, "result_archive_size_limit")
+    with ZipFile(io.BytesIO(data)) as archive:
+        members = archive.infolist()
+        require(1 <= len(members) <= len(allowed) and sum(item.file_size for item in members) <= ARCHIVE_LIMIT,
+                "result_archive_expanded_limit")
+        seen = {}
+        for item in members:
+            name = item.filename
+            require(item.orig_filename == name and name in allowed and name not in seen and not item.is_dir()
+                    and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                    and 0 < item.file_size <= 2_000_000, "unsafe_result_archive_member")
+            seen[name] = archive.read(item)
+        return seen
+
+
+def checked_matrix(data: bytes, rows: int) -> np.ndarray:
+    stream = io.BytesIO(data)
+    require(np.lib.format.read_magic(stream) == (1, 0), "unknown_vector_format")
+    shape, fortran, dtype = np.lib.format.read_array_header_1_0(stream, max_header_size=256)
+    require(shape == (rows, 2048) and not fortran and dtype == np.dtype("<f4")
+            and len(data) - stream.tell() == rows * 2048 * 4, "vector_shape_or_dtype_changed")
+    matrix = np.frombuffer(data, dtype="<f4", offset=stream.tell()).reshape(shape)
+    require(np.isfinite(matrix).all() and np.allclose(np.linalg.norm(matrix, axis=1), 1, atol=0.02),
+            "invalid_normalized_vectors")
+    return matrix
+
+
+def validate_runtime(report: dict, key: str) -> None:
+    runtime = report["runtime"]
+    versions = dependency_versions(CANDIDATE_DEPENDENCY_PROFILE)
+    require(report[key] == dependency_identity(CANDIDATE_DEPENDENCY_PROFILE)
+            and runtime["gpu"] in ("Tesla T4", "NVIDIA Tesla T4", "NVIDIA T4")
+            and runtime["compute_capability"] == [7, 5] and runtime["selected_dtype"] == "float16"
+            and runtime["torch"] == versions["torch"] and runtime["torchvision"] == versions["torchvision"]
+            and runtime["cuda"] == "13.0" and runtime["python"].startswith("3.13.")
+            and runtime["production_python_312_profile_validated"] is False, "candidate_runtime_provenance_mismatch")
+
+
+def verify_rankings(data: bytes, manifest: dict, questions: list[dict], files: dict[str, bytes]) -> tuple[dict, dict]:
+    report = parse_json(data)
+    rankings = validated_rankings(report, manifest, questions)
+    validate_runtime(report, "dependency_profile")
+    require(report["profile"] == PROFILE and report["embedding_revision"] == model_pin()["revision"]
+            and report["upstream_revision"] == UPSTREAM_REVISION and report["snapshot_checksums_verified"] is True
+            and report["labels_used"] is False and report["production_pipeline_verified"] is False,
+            "retrieval_scope_mismatch")
+    require([item["id"] for item in report["parts"]] == [part["id"] for part in manifest["parts"]],
+            "retrieval_parts_mismatch")
+    part_indexes = []
+    for metadata, part in zip(report["parts"], manifest["parts"], strict=True):
+        pages = metadata["pages"]
+        validate_pages(pages)
+        require(len(pages) == part["page_count"] and len(metadata["image_embeddings"]) == len(pages),
+                "retrieval_incomplete_page_evidence")
+        prefix = f"retrieval/{part['id']}"
+        encoded = files[f"{prefix}/embeddings.npy"]
+        require(sha(encoded) == metadata["vectors_sha256"]
+                and sha(files[f"{prefix}/index.faiss"]) == metadata["index_sha256"], "retrieval_artifact_checksum_mismatch")
+        matrix = checked_matrix(encoded, len(pages))
+        index = faiss.IndexFlatIP(2048)
+        index.add(matrix)
+        part_indexes.append(PartIndex(part["id"], part["original_first"], pages, index))
+    encoded_queries = files["query-embeddings.npy"]
+    require(sha(encoded_queries) == report["query_vectors_sha256"], "query_vectors_checksum_mismatch")
+    query_matrix = checked_matrix(encoded_queries, len(questions))
+    for row, vector in zip(questions, query_matrix, strict=True):
+        expected = merge_question(part_indexes, vector[None, :])
+        for archived, replay in zip(rankings[row["id"]], expected, strict=True):
+            require(all(archived[key] == replay[key] for key in ("original_page", "part", "local_page", "rank"))
+                    and math.isclose(archived["score"], replay["score"], abs_tol=1e-5), "ranking_replay_mismatch")
+    return report, rankings
+
+
+def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections: dict[str, list[int]],
+                      references: dict, *, mode: str) -> dict:
+    require(report["completed"] is True and report["mode"] == mode and report["rankings_sha256"] == rank_hash
+            and isinstance(report["answers"], list), "generation_run_lineage_mismatch")
+    if not selections:
+        require(report["generation_executed"] is False and not report["answers"], "unexpected_oracle_answers")
+        return {"evaluated_cases": 0}
+    validate_runtime(report, "dependencies")
+    require(report["profile"] == PROFILE and report["model_revision"] == pin()["revision"]
+            and report["prompt"] == PROMPT and report["snapshot_checksums_verified"] is True
+            and report["generation_executed"] is True and report["independent_grounding_review_complete"] is False
+            and report["application_citations_verified"] is False, "generation_scope_mismatch")
+    require([row["id"] for row in report["answers"]] == list(selections), "generation_answer_coverage_mismatch")
+    manifest = retrieval["corpus"]
+    mapping = page_map(manifest)
+    images = {part["id"]: part["pages"] for part in retrieval["parts"]}
+    review = []
+    for row in report["answers"]:
+        identifier = row["id"]
+        sources = row["sources"]
+        require([source["original_page"] for source in sources] == selections[identifier], "generation_sources_changed")
+        for source in sources:
+            number = source["original_page"]
+            part, local = mapping[number]
+            expected = str(uuid5(NAMESPACE_URL, f"pixelrag:visual-corpus:{manifest['original_sha256']}:{number}"))
+            require(source == {"citation_id": expected, "original_page": number, "part": part, "local_page": local,
+                               "sha256": images[part][local - 1]["image"]["sha256"]}, "generation_citation_provenance_mismatch")
+        tokens = row["token_usage"]
+        grid = tokens["image_grid_thw"]
+        require(type(tokens["input_tokens"]) is int and 1 <= tokens["input_tokens"] <= 4096
+                and type(tokens["generated_tokens"]) is int and 0 <= tokens["generated_tokens"] <= MAX_NEW_TOKENS
+                and type(tokens["eos_reached"]) is bool and len(grid) == len(sources)
+                and all(isinstance(g, list) and len(g) == 3 and all(type(v) is int and v > 0 for v in g)
+                        and g[0] == 1 and g[1] % 2 == g[2] % 2 == 0
+                        and g[1] * g[2] * 256 <= MAX_PIXELS for g in grid), "generation_budget_evidence_invalid")
+        try:
+            answer = validate_answer(row["raw_output"], sources, tokens["eos_reached"])
+        except (ValueError, TypeError):
+            require(row["output_contract_valid"] is False and "answer" not in row, "generation_contract_was_changed")
+            answer = None
+        else:
+            require(row["output_contract_valid"] is True and row["answer"] == answer, "generation_answer_was_changed")
+        cited_pages = [source["original_page"] for source in sources if answer and source["citation_id"] in answer["citation_ids"]]
+        groups = references["references"][identifier]["groups"]
+        review.append({"id": identifier, "contract_valid": answer is not None,
+                       "citation_group_coverage": (sum(bool(set(group).intersection(cited_pages)) for group in groups)
+                                                   / len(groups)) if groups else None,
+                       "unanswerable_abstention": None if groups else bool(answer and answer["answer_status"] == "insufficient_evidence"),
+                       "cited_original_pages": cited_pages, "factual_review": "pending"})
+    return {"evaluated_cases": len(review), "structurally_valid": sum(row["contract_valid"] for row in review),
+            "human_grounding_review_complete": False, "rows": review}
+
+
+def verify_and_import(archive: Path, prepared: Path, destination: Path, expected_bundle: str) -> dict:
+    manifest = read_json(prepared / "corpus.json")
+    page_map(manifest)
+    questions = read_json(prepared / "questions.json")
+    validate_questions(questions)
+    references = read_json(prepared / "references.private.json")
+    files = {"run.json", "rankings.json", "query-embeddings.npy", "generation/answers.json",
+             *(f"generation/{row['id']}.json" for row in questions),
+             *(f"retrieval/{part['id']}/{name}" for part in manifest["parts"] for name in ("index.faiss", "embeddings.npy"))}
+    data = bounded(archive, ARCHIVE_LIMIT)
+    members = read_archive(data, files)
+    run = parse_json(members["run.json"])
+    require(run["bundle_sha256"] == expected_bundle and run["mode"] == "retrieved" and run["status"] == "completed"
+            and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
+            "baseline_archive_lineage_mismatch")
+    ranking_bytes = members["rankings.json"]
+    retrieval, rankings = verify_rankings(ranking_bytes, manifest, questions, members)
+    score = score_retrieval(retrieval, manifest, questions, references)
+    answer_bytes = members["generation/answers.json"]
+    selections = {item["id"]: [hit["original_page"] for hit in rankings[item["id"]][:EVIDENCE_LIMIT]] for item in questions}
+    answers = parse_json(answer_bytes)
+    review = check_answer_rows(answers, sha(ranking_bytes), retrieval, selections, references, mode="retrieved")
+    require(all(parse_json(members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
+            "persisted_answer_copy_changed")
+    selection = oracle_selection(retrieval, manifest, questions, references)
+    destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for name, payload in {"baseline.zip": data, "rankings.json": ranking_bytes, "answers.json": answer_bytes}.items():
+        with (destination / name).open("xb") as handle:
+            handle.write(payload)
+    write_json(destination / "retrieval-metrics.json", score)
+    write_json(destination / "grounding-review.private.json", review)
+    write_json(destination / "oracle-selection.json", {"ranking_sha256": sha(ranking_bytes), "selection": selection})
+    receipt = {"archive_sha256": sha(data), "faiss_replay_passed": True, "oracle_cases": len(selection),
+               "structurally_valid_answers": review["structurally_valid"], "semantic_correctness_verified": False}
+    write_json(destination / "verification.json", receipt)
+    return receipt
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("archive", "prepared", "destination", "bundle-receipt"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        destination = args.destination.resolve()
+        require(destination.is_relative_to((ROOT / ".local/evaluation").resolve()), "private_destination_required")
+        receipt = verify_and_import(args.archive, args.prepared, destination,
+                                    read_json(args.bundle_receipt)["bundle_sha256"])
+        print({"verified": True, **receipt})
+        return 0
+    except Exception as error:
+        print(f"Visual corpus results could not be verified ({type(error).__name__}).", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
