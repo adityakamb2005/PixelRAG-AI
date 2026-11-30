@@ -75,3 +75,34 @@ question IDs and selected original pages, bound to the baseline ranking digest.
 The runner supplies the resulting evidence images and opaque citation handles
 without adding reference text or page-number labels to the model prompt. Score
 these answers separately from the retrieved baseline.
+
+To import that second ZIP, use the same verifier with
+`--oracle-baseline <verified-baseline-directory>` and a new destination. It
+rechecks the baseline vectors/rankings and enforces the private selection.
+Keep both reports. Comparing paired answers can distinguish missed evidence
+from poor performance on the reference pages.
+
+For fact-level review, copy and complete the emitted
+`review-annotations.private.json`. Set `reviewer_kind` to `assistant` or
+`independent_human`. The reviewer grades each prewritten criterion as
+`supported`, `wrong`, `omitted` or `ambiguous`. Record visual grounding
+as `supported`, `partial`, `unsupported` or `not_needed`, record whether
+the cited pages support the answer, and count unsupported claims. Then run
+`evaluation/document_answer_review.py --answers <answers.json> --references <references.private.json> --review <completed-annotations.json> --destination <new-private-summary.json>`.
+The scorer binds reviews to exact answer and rubric bytes. It reports separate
+development and held-out totals and records reviewer attribution. Any
+unsupported claim, omitted criterion, or ungrounded citation blocks a pass on
+an answerable case. Unanswerable cases require an appropriate abstention.
+
+## Lessons from the handwritten baseline
+
+The previously verified Advanced Trees retrieval found the intended page at
+rank one. The V1 and 1 MP V3 answers omitted visible relationships. The 2 MP
+answer read the final tree and misstated a starting edge. A manual crop
+isolated the figure and recovered both tree states, but the direction still
+disagreed with the legible caption and before/after links. V4 also failed the
+raw output contract. These results point to distinct transcription, output
+format, and interpretation problems. They do not establish that the
+handwritten notes are ambiguous or that higher resolution improves accuracy
+across documents. Use the fixed printed baseline before choosing a
+development-only intervention.

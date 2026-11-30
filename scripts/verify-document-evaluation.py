@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import stat
 import sys
+from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
 import faiss
@@ -17,15 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / path) for path in ("evaluation", "notebooks", "services/ai/src")]
 from document_corpus import (
     EVIDENCE_LIMIT, bounded, oracle_selection, page_map, parse_json, read_json, require, score_retrieval, sha,
-    validate_questions, validated_rankings, write_json,
+    validate_questions, validate_references, validated_rankings, write_json,
 )
+from document_answer_review import template as review_template
 from colab_document_eval import PROMPT, PROFILE, PartIndex, merge_question, validate_answer
 from colab_retrieval import validate_pages
 from colab_t4 import CANDIDATE_DEPENDENCY_PROFILE, dependency_identity, dependency_versions
 from colab_vlm import MAX_PIXELS, MAX_NEW_TOKENS, pin
 from pixelrag_ai.config import UPSTREAM_REVISION
 from pixelrag_ai.model_snapshot import model_pin
-from uuid import NAMESPACE_URL, uuid5
 
 ARCHIVE_LIMIT = 40 * 1024**2
 
@@ -148,9 +149,12 @@ def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections:
             require(row["output_contract_valid"] is True and row["answer"] == answer, "generation_answer_was_changed")
         cited_pages = [source["original_page"] for source in sources if answer and source["citation_id"] in answer["citation_ids"]]
         groups = references["references"][identifier]["groups"]
+        relevant = {page for group in groups for page in group}
         review.append({"id": identifier, "contract_valid": answer is not None,
                        "citation_group_coverage": (sum(bool(set(group).intersection(cited_pages)) for group in groups)
                                                    / len(groups)) if groups else None,
+                       "annotated_citation_precision": (len(relevant.intersection(cited_pages)) / len(cited_pages))
+                       if cited_pages else None,
                        "unanswerable_abstention": None if groups else bool(answer and answer["answer_status"] == "insufficient_evidence"),
                        "cited_original_pages": cited_pages, "factual_review": "pending"})
     return {"evaluated_cases": len(review), "structurally_valid": sum(row["contract_valid"] for row in review),
@@ -162,7 +166,8 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
     page_map(manifest)
     questions = read_json(prepared / "questions.json")
     validate_questions(questions)
-    references = read_json(prepared / "references.private.json")
+    reference_bytes = bounded(prepared / "references.private.json", 2_000_000)
+    references = parse_json(reference_bytes)
     files = {"run.json", "rankings.json", "query-embeddings.npy", "generation/answers.json",
              *(f"generation/{row['id']}.json" for row in questions),
              *(f"retrieval/{part['id']}/{name}" for part in manifest["parts"] for name in ("index.faiss", "embeddings.npy"))}
@@ -188,6 +193,7 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
             handle.write(payload)
     write_json(destination / "retrieval-metrics.json", score)
     write_json(destination / "grounding-review.private.json", review)
+    write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
     write_json(destination / "oracle-selection.json", {"ranking_sha256": sha(ranking_bytes), "selection": selection})
     receipt = {"archive_sha256": sha(data), "faiss_replay_passed": True, "oracle_cases": len(selection),
                "structurally_valid_answers": review["structurally_valid"], "semantic_correctness_verified": False}
@@ -195,16 +201,70 @@ def verify_and_import(archive: Path, prepared: Path, destination: Path, expected
     return receipt
 
 
+def verify_and_import_oracle(archive: Path, baseline: Path, prepared: Path, destination: Path, expected_bundle: str) -> dict:
+    manifest = read_json(prepared / "corpus.json")
+    page_map(manifest)
+    questions = read_json(prepared / "questions.json")
+    validate_questions(questions)
+    reference_bytes = bounded(prepared / "references.private.json", 2_000_000)
+    references = parse_json(reference_bytes)
+    validate_references(references, manifest, questions)
+    baseline_bytes = bounded(baseline / "baseline.zip", ARCHIVE_LIMIT)
+    receipt = read_json(baseline / "verification.json")
+    require(receipt["archive_sha256"] == sha(baseline_bytes) and receipt["faiss_replay_passed"] is True,
+            "baseline_receipt_mismatch")
+    ranking_bytes = bounded(baseline / "rankings.json", 2_000_000)
+    baseline_members = read_archive(baseline_bytes, {
+        "run.json", "rankings.json", "query-embeddings.npy", "generation/answers.json",
+        *(f"generation/{question['id']}.json" for question in questions),
+        *(f"retrieval/{part['id']}/{name}" for part in manifest["parts"] for name in ("index.faiss", "embeddings.npy")),
+    })
+    baseline_run = parse_json(baseline_members["run.json"])
+    require(baseline_members["rankings.json"] == ranking_bytes
+            and baseline_run["bundle_sha256"] == expected_bundle
+            and baseline_run["mode"] == "retrieved" and baseline_run["status"] == "completed",
+            "baseline_rankings_changed")
+    retrieval, _ = verify_rankings(ranking_bytes, manifest, questions, baseline_members)
+    selections = oracle_selection(retrieval, manifest, questions, references)
+    allowed = {"run.json", "generation/answers.json", *(f"generation/{key}.json" for key in selections)}
+    data = bounded(archive, ARCHIVE_LIMIT)
+    members = read_archive(data, allowed)
+    run = parse_json(members["run.json"])
+    require(run["bundle_sha256"] == expected_bundle and run["mode"] == "oracle" and run["status"] == "completed"
+            and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
+            "oracle_archive_lineage_mismatch")
+    answer_bytes = members["generation/answers.json"]
+    answers = parse_json(answer_bytes)
+    rank_hash = sha(ranking_bytes)
+    review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode="oracle")
+    require(all(parse_json(members[f"generation/{row['id']}.json"]) == row for row in answers["answers"]),
+            "persisted_oracle_answer_copy_changed")
+    destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for filename, payload in (("oracle.zip", data), ("answers.json", answer_bytes)):
+        with (destination / filename).open("xb") as handle:
+            handle.write(payload)
+    write_json(destination / "grounding-review.private.json", review)
+    write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
+    result = {"archive_sha256": sha(data), "baseline_rankings_sha256": rank_hash,
+              "oracle_cases": len(selections), "semantic_correctness_verified": False}
+    write_json(destination / "verification.json", result)
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "prepared", "destination", "bundle-receipt"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--oracle-baseline", type=Path, help="Previously verified baseline directory for an oracle result")
     args = parser.parse_args()
     try:
         destination = args.destination.resolve()
         require(destination.is_relative_to((ROOT / ".local/evaluation").resolve()), "private_destination_required")
-        receipt = verify_and_import(args.archive, args.prepared, destination,
-                                    read_json(args.bundle_receipt)["bundle_sha256"])
+        bundle = read_json(args.bundle_receipt)["bundle_sha256"]
+        if args.oracle_baseline:
+            receipt = verify_and_import_oracle(args.archive, args.oracle_baseline, args.prepared, destination, bundle)
+        else:
+            receipt = verify_and_import(args.archive, args.prepared, destination, bundle)
         print({"verified": True, **receipt})
         return 0
     except Exception as error:

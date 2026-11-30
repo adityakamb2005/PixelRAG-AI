@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZipFile
 
 import faiss
@@ -167,3 +168,90 @@ def test_vector_verifier_rejects_nonfinite_and_wrong_sizes():
         verifier.checked_matrix(array_bytes(unit)[:-1], 2)
     with pytest.raises(ValueError):
         verifier.checked_matrix(array_bytes(unit * np.nan), 2)
+
+
+def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection(visual_source, tmp_path, monkeypatch):
+    prepared, manifest, questions = visual_source
+    mapping = corpus.page_map(manifest)
+    refs = {"original_sha256": manifest["original_sha256"],
+            "references": {"q001": {"split": "held_out", "category": "fixture",
+                                    "groups": [[6]], "criteria": ["Synthetic criteria."]}}}
+    corpus.write_json(prepared / "references.private.json", refs)
+    ranking = {"completed": True, "corpus": manifest, "queries": [{**questions[0], "hits": [
+        {"rank": page, "original_page": page, "part": mapping[page][0], "local_page": mapping[page][1],
+         "score": 0.7 - page * 0.01} for page in range(1, 6)
+    ]}], "parts": [{"id": part["id"], "pages": [{"image": {"sha256": "a" * 64}}] * part["page_count"]}
+                  for part in manifest["parts"]]}
+    rank_bytes = json.dumps(ranking).encode()
+    identity = runner.CANDIDATE_DEPENDENCY_PROFILE
+    versions = verifier.dependency_versions(identity)
+    runtime = {"gpu": "Tesla T4", "compute_capability": [7, 5], "selected_dtype": "float16",
+               "torch": versions["torch"], "torchvision": versions["torchvision"], "cuda": "13.0",
+               "python": "3.13.16", "production_python_312_profile_validated": False}
+    bundle = "a" * 64
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "rankings.json").write_bytes(rank_bytes)
+    record = {"status": "completed", "mode": "retrieved", "bundle_sha256": bundle}
+    with ZipFile(baseline / "baseline.zip", "w") as archive:
+        archive.writestr("run.json", json.dumps(record))
+        archive.writestr("rankings.json", rank_bytes)
+    corpus.write_json(baseline / "verification.json", {
+        "archive_sha256": corpus.sha((baseline / "baseline.zip").read_bytes()), "faiss_replay_passed": True,
+    })
+    # Index replay is exercised separately. This test isolates oracle lineage and selection.
+    monkeypatch.setattr(verifier, "verify_rankings", lambda *_: (ranking, {}))
+    citation = str(uuid5(NAMESPACE_URL, f"pixelrag:visual-corpus:{manifest['original_sha256']}:6"))
+    source = {"citation_id": citation, "original_page": 6, "part": "part-02", "local_page": 2, "sha256": "a" * 64}
+    raw = json.dumps({"answer_status": "grounded", "citation_ids": [citation], "content": "Synthetic answer."})
+    row = {"id": "q001", "sources": [source], "raw_output": raw, "answer": runner.validate_answer(raw, [source], True),
+           "output_contract_valid": True, "token_usage": {"input_tokens": 20, "generated_tokens": 15,
+                                                          "eos_reached": True, "image_grid_thw": [[1, 2, 2]]}}
+    report = {"mode": "oracle", "rankings_sha256": corpus.sha(rank_bytes), "completed": True,
+              "dependencies": verifier.dependency_identity(identity), "runtime": runtime, "profile": runner.PROFILE,
+              "prompt": runner.PROMPT, "model_revision": runner.pin()["revision"], "snapshot_checksums_verified": True,
+              "generation_executed": True, "independent_grounding_review_complete": False,
+              "application_citations_verified": False, "answers": [row]}
+
+    def hardcopy(path):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("run.json", json.dumps({**record, "mode": "oracle",
+                                                    "production_pipeline_verified": False,
+                                                    "semantic_correctness_verified": False}))
+            archive.writestr("generation/answers.json", json.dumps(report))
+            archive.writestr("generation/q001.json", json.dumps(row))
+
+    good = tmp_path / "oracle.zip"
+    hardcopy(good)
+    assert verifier.verify_and_import_oracle(good, baseline, prepared, tmp_path / "import", bundle)["oracle_cases"] == 1
+    source["original_page"] = 5
+    bad = tmp_path / "bad-oracle.zip"
+    hardcopy(bad)
+    with pytest.raises(ValueError, match="generation_sources_changed"):
+        verifier.verify_and_import_oracle(bad, baseline, prepared, tmp_path / "bad-import", bundle)
+
+
+def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answers():
+    from document_answer_review import summarize, template
+
+    cases = [{"id": f"q{i:03d}", "output_contract_valid": i != 3,
+              "answer": {"answer_status": "grounded" if i != 2 else "insufficient_evidence"}} for i in (1, 2, 3)]
+    data = json.dumps({"completed": True, "mode": "retrieved", "answers": cases}).encode()
+    refs = json.dumps({"references": {item["id"]: {"groups": [[1]] if item["id"] != "q002" else [],
+                                                   "criteria": ["Synthetic check."], "split": "held_out",
+                                                   "category": "fixture"} for item in cases}}).encode()
+    record = template(data, refs)
+    record["reviewer_kind"] = "assistant"
+    with pytest.raises(ValueError, match="invalid_review_criteria"):
+        summarize(data, refs, record)
+    for item in record["cases"].values():
+        item.update(facts=["supported"], visual_grounding="supported", citations_supported=True, unsupported_claims=0)
+    record["cases"]["q002"]["visual_grounding"] = "not_needed"
+    record["cases"]["q001"]["unsupported_claims"] = 1
+    result = summarize(data, refs, record)
+    assert result["summary"]["held_out"]["passed"] == 1
+    assert result["summary"]["held_out"]["correct_abstentions"] == 1
+    assert result["summary"]["held_out"]["unsupported_claims"] == 1
+    assert result["automatic_semantic_validation"] is False
+    with pytest.raises(ValueError, match="review_provenance_mismatch"):
+        summarize(data + b" ", refs, record)
