@@ -166,7 +166,10 @@ class HostedVLM:
                 # Runner only clears the current loop for its default factory.
                 # Do not leave a closed owned loop on a reusable FastAPI thread.
                 asyncio.set_event_loop(None)
-            choices = _parse_json(provider_body)["choices"]
+            completion = _parse_json(provider_body)
+            choices = completion["choices"]
+            if self.settings.vlm_require_model_match and completion.get("model") != self.settings.vlm_model:
+                raise ValueError("provider model identity mismatch")
             if not isinstance(choices, list) or len(choices) != 1:
                 raise ValueError("ambiguous generation choices")
             choice = choices[0]

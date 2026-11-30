@@ -2,6 +2,7 @@ from dataclasses import replace
 import base64
 import hashlib
 import json
+from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi.testclient import TestClient
@@ -141,6 +142,49 @@ def test_mock_qwen_openai_response_uses_live_allowed_source_regardless_of_uuid_v
         })
     answer = HostedVLM(settings, engine, httpx.MockTransport(provider)).answer(request)
     assert answer.model == settings.vlm_model and answer.citation_ids == [citation]
+
+
+@pytest.mark.parametrize("returned_model", ["match", "wrong", "missing"])
+def test_opt_in_4b_profile_requires_exact_served_model(setup_engine, monkeypatch, returned_model):
+    root = Path(__file__).resolve().parents[3]
+    profile = root / "infrastructure/docker/cloud/qwen3-vl-4b.env.example"
+    pin = json.loads((root / "notebooks/vlm-candidate-qwen3-vl-4b.json").read_bytes())
+    for line in profile.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            monkeypatch.setenv(*line.split("=", 1))
+    assert Settings.from_env().vlm_require_model_match is True
+    alias = f"pixelrag-qwen3-vl-4b-{pin['revision']}"
+    engine, request, settings = answer_fixture(setup_engine)
+    settings = replace(settings, vlm_model=Settings.from_env().vlm_model, vlm_require_model_match=True)
+    citation = str(request.sources[0].id)
+
+    def provider(http_request):
+        assert str(http_request.url) == "https://provider.invalid/v1/chat/completions"
+        payload = json.loads(http_request.content)
+        assert payload["model"] == alias and payload["response_format"] == {"type": "json_object"}
+        assert payload["temperature"] == 0 and payload["max_tokens"] == 2048
+        reply = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({
+            "content": "Synthetic transport response.", "answer_status": "grounded", "citation_ids": [citation],
+        })}}]}
+        if returned_model != "missing":
+            reply["model"] = alias if returned_model == "match" else "another-served-model"
+        return httpx.Response(200, json=reply)
+
+    vlm = HostedVLM(settings, engine, httpx.MockTransport(provider))
+    if returned_model == "match":
+        assert vlm.answer(request).citation_ids == [request.sources[0].id]
+    else:
+        with pytest.raises(EngineError) as error:
+            vlm.answer(request)
+        assert error.value.code == "invalid_vlm_response"
+
+
+def test_hosted_model_match_is_off_by_default_and_rejects_a_misspelled_flag(monkeypatch):
+    monkeypatch.delenv("VLM_REQUIRE_MODEL_MATCH", raising=False)
+    assert Settings.from_env().vlm_require_model_match is False
+    monkeypatch.setenv("VLM_REQUIRE_MODEL_MATCH", "yes")
+    with pytest.raises(ValueError, match="VLM_REQUIRE_MODEL_MATCH"):
+        Settings.from_env()
 
 
 def test_mock_experiment_citation_is_rejected_when_absent_from_live_sources(setup_engine):

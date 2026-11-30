@@ -82,6 +82,7 @@ validation before accepting any changed package set. This is not a startup comma
 | `EMBEDDING_MODEL_PATH`, `EMBEDDING_MODEL_REVISION` | Reviewed pinned local Qwen3-VL-Embedding-2B snapshot |
 | `EMBEDDING_DEVICE` | Must be `cuda` for this pipeline profile |
 | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | HTTPS OpenAI-compatible chat-completions vision provider; base URL includes its version prefix |
+| `VLM_REQUIRE_MODEL_MATCH` | Optional `true` to require the completion's model alias to equal `VLM_MODEL`; defaults to `false` |
 | `VLM_TIMEOUT_SECONDS` | Provider deadline, at most 90 seconds |
 | `AI_BUILD_TIMEOUT_SECONDS` | Absolute build write deadline, default 3600; match API/worker configuration |
 | `AI_WORK_DIR` | Private writable scratch, default `/tmp/pixelrag-ai` |

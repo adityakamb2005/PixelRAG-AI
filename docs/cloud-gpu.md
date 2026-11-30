@@ -236,6 +236,40 @@ are still required. No provider key, billing access or live response has been ve
 Do not send private notes until those choices are approved. Run a permitted image
 smoke before starting ingestion; record actual model, latency and citation validation.
 
+### Opt-in Qwen3-VL-4B staging profile
+
+Use the [4B staging overrides](../infrastructure/docker/cloud/qwen3-vl-4b.env.example)
+in a separate copy of the AI-only environment file and point
+`PIXELRAG_AI_ENV_FILE` at that copy for staging. Supply the approved private
+HTTPS endpoint and a staging-only key privately. The endpoint must map the
+revision-qualified `VLM_MODEL` to the SHA-256-verified safetensors snapshot in the
+[candidate manifest](../notebooks/vlm-candidate-qwen3-vl-4b.json). The Apache-2.0
+release uses native Transformers code in the notebook.
+[Publisher's pinned release](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/tree/ebb281ec70b05090aa6165b016eac8ec08e71b17)
+
+`VLM_REQUIRE_MODEL_MATCH=true` rejects a missing or different response model
+alias. This detects routing and configuration mistakes. Snapshot verification
+must happen on the serving host. Keep the endpoint restricted to the AI service,
+verify TLS, keep remote model code and arbitrary media fetching disabled, and
+configure logs and retention to exclude documents and prompts. The current
+provider remains the default. Roll back by restoring the previous AI-only
+environment file.
+
+The vLLM documentation lists Qwen3-VL image input and revision-specific served
+aliases. Its preprocessing can differ from the notebook's. Before sending
+private material, pin and audit the selected serving runtime and test the exact
+HTTPS contract with an allowed image, including JSON output, base64 PNG input,
+the qualified model alias, and citation rejection. Measure the actual 2,048-token
+service budget and runtime memory at concurrency one. Notebook timings cover a
+512-token limit. The T4 run reserved 14.2852 GiB for generation alone. A separate
+24 GB L4 is a sizing candidate with more room for the serving runtime. Native
+Python 3.12 GPU dependencies, memory at that service limit, and the genuine
+authenticated upload-to-citation path still require measurement. No host has been
+provisioned for this profile.
+[vLLM model support](https://docs.vllm.ai/en/stable/models/supported_models/) ·
+[vLLM served alias](https://docs.vllm.ai/en/stable/cli/serve/#--served-model-name) ·
+[NVIDIA L4 specifications](https://www.nvidia.com/en-us/data-center/l4/)
+
 ## Real acceptance and rollback
 
 Use the Advanced Trees PDF if supplied privately with permission and annotated
