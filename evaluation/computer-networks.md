@@ -158,9 +158,12 @@ as `supported`, `partial`, `unsupported` or `not_needed`, record whether
 the cited pages support the answer, and count unsupported claims. Then run
 `evaluation/document_answer_review.py --answers <answers.json> --references <references.private.json> --review <completed-annotations.json> --destination <new-private-summary.json>`.
 The scorer binds reviews to exact answer and rubric bytes. It reports separate
-development and held-out totals and records reviewer attribution. Any
-unsupported claim, omitted criterion, or ungrounded citation blocks a pass on
-an answerable case. Unanswerable cases require an appropriate abstention.
+development and held-out totals, a verdict for each case, and reviewer
+attribution. For a retrieved baseline, pass `--rankings <rankings.json>` to
+bind the frozen rankings and count non-passing cases with and without complete
+top-three evidence. Any unsupported claim, omitted criterion, or ungrounded
+citation blocks a pass on an answerable case. Unanswerable cases require an
+appropriate abstention.
 
 ## Lessons from the handwritten baseline
 

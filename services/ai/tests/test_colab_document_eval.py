@@ -451,5 +451,34 @@ def test_grounding_review_checks_every_criterion_and_never_upgrades_invalid_answ
     assert result["summary"]["held_out"]["correct_abstentions"] == 1
     assert result["summary"]["held_out"]["unsupported_claims"] == 1
     assert result["automatic_semantic_validation"] is False
+    assert [row["verdict"] for row in result["cases"]] == ["failed", "appropriately_abstained", "failed"]
     with pytest.raises(ValueError, match="review_provenance_mismatch"):
         summarize(data + b" ", refs, record)
+
+
+def test_verdicts_separate_complete_evidence_and_retrieval_gaps(visual_source):
+    from document_answer_review import summarize, template
+
+    _, manifest, questions = visual_source
+    questions.append({"id": "q002", "query": "Locate a different synthetic fact."})
+    mapping = corpus.page_map(manifest)
+    hits = [{"rank": page, "original_page": page, "part": mapping[page][0], "local_page": mapping[page][1],
+             "score": 0.9 - page * 0.1} for page in range(1, 6)]
+    ranking = json.dumps({"completed": True, "corpus": manifest,
+                          "queries": [{**question, "hits": hits} for question in questions]}).encode()
+    refs = json.dumps({"original_sha256": manifest["original_sha256"], "references": {
+        question["id"]: {"split": "development", "category": "fixture", "groups": [[page]], "criteria": ["Fixture."]}
+        for question, page in zip(questions, (1, 6), strict=True)}}).encode()
+    answers = json.dumps({"completed": True, "mode": "retrieved", "rankings_sha256": corpus.sha(ranking),
+                          "answers": [{"id": question["id"], "output_contract_valid": True,
+                                       "answer": {"answer_status": "grounded"}} for question in questions]}).encode()
+    review = template(answers, refs)
+    review["reviewer_kind"] = "assistant"
+    review["cases"]["q001"].update(facts=["omitted"], visual_grounding="partial", citations_supported=True, unsupported_claims=0)
+    review["cases"]["q002"].update(facts=["wrong"], visual_grounding="partial", citations_supported=False, unsupported_claims=1)
+    combined = summarize(answers, refs, review, rankings_raw=ranking)
+    assert [row["verdict"] for row in combined["cases"]] == ["incomplete", "failed"]
+    assert combined["summary"]["overall"]["nonpassing_with_complete_retrieval_evidence"] == 1
+    assert combined["summary"]["overall"]["nonpassing_with_retrieval_gap"] == 1
+    with pytest.raises(ValueError, match="review_rankings_mismatch"):
+        summarize(answers, refs, review, rankings_raw=ranking + b" ")
