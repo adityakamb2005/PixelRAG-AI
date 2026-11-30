@@ -143,6 +143,13 @@ identity required by this application.
 
 ## Execution order when free compatible GPU inference is available
 
+The isolated full-page V3 results passed structure and failed to establish
+grounding. Complete the [target runtime gates](pixelrag-verification.md#resolved-cpython-313-colab-test-profile)
+and obtain a satisfactory diagram review with an authorized VLM before marking
+the answer milestone complete. The [manual-crop experiment](free-vlm-experiment.md#run-only-the-manual-v3-crop)
+tests evidence selection outside the application. Application acceptance still
+requires a genuine answer using the images the application actually retrieves.
+
 1. Validate the unchanged production Linux/Python 3.12/CUDA/BF16 profile using the
    [existing GPU readiness commands](cloud-gpu.md). Require real finite 2048-dimensional
    image/query vectors and a FAISS round trip. The T4 FP16 experiment validates its

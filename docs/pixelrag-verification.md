@@ -325,7 +325,21 @@ services/ai/.venv/Scripts/python.exe scripts/audit-python-locks.py --candidate-c
 The resolved lock's SHA-256 is
 `8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838`.
 The candidate passed locked imports, a native FP16 kernel, pinned page and query
-embedding, and single-page FAISS on one free T4 session. See
-[candidate smoke evidence](../evaluation/colab-results.md#cuda-13-candidate-single-page-smoke).
-Generation, independent grounding review, and production GPU compatibility
-remain pending.
+embedding, and single-page FAISS on one free T4 session. Recovery reproduced
+preflight, reused the identical smoke export and completed both full-page V3
+generations with the pinned VLM. Both yielded structurally valid experiment
+citations. Visual review found the 1 MP answer incomplete and the 2 MP answer
+factually incorrect. Independent human grounding review remains open.
+See the [candidate smoke](../evaluation/colab-results.md#cuda-13-candidate-single-page-smoke)
+and [generation comparison](../evaluation/colab-vlm-results.md#completed-full-page-v3-runs).
+
+Keep the CPython 3.13 lock scoped to Colab. For production promotion, test the
+separate CPython 3.12 wheel set in the target Linux image with the NVIDIA
+container runtime and a CUDA 13-compatible driver. NVIDIA specifies driver
+series 580 or newer for CUDA 13 minor-version compatibility. Verify native
+BF16 and the pinned model operators on the intended L4, representative page
+and query batches, memory and latency, worker publication and index reload,
+then rerun the dependency and image security checks. Use a versioned rebuild
+through the ingestion pipeline if the selected runtime changes embedding
+identity. The Colab FP16 vectors remain experiment evidence.
+[NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)

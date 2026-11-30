@@ -1,20 +1,20 @@
 # Free interactive VLM experiment
 
-Updated 2026-11-02. **The first genuine generation report is locally verified**;
-see [measurements and assistant grounding review](../evaluation/colab-vlm-results.md).
-The genuine v2 output failed assistant visual review despite passing its structural
-contract. The new v3 prompt remains untested on GPU. The repeat experiment uses
+Updated 2026-11-30. Both V3 full-page runs completed on the free T4 and passed
+structural checks. Assistant review found V3 1 MP incomplete and V3 2 MP
+factually incorrect. See the [measurements and grounding review](../evaluation/colab-vlm-results.md).
+The experiment uses
 Qwen/Qwen3-VL-2B-Instruct inside the already-authorized free Colab runtime, consuming
 the actual LL rank-one retrieved image. This is separate development evidence. The
 pinned embedding model, production hosted-VLM interface, private deployment, queue,
 authentication and application citation contracts remain unchanged.
 
-Fresh runs now use the separate 33-package `colab-t4-py313-security-v2` dependency
-profile with Pillow 13.0.0 and patched FastAPI/Starlette. Historical V1/V2 reports
-retain their archived 31-package identity. Models and V3 prompt/variants stay fixed;
-dependency changes are an additional variable when comparing old and new runs.
-Existing Transformers/Torch advisory gates are described in [runtime security](runtime-security.md);
-the experiment profile is not an advisory-free production deployment.
+The one-upload notebook uses the isolated CPython 3.13 CUDA 13 candidate.
+The generation-only notebook defaults to the 33-package
+`colab-t4-py313-security-v2` profile with Pillow 13.0.0 and patched FastAPI/Starlette.
+Historical V1/V2 reports retain their archived 31-package identity. The dependency
+change is an additional variable when comparing old and new runs. See the
+[runtime security gates](runtime-security.md) before any production use.
 
 ## Privacy and free-resource decision
 
@@ -59,12 +59,12 @@ access. Download private evidence before the ephemeral VM disappears.
   Allow 12 GiB free disk, normal Colab host RAM and at least 10 GiB free GPU memory
   immediately before loading. This is a conservative preparation threshold;
   the first real run recorded 4.403 GiB peak allocated memory and 11.051244 seconds
-  for generation. Keep the threshold; revised-prompt behavior is unmeasured.
-- Use the current 33-package hash-pinned Python 3.13 experiment profile, system
-  Torch 2.11.0+cu130 and torchvision 0.26.0+cu130. Changed runtime versions fail
-  closed. The target is `/content/pixelrag-colab-deps-v2`; old installed targets are
-  not mixed into it. Production Python 3.12/cu129 selections remain separate; their
-  CPU web/image security updates are mirrored in the new experiment lock.
+  for generation. It remains the threshold for both full-page variants and the
+  manual crop. The completed 2 MP run peaked at 5.2671 GiB allocated.
+- The generation-only notebook requires system Torch 2.11.0+cu130 and torchvision
+  0.26.0+cu130. Its isolated target is `/content/pixelrag-colab-deps-v2`.
+  The one-upload notebook instead uses the separately locked Torch 2.13.0+cu130
+  and torchvision 0.28.0+cu130. Unexpected versions fail closed in either profile.
 - Transformers [4.57.1 native implementation](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py)
   supplies conditional generation and SDPA. Use explicit FP16 on T4, not checkpoint
   BF16/automatic dtype. No FlashAttention-2, quantization or new inference framework
@@ -168,8 +168,8 @@ for exports inside the checkout, or specify a private destination outside it.
 3. The notebook verifies inputs, reuses compatible dependency/model caches, checks
    the immutable checkpoint and runs full-page 1 MP and 2 MP v3 variants sequentially.
    Both use the same model, prompt, query and 512-token output cap. Each subprocess
-   has a 600-second limit and exits before the next load. The 1 MP baseline isolates
-   the prompt change from v2; the 2 MP variant then changes resolution alone.
+   has a 600-second limit and exits before the next load. The two V3 full-page
+   variants change only the resolution cap. The historical V2 runtime differs.
 4. Optionally select an explicit normalized `CROP` from the source preview and rerun
    the generation cell. This runs only the manual-crop variant. It records full-page
    source hashes, original PDF page, normalized/pixel bounds and derived input hash.
@@ -180,9 +180,35 @@ for exports inside the checkout, or specify a private destination outside it.
    v1/v2 histories remain supported and re-verification appends receipts. Keep notebook
    outputs private and clear execution outputs before committing notebook changes.
 
-An operable authenticated Colab browser session has not been established through
-the available browser workflow. Interactive execution is the remaining manual step;
-no keys, account purchases or hosted-provider configuration are required.
+### Run only the manual V3 crop
+
+Use the same CUDA 13 candidate as the completed V3 baselines. In the same connected
+Colab runtime, paste the private A-drive file
+`.local/colab/complete-gpu/run-7qgsrver-v3-crop.py` into one new code cell and run
+only that cell. The cell verifies the completed baseline archive and original upload
+before reusing the installed candidate and exact verified generation snapshot.
+It does one preflight and one crop generation, keeps the full-page baselines intact,
+and downloads a private ZIP containing a run receipt and available reports.
+
+If the runtime has expired, use the [candidate setup](../notebooks/deps/README.md#cuda-13-candidate-smoke-test)
+and recreate only the generation environment and verified inputs. Skip completed
+embedding and full-page variants. Use the privately recorded normalized bounds
+and the cached snapshot revision with the existing runner:
+
+```bash
+python "$ROOT/notebooks/colab_vlm.py" --inputs "$INPUTS" --snapshot "$VLM_SNAPSHOT" \
+  --dependency-profile colab-t4-py313-cu130-candidate --variant manual-crop-1mp-v3 \
+  --crop "$X0" "$Y0" "$X1" "$Y1" --output "$FRESH_OUTPUT"
+```
+
+The private preview was checked to include the requested figure, its caption and
+both states, with the neighboring figures excluded. The report binds the crop
+to the full original page and records normalized/pixel bounds and derived hashes.
+Import with the existing verifier. If the local Pillow/zlib encoder differs from
+the report, use a verifier environment matching the recorded encoder and preserve
+the original bytes. Require complete before/after links, explicit direction and
+pivot, supported claims and the original-page citation. Preserve failure evidence
+and keep the diagram, detailed observations and raw reports private.
 
 ## Evidence and acceptance
 

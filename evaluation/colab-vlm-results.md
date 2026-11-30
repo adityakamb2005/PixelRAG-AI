@@ -1,4 +1,4 @@
-# First real Colab VLM evidence
+# Colab VLM evidence and grounding review
 
 Recorded 2026-11-01. The user executed Qwen3-VL-2B-Instruct on a free Tesla T4 using
 the genuinely retrieved LL rank-one PNG. The downloaded `generation.json` was found
@@ -109,8 +109,7 @@ conflicting evidence/public destinations. They never run inference, upload conte
 or publish database state. See the [interactive runbook](../docs/free-vlm-experiment.md)
 to repeat the same image/query with the versioned prompt and keep each result separate.
 
-Next evidence milestone: execute the controlled v3 full-page experiments below,
-then review their actual visible relationships independently. No improvement is assumed. The production milestone is still authenticated PDF
+The production milestone is still authenticated PDF
 upload → durable worker → compatible live Qwen visual retrieval → authorized hosted
 VLM → persisted answer → correct clickable original-PDF citation. Production GPU
 service, provider entitlement/privacy, hosted inference and real navigation remain
@@ -146,7 +145,7 @@ small handwritten detail after downsampling are plausible explanations, not meas
 causes. A prompt change alone did not establish better accuracy. The root error and
 operation direction need independent visual assessment against the actual supplied image.
 
-## Prepared controlled v3 experiments; no GPU results yet
+## V3 experiment design
 
 Security follow-up from `1f8d1df`: fresh runs use the separately identified
 33-package dependency profile; genuine V1/V2 reports are verified against the
@@ -155,7 +154,8 @@ are unchanged. V3 reports record the new lock hash. Crop reports additionally bi
 RGB pixels and Pillow/zlib encoder identity to the exact input PNG and original-page
 bounds, because the Pillow security update can change PNG encoding without changing
 pixels. See [dependency provenance](../notebooks/deps/README.md) and
-[remaining GPU advisories](../docs/runtime-security.md). No new inference is recorded.
+[remaining GPU advisories](../docs/runtime-security.md). The completed V3 run used the
+separate CUDA 13 candidate with Transformers 5.10.1.
 
 `visual-grounding-v3` preserves v1/v2 prompt history and asks for figure selection and
 visible root/left/right links before interpreting an operation, consistency between
@@ -165,7 +165,8 @@ rotation direction are supplied. Its SHA-256 is
 
 The notebook prepares three separately identified, isolated development variants:
 
-- `full-page-1mp-v3`: same image-pixel/output limits as v2, isolating the prompt change.
+- `full-page-1mp-v3`: same image-pixel/output limits as v2. The new dependency
+  profile means a V2-to-V3 comparison cannot isolate the prompt change.
 - `full-page-2mp-v3`: same model, source, query, prompt and 512-token output budget,
   with a 2 MP image cap to test resolution separately. It retains the full page.
 - `manual-crop-1mp-v3`: optional explicit original-page normalized region chosen by
@@ -175,7 +176,61 @@ The notebook prepares three separately identified, isolated development variants
 
 Each subprocess exits before the next load; free Colab resource restrictions remain.
 The pinned embedding/generation models and production dependencies are unchanged.
-No v3, 2 MP or crop inference has been executed by this sprint. A higher resolution or
-selected region is not evidence of better grounding until actual results are reviewed.
-Use the [grounding review record](grounding-review.md); automated parsing never establishes
-image truth or authenticates an annotator's identity.
+## Completed full-page V3 runs
+
+The original results ZIP was copied unchanged to ignored
+`.local/evaluation/colab/complete-gpu/`. SHA-256
+`0c45483db5ffff9a92fcc628c015be219c2b83e936d83630a179d197c54dc047`.
+The recovery receipt reports that all 11 generation snapshot files were reused
+and verified. The prior FP16 page/query smoke report and vectors matched byte for
+byte. Both generation reports were imported against the same original PDF and
+retrieved PNG. The locally produced verification receipts matched the Colab
+receipts. Import verifies provenance and output structure.
+
+| Variant | Generation report SHA-256 | Processed pixels | Load / generation (s) | Input / generated tokens | Peak allocated / reserved (GiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| V1 full page | `0bba87e1769fe137ddef782752a5190da3fa668d9d7683c8790d4a7f58c65ba5` | 1,011,712 | 8.037 / 11.051 | 1,194 / 143 | 4.4030 / 4.4355 |
+| V2 full page | `8a56e3cd1ef1766e422d1c064ed8207cf3347d13c1f5de5b791ad9905a404447` | 1,011,712 | 7.478 / 17.540 | 1,323 / 278 | 4.4686 / 4.5098 |
+| V3 1 MP full page | `4fd750ba95ae5f1fbf5a15770a68c0a5db88850f602666ed62dbbe33a30e0c80` | 1,011,712 | 9.734 / 13.332 | 1,389 / 142 | 4.5132 / 4.5410 |
+| V3 2 MP full page | `d132df79c82129bd69b711074c7dab24dcc31505cdfe5b2d0c563cff5dc8d982` | 2,062,336 | 8.180 / 15.634 | 2,415 / 181 | 5.2671 / 5.3867 |
+
+### Independent visual comparison of the supplied answers
+
+The assistant inspected the verified original page and separately compared each
+unchanged answer with the requested diagram. The independent human review gate
+remains open. The table records the types of errors. Specific observations and
+raw outputs stay in ignored storage and are bound to the report, PDF and PNG hashes.
+
+| Variant | Direction and relationships | Omissions or unsupported claims | Verdict |
+| --- | --- | --- | --- |
+| V1 | Generally correct promotion rule. No explicit operation direction or complete before/after links. | No visible identifiers or reliable selection of the requested figure. No definite invented diagram link. | **Incomplete** |
+| V2 | Reverses rotation direction and misidentifies the old root and child links. | Omits a required node and attributes unsupported links to the diagram. | **Failed** |
+| V3 1 MP | Generally correct promotion rule. No explicit operation direction, pivot or before/after links. | Omits all visible identifiers and gives no figure-specific evidence. No definite invented diagram link. | **Incomplete** |
+| V3 2 MP | Correct final tree. Misstates a link in the starting tree and omits the explicit rotation direction and pivot. | Gives conflicting promotion rules, including replacement via a right grandchild. The groundable final tree cannot repair the false starting claim. | **Failed** |
+
+All four answers claimed `grounded` and returned the single allowed experimental
+citation for original PDF page 7. That verifies source identity and citation
+shape. The answers themselves remain incomplete or incorrect, and application
+ownership, signing and navigation remain unverified. No answer explicitly claimed
+a nonempty subtree transfer shown in the figure. Each review was validated with
+the [grounding record rubric](grounding-review.md).
+
+Both V3 variants used the same pinned model, GPU, profile, query and prompt. At
+2 MP the answer captured the final links but added a wrong starting link and
+unsupported mechanics. Generation took 2.302 s longer and used 0.754 GiB more
+peak allocated memory than 1 MP in this pair. These are single-run measurements.
+V1 and V2 used an older runtime, so the measurements cannot isolate the effect of
+prompt revisions across generations.
+
+### Next controlled experiment
+
+Run [only the manual crop](../docs/free-vlm-experiment.md#run-only-the-manual-v3-crop)
+on the same candidate, with the same model, question, V3 system prompt, 1 MP and
+512-token limits. The crop removes other rotation figures and adds only the
+existing crop-scope instruction to the user message. It tests whether an isolated
+view improves figure selection and visible relationships. A correct result would
+be single-case evidence for a manual view. If it is wrong or incomplete, retain
+the failure before considering another intervention. Require a correct before
+and after tree, explicit direction and pivot, no unsupported moves or claims,
+and the existing original-page experimental citation. Obtain an independent human
+review before accepting grounding.

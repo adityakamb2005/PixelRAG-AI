@@ -9,13 +9,22 @@ No GPU or hosted answer was executed during this remediation.
 ## CUDA candidates and existing profile advisories (2026-11-30)
 
 The isolated CPython 3.12 and 3.13 CUDA 13 profiles returned zero OSV findings
-across 67 and 66 version queries respectively. Their published target-wheel
-hashes and resolution were checked. The AI CI job audits both candidates.
-The existing profile audit completed and exited 1 across 82 versions.
-It reported Torch 2.9.1 by both public and CUDA version and Transformers
-4.57.1. Release approval requires resolving those findings for the selected
-profile and testing the candidate on target hardware. Details and reproduction
-commands are in [GPU dependency evidence](pixelrag-verification.md).
+across 67 and 66 version queries, respectively, in the November 30 recheck.
+Their published target-wheel hashes and resolution were checked previously.
+The AI CI job audits both candidates. The existing profile audit completed
+across 82 version queries and exited 1. It flagged Torch 2.9.1 under both the
+public and CUDA versions, and Transformers 4.57.1. Those findings still gate
+the current production lock. OSV result scope is the queried dependencies.
+
+The CPython 3.13 candidate passed real T4 FP16 embedding, FAISS and both V3
+generation runs with Torch 2.13.0+cu130 and Transformers 5.10.1. The V3 answers
+did not meet the grounding gate. Retain CPython 3.12 for production and test its
+separate candidate against the intended Linux base image, NVIDIA driver and
+container runtime, native L4 BF16 operators, pinned upstream and measured
+memory/latency. Verify the artifact identity, rebuild the test document's index
+through the worker, and test restart/reload and live query parity. Recheck
+advisories for the selected wheel set and image before release. See
+[GPU dependency evidence](pixelrag-verification.md) and [VLM results](../evaluation/colab-vlm-results.md).
 
 ## API lifecycle failure privacy and cleanup (2026-11-28)
 
@@ -495,11 +504,10 @@ two-user application probes or genuine inference.
 
 ## Next evidence and production milestones
 
-1. Run the prepared V3 full-page 1 MP and 2 MP notebook variants in permitted free
-   interactive Colab; optionally choose and record a manual original-page crop.
-   Import genuine reports and independently review direction, node relationships
-   and uncertainty. Preserve the genuine V2 factual failure. No server/tunnel/worker
-   may be started in Colab.
+1. Run only the [manual V3 crop](free-vlm-experiment.md#run-only-the-manual-v3-crop)
+   in permitted interactive Colab. Preserve all full-page results. Require
+   independent review of direction, node relationships and uncertainty before
+   accepting grounding. Colab remains an interactive experiment environment.
 2. Resolve GPU dependency release blockers with reviewed compatibility evidence.
    Obtain a permitted private GPU runtime and authorized privacy-compatible hosted
    VLM endpoint. No free persistent runtime or provider entitlement is assumed.

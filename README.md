@@ -11,9 +11,9 @@ Qwen visual retrieval on a free T4: 20 pages, 2048 dimensions, LL page 7 at rank
 (0.412353 similarity). One LL question has the original canonical relevance label;
 four other queries now have separate provisional retrospective assistant labels,
 with independent human evaluation pending.
-The separate Qwen VLM experiment produced a valid answer/citation contract, with an
-incomplete v1 explanation; the genuine v2 answer failed assistant visual review on
-rotation/root relationships. Independent human review is pending. Hosted application
+The separate Qwen VLM experiments passed structural and experimental citation checks.
+Assistant visual review found V1 and V3 1 MP incomplete, and V2 and V3 2 MP
+factually incorrect. Independent human review is pending. Hosted application
 answers and clickable citations remain untested. The
 [latest sprint checkpoint](docs/sprint-2026-11-29.md) records current fixes, tests and
 external gates. The [comprehensive sprint checkpoint](docs/sprint-2026-11-01.md)
