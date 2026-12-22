@@ -104,9 +104,18 @@ test('Linux functional suites and all Python advisory gates run independently', 
   assert.ok(functional.steps.some(step => step.run === 'npm run test:runtime'));
   assert.ok(functional.steps.every(step => !step.run?.includes('audit-python-locks.py')));
   assert.equal(advisory.strategy['fail-fast'], false);
-  assert.deepEqual(advisory.strategy.matrix.profile, ['cpu', 'cuda13-py312', 'cuda13-py313']);
-  const scans = advisory.steps.filter(step => step.run?.includes('audit-python-locks.py'));
-  assert.equal(scans.length, 3);
-  assert.deepEqual(scans.map(step => step.if), advisory.strategy.matrix.profile.map(profile => `matrix.profile == '${profile}'`));
+  const expectedScans = new Map([
+    ['cpu', ''],
+    ['incumbent-gpu', ' --incumbent-gpu'],
+    ['cuda13-py312', ' --candidate-cu130'],
+    ['cuda13-py313', ' --candidate-colab-cu130'],
+    ['requalification', ' --requalification'],
+  ]);
+  assert.deepEqual(advisory.strategy.matrix.profile, [...expectedScans.keys()]);
+  const command = 'uv run --no-project --python 3.12 python scripts/audit-python-locks.py';
+  const scans = advisory.steps.filter(step => step.run?.startsWith(command));
+  assert.deepEqual(scans.map(step => [step.if, step.run]), [...expectedScans].map(
+    ([profile, flag]) => [`matrix.profile == '${profile}'`, command + flag],
+  ));
   assert.ok(scans.every(step => step['continue-on-error'] === undefined));
 });
