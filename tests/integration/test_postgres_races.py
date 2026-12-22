@@ -78,7 +78,13 @@ def initialized(cluster):
 async def pool(initialized):
     async with asyncpg.create_pool(**initialized, min_size=2, max_size=5) as connections:
         yield connections
-        await connections.execute("TRUNCATE auth.users CASCADE")
+    # Finish closing all test sessions before taking the exclusive cleanup locks.
+    # Truncation writes fresh relation files and can be slow on Windows.
+    cleanup = await asyncpg.connect(**initialized)
+    try:
+        await cleanup.execute("TRUNCATE auth.users CASCADE", timeout=30)
+    finally:
+        await cleanup.close(timeout=5)
 
 
 async def create_upload(repo, owner):
