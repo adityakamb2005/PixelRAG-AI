@@ -77,6 +77,25 @@ function workspace() {
   return render(<Workspace auth={auth} config={config} user={{ id: "user" } as User} onSignedOut={vi.fn()} />);
 }
 
+it("keeps theme controls and the library usable when theme preferences cannot be read or saved", async () => {
+  const read = Storage.prototype.getItem;
+  const write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+    if (name === "pixelrag-theme") throw new DOMException("Storage unavailable");
+    return read.call(this, name);
+  });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+    if (name === "pixelrag-theme") throw new DOMException("Storage unavailable");
+    write.call(this, name, value);
+  });
+  workspace();
+  expect(await screen.findByText(doc.title)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Use dark theme" }));
+  expect(document.documentElement).toHaveClass("dark");
+  await userEvent.click(screen.getByRole("button", { name: "Use light theme" }));
+  expect(document.documentElement).not.toHaveClass("dark");
+});
+
 it("opens a narrow library Sheet with trapped keyboard focus and Escape restoration", async () => {
   desktop = false;
   workspace();

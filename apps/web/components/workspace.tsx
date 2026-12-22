@@ -117,7 +117,7 @@ export function Workspace({
   );
   const [edit, setEdit] = useState<Edit | null>(null);
   const [title, setTitle] = useState("");
-  const [theme, setTheme] = useState("light");
+  const [theme, setTheme] = useState<"light" | "dark">("light");
   const [uploadFailure, setUploadFailure] = useState<{
     file: File;
     key: string;
@@ -136,9 +136,11 @@ export function Workspace({
     (doc) => doc.id === target?.documentId,
   );
   useEffect(() => {
-    const next =
-      localStorage.getItem("pixelrag-theme") ||
-      (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    let next: "light" | "dark" = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    try {
+      const stored = localStorage.getItem("pixelrag-theme");
+      if (stored === "light" || stored === "dark") next = stored;
+    } catch { /* The system preference still applies when storage is unavailable. */ }
     // Browser preference hydration must follow the server's initial light render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setTheme(next);
@@ -147,8 +149,9 @@ export function Workspace({
   function toggleTheme() {
     const next = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    localStorage.setItem("pixelrag-theme", next);
     document.documentElement.classList.toggle("dark", next === "dark");
+    try { localStorage.setItem("pixelrag-theme", next); }
+    catch { /* Keep the theme active for this workspace session. */ }
   }
   const resolveConversation = useCallback(async (items: Conversation[], id: string | null) => {
     if (!id) return null;

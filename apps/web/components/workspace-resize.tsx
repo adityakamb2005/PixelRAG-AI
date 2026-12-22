@@ -45,7 +45,7 @@ export function useWorkspaceWidths(container: RefObject<HTMLDivElement | null>, 
   function resize(pane: "library" | "sources", width: number) {
     const value = Math.round(Math.min(pane === "library" ? libraryMax : sourcesMax,
       Math.max(pane === "library" ? 200 : 400, width)));
-    const next = { library, sources, [pane]: value };
+    const next = { ...preferences, [pane]: value };
     setPreferences(next);
     try { localStorage.setItem(PREFERENCE_KEY, JSON.stringify(next)); }
     catch { /* Do not turn a preference-storage failure into a workspace error. */ }

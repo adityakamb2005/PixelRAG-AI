@@ -69,6 +69,16 @@ it("persists only numeric pane preferences and restores them after remount", asy
   expect(screen.getByRole("separator", { name: "Resize document library" })).toHaveAttribute("aria-valuenow", "296");
 });
 
+it.each([1000, null])("keeps the source preference %s when resizing the library", async (sources) => {
+  localStorage.setItem(KEY, JSON.stringify({ library: 240, sources }));
+  render(<Layout />);
+  const library = screen.getByRole("separator", { name: "Resize document library" });
+  library.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(library).toHaveAttribute("aria-valuenow", "256");
+  expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ library: 256, sources });
+});
+
 it.each(["not JSON", JSON.stringify({ library: -10, sources: "private-fixture" }), "x".repeat(129)])(
   "safely ignores invalid stored preferences %s", (stored) => {
     localStorage.setItem(KEY, stored);
