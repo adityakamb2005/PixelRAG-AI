@@ -202,7 +202,7 @@ requires a genuine answer using the images the application actually retrieves.
    that persisted turns and citations match the responses returned when each turn finished.
    It requires the original durable ingestion job to complete, and user B to get
    `404` for the document, job, original PDF, images, conversation and saved messages.
-   A failed isolation check before the first question stops generation. Reports store
+   A failed PDF byte or isolation check before the first question stops generation. Reports store
    the denial statuses without response bodies, credentials or signed URLs.
    Signed viewer and page-image URLs must use HTTPS, with HTTP allowed on loopback.
    It creates real resources in that user's account and saves private reports under

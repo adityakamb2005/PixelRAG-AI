@@ -113,6 +113,8 @@ test('the signed original must return exactly the uploaded bytes within the expe
     const report = await run(fixtureTransport({ download }));
     assert.equal(report.original_pdf_source_authorized, true);
     assert.equal(report.original_pdf_bytes_verified, false);
+    assert.deepEqual(report.results, []);
+    assert.equal(report.persisted_history_verified, false);
     assert.equal(report.automatic_gate_pass, false);
   }
 });

@@ -181,8 +181,9 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
   const results = [];
   const expectedMessages = new Map();
   const initialIsolationVerified = Object.values(foreignChecks).every(status => status === 404);
+  const questionsAllowed = originalPdfVerified && initialIsolationVerified;
   const foreignCitedImages = new Map([[pages[0].id, foreignChecks.page_image]]);
-  for (const question of initialIsolationVerified ? manifest.questions : []) {
+  for (const question of questionsAllowed ? manifest.questions : []) {
     const turnStarted = Date.now();
     const { assistant_message: answer, user_message: user } = await request(`/v1/conversations/${conversation.id}/messages`, { method: 'POST', key: randomUUID(), body: { content: question.query, top_k: 5 } });
     if (answer?.status !== 'completed' || answer.role !== 'assistant' || answer.conversation_id !== conversation.id ||
@@ -214,10 +215,10 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
       answer, source_membership_valid: validSources, cited_relevant_page: relevant, automatic_pass: automaticPass, latency_ms: Date.now() - turnStarted,
       human_explanation_review: 'pending', browser_page_navigation: 'pending' });
   }
-  if (initialIsolationVerified) foreignChecks.persisted_messages = await secondUserStatus(`${conversationRoute}/messages`);
-  const isolationVerified = initialIsolationVerified && foreignChecks.persisted_messages === 404 &&
+  if (questionsAllowed) foreignChecks.persisted_messages = await secondUserStatus(`${conversationRoute}/messages`);
+  const isolationVerified = questionsAllowed && foreignChecks.persisted_messages === 404 &&
     [...foreignCitedImages.values()].every(status => status === 404);
-  const history = initialIsolationVerified && await persistedMessages(request, conversation.id, expectedMessages.size);
+  const history = questionsAllowed && await persistedMessages(request, conversation.id, expectedMessages.size);
   const historyVerified = !!history && [...expectedMessages].every(([id, message]) => isDeepStrictEqual(history.get(id), message));
   return { run_id: randomUUID(), completed_at: new Date().toISOString(), fixture_id: manifest.fixture_id, pdf_sha256: manifest.sha256,
     document_id: document.id, conversation_id: conversation.id, elapsed_ms: Date.now() - started,
