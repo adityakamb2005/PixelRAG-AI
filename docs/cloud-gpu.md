@@ -275,7 +275,7 @@ provisioned for this profile.
 Use the `gpu-cu130-candidate` build target for an isolated compatibility check
 on an authorized Linux x86-64 NVIDIA L4 host. The CUDA 13 driver starts at the
 580 series. The probe verifies the complete installed candidate lock, exact
-upstream and model pins, CUDA 13.0 and native BF16 on the L4. An image probe
+upstream and model pins, CUDA 13.0 and a native BF16 matrix product on the L4. An image probe
 also checks real image and query vectors and reloads a FAISS index. The
 standard deployment uses its existing GPU build target.
 [NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
@@ -303,9 +303,11 @@ docker run --rm --gpus device=0 --network none --read-only --cap-drop ALL \
   --image /probe.png
 ~~~
 
-Retain the private receipt and record driver, peak memory and duration with the
-target-host evidence. A successful receipt must include `model_loaded=true`
-and `image_query_smoke=true`. Application ingestion, source persistence after
+Retain the private receipt and the host's `nvidia-smi` driver version. Require
+`bf16_kernel_verified=true`, `model_loaded=true` and `image_query_smoke=true`.
+The receipt records free/total device memory before model load, peak
+allocated/reserved bytes and synchronized model, image and query durations.
+Application ingestion, source persistence after
 restart, hosted generation and the clicked original-page citation are separate
 acceptance checks.
 
@@ -353,8 +355,9 @@ after the probe exits. Native timeout exit 124 or OOM is a failed check, never a
 ### Advanced Trees upload-to-citation evaluation
 
 On the existing Windows checkout, keep the PDF and annotation manifest under ignored
-`.local/evaluation/`. No matching Trees/AVL PDF was found in Downloads, Documents or
-Codex attachments in this audit. Human page labels and permission are still required.
+paths. The original Advanced Trees PDF was recovered and verified as described
+in the [application runbook](application-e2e.md). Use that original with the
+existing labels and record permission for the specific private deployment.
 
 1. Open the actual PDF, confirm permission/handwriting and annotate the one-based LL
    diagram page before retrieving. Hash the unchanged input with

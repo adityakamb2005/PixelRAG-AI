@@ -242,7 +242,7 @@ def test_readiness_rejects_wrong_dependency_before_loading_model(snapshot, monke
     assert caught.value.code == "embedding_dependency_mismatch"
 
 
-def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l4(snapshot, monkeypatch):
+def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l4(snapshot, monkeypatch, tmp_path):
     model, _, _ = snapshot
     lock = Path(__file__).resolve().parents[1] / "candidates/cu130-py312.lock"
     versions = gpu_readiness._candidate_versions(lock)
@@ -254,16 +254,43 @@ def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l
     })))
     monkeypatch.setattr(gpu_readiness, "sys", SimpleNamespace(platform="linux", version_info=(3, 12, 16)))
     monkeypatch.setattr(gpu_readiness.platform, "machine", lambda: "x86_64")
-    probes = []
+    probes, kernels = [], []
     cuda = SimpleNamespace(is_available=lambda: True, get_device_capability=lambda _: (8, 9),
                            get_device_name=lambda _: "NVIDIA L4",
+                           mem_get_info=lambda _: (21_000_000_000, 24_000_000_000),
+                           reset_peak_memory_stats=lambda _: None, synchronize=lambda _: None,
+                           max_memory_allocated=lambda _: 4_000_000_000,
+                           max_memory_reserved=lambda _: 5_000_000_000,
                            is_bf16_supported=lambda *, including_emulation: probes.append(including_emulation) or True)
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(version=SimpleNamespace(cuda="13.0"), cuda=cuda))
+    torch = SimpleNamespace(version=SimpleNamespace(cuda="13.0"), cuda=cuda)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(gpu_readiness, "_l4_kernel", kernels.append)
     report = gpu_readiness.check(model, candidate_lock=lock)
     assert probes == [False]
+    assert kernels == [torch] and report["bf16_kernel_verified"] is True
     assert report["dependency_lock_sha256"] == gpu_readiness.CANDIDATE_LOCK_SHA256
     assert report["profile"] == "cu130-py312-l4-candidate" and report["compute_capability"] == [8, 9]
     assert report["model_loaded"] is report["image_query_smoke"] is False
+    assert report["free_before_model_bytes"] == 21_000_000_000
+    assert report["total_device_bytes"] == 24_000_000_000
+    assert report["timings_seconds"] == {} and "peak_model_allocated_bytes" not in report
+
+    import numpy as np
+    from PIL import Image
+
+    vector = np.zeros((1, 2048), dtype=np.float32)
+    vector[0, 0] = 1
+    embedding = SimpleNamespace(_load=lambda: None, images=lambda _: vector, query=lambda _: vector)
+    monkeypatch.setattr(gpu_readiness, "OfficialPixelRAGEmbedder", lambda _: embedding)
+    image = tmp_path / "synthetic.png"
+    Image.new("RGB", (2, 2)).save(image)
+    smoke = gpu_readiness.check(model, candidate_lock=lock, image=image)
+    assert smoke["model_loaded"] is smoke["image_query_smoke"] is True
+    assert set(smoke["timings_seconds"]) == {"model_load", "image_embedding", "query_embedding"}
+    assert all(seconds >= 0 for seconds in smoke["timings_seconds"].values())
+    assert smoke["peak_model_allocated_bytes"] == 4_000_000_000
+    assert smoke["peak_model_reserved_bytes"] == 5_000_000_000
+
     cuda.get_device_name = lambda _: "Different Ada GPU"
     with pytest.raises(EngineError) as caught:
         gpu_readiness.check(model, candidate_lock=lock)
@@ -272,6 +299,37 @@ def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l
     with pytest.raises(EngineError) as caught:
         gpu_readiness.check(model, candidate_lock=lock)
     assert caught.value.code == "gpu_unavailable"
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_native_bf16_probe_executes_and_checks_a_small_kernel(correct):
+    from contextlib import nullcontext
+
+    class Tensor:
+        dtype = "bf16"
+
+        def __matmul__(self, other):
+            assert other is self
+            return self
+
+        def __eq__(self, expected):
+            assert expected == 16
+            return SimpleNamespace(all=lambda: SimpleNamespace(item=lambda: correct))
+
+    def ones(shape, *, device, dtype):
+        assert (shape, device, dtype) == ((16, 16), "cuda:0", "bf16")
+        return Tensor()
+
+    synced = []
+    torch = SimpleNamespace(inference_mode=nullcontext, ones=ones, bfloat16="bf16",
+                            cuda=SimpleNamespace(synchronize=synced.append))
+    if correct:
+        gpu_readiness._l4_kernel(torch)
+        assert synced == [0]
+    else:
+        with pytest.raises(EngineError) as caught:
+            gpu_readiness._l4_kernel(torch)
+        assert caught.value.code == "bf16_kernel_failed" and synced == []
 
 
 def test_candidate_readiness_rejects_modified_lock(tmp_path):

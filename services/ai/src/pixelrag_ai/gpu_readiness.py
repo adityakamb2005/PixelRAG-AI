@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import sys
+import time
 
 import numpy as np
 
@@ -17,6 +18,7 @@ from .errors import EngineError
 from .model_snapshot import SnapshotError, model_pin, verify_snapshot
 
 CANDIDATE_LOCK_SHA256 = "a1779cec39123e5dc30f424b9e059095016d1e896d51482ff4ec7b78e2ec512f"
+
 
 def _vectors(value: np.ndarray, count: int) -> None:
     if (
@@ -47,6 +49,15 @@ def _gpu_target(torch, cuda_version: str, *, candidate: bool) -> tuple[int, int]
     return capability
 
 
+def _l4_kernel(torch) -> None:
+    with torch.inference_mode():
+        sample = torch.ones((16, 16), device="cuda:0", dtype=torch.bfloat16)
+        product = sample @ sample
+        if product.dtype != torch.bfloat16 or not (product == 16).all().item():
+            raise EngineError("bf16_kernel_failed", "The native BF16 test failed.", 503)
+    torch.cuda.synchronize(0)
+
+
 def check(model_path: Path, *, load_model: bool = False, image: Path | None = None,
           candidate_lock: Path | None = None) -> dict:
     result = verify_snapshot(model_path)
@@ -72,11 +83,20 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
                   profile="cu130-py312-l4-candidate" if candidate else "cu129-py312",
                   model_loaded=False, image_query_smoke=False)
     if candidate:
+        _l4_kernel(torch)
+        free, total = torch.cuda.mem_get_info(0)
         result["dependency_lock_sha256"] = CANDIDATE_LOCK_SHA256
+        result.update(device_name=torch.cuda.get_device_name(0), bf16_kernel_verified=True,
+                      free_before_model_bytes=free, total_device_bytes=total, timings_seconds={})
+        torch.cuda.reset_peak_memory_stats(0)
     if load_model or image is not None:
         settings = Settings(model_path=str(model_path.resolve()), model_revision=model_pin()["revision"])
         embedder = OfficialPixelRAGEmbedder(settings)
+        started = time.perf_counter()
         embedder._load()
+        if candidate:
+            torch.cuda.synchronize(0)
+            result["timings_seconds"]["model_load"] = round(time.perf_counter() - started, 6)
         result["model_loaded"] = True
         if image is not None:
             if image.is_symlink() or not image.is_file() or image.stat().st_size > 52_428_800:
@@ -85,8 +105,16 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
             with Image.open(image) as opened:
                 if opened.width * opened.height > 25_000_000:
                     raise EngineError("invalid_smoke_image", "Use a bounded local page image.", 503)
+            started = time.perf_counter()
             images = embedder.images([image.resolve()])
+            if candidate:
+                torch.cuda.synchronize(0)
+                result["timings_seconds"]["image_embedding"] = round(time.perf_counter() - started, 6)
+            started = time.perf_counter()
             query = embedder.query("Retrieve images relevant to the diagram on this page.")
+            if candidate:
+                torch.cuda.synchronize(0)
+                result["timings_seconds"]["query_embedding"] = round(time.perf_counter() - started, 6)
             _vectors(images, 1)
             _vectors(query, 1)
             import faiss
@@ -97,6 +125,9 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
             if positions.tolist() != [[0]] or not np.isfinite(scores).all():
                 raise EngineError("faiss_smoke_failed", "The FAISS round trip failed.", 503)
             result["image_query_smoke"] = True
+        if candidate:
+            result.update(peak_model_allocated_bytes=torch.cuda.max_memory_allocated(0),
+                          peak_model_reserved_bytes=torch.cuda.max_memory_reserved(0))
     return result
 
 
