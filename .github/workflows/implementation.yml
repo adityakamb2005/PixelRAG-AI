@@ -72,8 +72,12 @@ jobs:
           cache: npm
       - run: npm ci
         if: matrix.service == 'api'
+      - run: uv sync --project services/ai --locked --extra test
+        if: matrix.service == 'api'
       - run: npm run test:runtime
         if: matrix.service == 'api'
+        env:
+          PIXELRAG_RUNTIME_REAL_AI: '1'
       - name: Run disposable native PostgreSQL races and maintenance tests
         if: matrix.service == 'api'
         shell: bash

@@ -18,6 +18,14 @@ test-only immediate pool termination. The API CI job also runs the native race
 suite on a disposable PostgreSQL server. Hosted Supabase validation remains a
 release gate. The API test virtualenv must be installed first.
 
+With both locked Python test environments installed, set
+`PIXELRAG_RUNTIME_REAL_AI=1` before running `npm run test:runtime`. This also starts
+a disposable loopback AI process and exercises private service authentication, PDF
+rasterization, FAISS publication and reload after restarting AI, and a persistent
+citation on original page two. The test uses fixture authentication, object
+storage, embeddings and hosted generation. It also checks that another user
+cannot get the original PDF or cited image. CI enables this test.
+
 `npm run test:evaluation` tests evaluator behavior with mock transport only.
 `npm run test:live` is opt-in and fails when real test configuration is absent;
 it is never silently counted as passed. Its actual two-user probes are separate

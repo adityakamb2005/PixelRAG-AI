@@ -4,19 +4,25 @@ PGlite serializes one connection: these tests cannot prove cross-connection race
 No mock embedding/provider output is real retrieval or AVL milestone evidence.
 """
 import hashlib
+from contextlib import asynccontextmanager
+import asyncio
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid5
 
 import asyncpg
 import httpx
 import pytest
+from pydantic import SecretStr
 
+from ai_runtime_fixture import FIXTURE_AI_TOKEN, FixtureObjects
 from pixelrag_api.config import Settings
 from pixelrag_api.errors import APIError
+from pixelrag_api.gateways import AI
 from pixelrag_api.main import OwnerRateLimit, create_app
 from pixelrag_api.models import Question
 from pixelrag_api.repository import Repository, digest
@@ -188,6 +194,90 @@ async def test_actual_sql_api_upload_queue_chat_citations_and_delete_with_mock_a
     assert (await upload(client, key)).status_code == 404
     replay = await client.post(f"/v1/conversations/{conversation}/messages", json={"content": "Unit integration question"}, headers={"Idempotency-Key": ask_key})
     assert replay.status_code == 409 and replay.json()["error"]["code"] == "scope_unavailable"
+
+
+@asynccontextmanager
+async def private_ai_process(directory):
+    entrypoint = Path(__file__).with_name("ai_runtime_fixture.py")
+    scripts = Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    executable = entrypoint.parents[2] / "services/ai/.venv" / scripts
+    port_file = directory / "port"
+    port_file.unlink(missing_ok=True)
+    with (directory / "ai-fixture.log").open("wb") as logs, subprocess.Popen(
+        [str(executable), str(entrypoint), str(directory)], stdout=logs, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=1) as http:
+                async with asyncio.timeout(20):
+                    while process.poll() is None:
+                        if port_file.is_file():
+                            port = port_file.read_text(encoding="ascii")
+                            if port.isdecimal():
+                                base = f"http://127.0.0.1:{port}"
+                                try:
+                                    if (await http.get(base + "/healthz")).status_code == 200:
+                                        break
+                                except httpx.TransportError:
+                                    pass
+                        await asyncio.sleep(0.05)
+                    else:
+                        pytest.fail("The private AI fixture exited during startup.")
+                yield base
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+
+@pytest.mark.skipif(os.environ.get("PIXELRAG_RUNTIME_REAL_AI") != "1", reason="Requires both locked Python virtualenvs.")
+async def test_actual_sql_and_private_ai_render_publish_restart_and_cite(system, tmp_path, monkeypatch):
+    _, _, foreign, _, storage, app_ai, queue, client = system
+    storage.objects = FixtureObjects(tmp_path / "objects")
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        def gateway(base):
+            return AI(queue.settings.model_copy(update={
+                "ai_service_url": base, "ai_service_token": SecretStr(FIXTURE_AI_TOKEN),
+            }), transport)
+
+        async with private_ai_process(tmp_path) as base:
+            rejected = await transport.post(base + "/internal/v1/retrieve", json={})
+            assert rejected.status_code == 401
+            original = (tmp_path / "input.pdf").read_bytes()
+            accepted = await client.post("/v1/documents",
+                files={"file": ("fixture.pdf", original, "application/pdf")},
+                headers={"Idempotency-Key": str(uuid4())})
+            assert accepted.status_code == 202, accepted.text
+            doc = accepted.json()["document"]["id"]
+            await Worker(queue, gateway(base), storage).process(await queue.claim())
+            ready = await client.get(f"/v1/documents/{doc}")
+            assert ready.json()["status"] == "ready", ready.text
+            pages = (await client.get(f"/v1/documents/{doc}/pages")).json()["items"]
+            assert [row["page_number"] for row in pages] == [1, 2]
+            assert not list((tmp_path / "scratch").iterdir())
+
+        # A replacement process must load the committed index and page images.
+        async with private_ai_process(tmp_path) as base:
+            real_ai = gateway(base)
+            monkeypatch.setattr(app_ai, "call", real_ai.call)
+            created = await client.post("/v1/conversations", json={"document_ids": [doc]})
+            assert created.status_code == 201
+            conversation = created.json()["id"]
+            messages = f"/v1/conversations/{conversation}/messages"
+            answered = await client.post(messages, json={"content": "Fixture question", "top_k": 1},
+                                         headers={"Idempotency-Key": str(uuid4())})
+            assert answered.status_code == 201, answered.text
+            assistant = answered.json()["assistant_message"]
+            citation, = assistant["citations"]
+            assert citation["page_number"] == 2 and citation["page_id"] == pages[1]["id"]
+            assert citation["document_id"] == doc
+            assert (await client.get(messages)).json()["items"][-1] == assistant
+            for path in (f"/v1/documents/{doc}/content", f"/v1/documents/{doc}/pages/{citation['page_id']}/image"):
+                signed = await client.get(path)
+                assert signed.status_code == 200 and signed.headers["Cache-Control"] == "no-store"
+                assert (await client.get(path, headers={"Authorization": f"Bearer {foreign}"})).status_code == 404
 
 
 async def test_actual_sql_expired_lease_fences_old_worker_and_cleanup_is_delayed(system):
