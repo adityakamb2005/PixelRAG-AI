@@ -180,13 +180,18 @@ requires a genuine answer using the images the application actually retrieves.
    Add human-checked expected concepts and an actually unsupported question with
    empty relevant pages. Do not invent labels for RR/LR/RL/balance. Labels are read
    only by the evaluator and never passed to indexing/search.
-5. Sign in as the real evaluation owner. Set `PIXELRAG_EVAL_USER_TOKEN` in process
-   environment using the short-lived user session, never the service key or a shell
-   argument. Set the non-secret origin and run:
+5. Sign in to the disposable test deployment as two distinct Supabase users. In a
+   fresh PowerShell terminal, enter user A's short-lived access token at the first
+   prompt and user B's at the second. Use the approved deployment's HTTPS origin for
+   `PIXELRAG_EVAL_API_URL`, or the loopback origin for the API started in step 3.
 
    ```powershell
+   . .\scripts\dev-environment.ps1
    $env:PIXELRAG_EVAL_API_URL='http://127.0.0.1:8000'
-   npm.cmd run evaluate:avl -- .local/evaluation/manifest.json
+   $env:PIXELRAG_EVAL_USER_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Owner session token' -AsSecureString)).Password
+   $env:PIXELRAG_EVAL_SECOND_USER_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Second user session token' -AsSecureString)).Password
+   try { npm.cmd run evaluate:avl -- .local/evaluation/manifest.json }
+   finally { Remove-Item Env:PIXELRAG_EVAL_USER_TOKEN, Env:PIXELRAG_EVAL_SECOND_USER_TOKEN }
    ```
 
    This performs authenticated multipart upload, durable indexing polling, canonical
@@ -195,6 +200,10 @@ requires a genuine answer using the images the application actually retrieves.
    without the session token and checks its bytes against the uploaded PDF hash.
    The evaluator rereads the conversation and checks
    that persisted turns and citations match the responses returned when each turn finished.
+   It requires the original durable ingestion job to complete, and user B to get
+   `404` for the document, job, original PDF, images, conversation and saved messages.
+   A failed isolation check before the first question stops generation. Reports store
+   the denial statuses without response bodies, credentials or signed URLs.
    Signed viewer and page-image URLs must use HTTPS, with HTTP allowed on loopback.
    It creates real resources in that user's account and saves private reports under
    `.local/evaluation/results/`. Its automatic gate is separate from human review;
@@ -205,7 +214,11 @@ requires a genuine answer using the images the application actually retrieves.
    progress to the worker. Check worker lease/version ownership,
    source PDF hash, exactly 20 pages/vectors, immutable manifest/index hashes and
    owner/document/version paths. Publication must be fenced by the current job lease.
-   Restart AI and repeat retrieval against persisted artifacts without rebuilding.
+   Polling may skip short-lived stages. Inspect the worker's structured events if
+   intermediate stages were not observed. On the GPU host capture allocation and
+   utilization during ingestion and answering with
+   `nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv -l 2`.
+   Retain GPU observations and worker build/retrieval/provider latencies outside Git.
 7. At the private AI boundary, record real top-five LL hits from the owned active
    index. FAISS row `N-1` must map to original page `N`; page ID must be
    `uuid5(document_id, "page:N")`. The API rechecks owner/document/version/page and
@@ -217,13 +230,25 @@ requires a genuine answer using the images the application actually retrieves.
    citation UUIDs. Inspect the persisted assistant answer/citations after reloading
    the conversation. Manually check LL diagram explanation, subtree movements/BST
    order and unsupported-question abstention; schema-valid JSON is not grounding proof.
-9. Start the unchanged web UI with its existing public-only configuration. Click each
+9. Restart only the private AI service in disposable staging after recording the
+   completed job and active version. Refresh the existing conversation as A, submit
+   a new LL turn and confirm genuine query/VLM calls, FAISS reload from Storage and
+   the same job, active version and source page IDs. Reopen that conversation after
+   restarting the worker too. Evidence of a new build invalidates the reload check.
+10. Start the web UI with its existing public-only configuration. Click each
    real citation and confirm the original PDF page/diagram, page label and navigation
    after signed-URL refresh, on desktop and mobile. Out-of-range original pages must
    fail visibly rather than render a different page. Repeat cross-user page/source
-   denial with the [existing live probes](../tests/integration/README.md). Stop worker
-   after the controlled run, review evidence, then clean up only the test user's
-   explicitly created resources. Preserve failure evidence; never mask a failed run.
+   denial with the [existing live probes](../tests/integration/README.md) to cover
+   anonymous access and direct Supabase restrictions.
+11. Rehearse failure recovery on a separate disposable upload. Stop the private AI
+    service, allow one worker attempt to fail, then restore AI before the retry cap.
+    Require a safe retry state and no ready/active publication before recovery.
+    Verify the new attempt completes with one active index, stable page mappings
+    and no unauthorized sources. Use a staging-only failure to test a terminal
+    assistant turn and confirm the failed turn has no citations. Restore the provider
+    and retry as a new turn. Stop the worker after the run, review evidence and clean
+    up only the test users' explicitly created resources.
 
 ## What is still unverified
 

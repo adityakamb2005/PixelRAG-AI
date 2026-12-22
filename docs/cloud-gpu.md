@@ -376,8 +376,9 @@ Codex attachments in this audit. Human page labels and permission are still requ
    .local/tools/uv/uv.exe run --project services/api --locked --env-file .env python -m pixelrag_api.worker
    ```
 
-4. Supply a real short-lived test-user access token as `PIXELRAG_EVAL_USER_TOKEN` in
-   process environment, never as a command argument. Set
+4. Supply real short-lived tokens from two distinct test accounts as
+   `PIXELRAG_EVAL_USER_TOKEN` and `PIXELRAG_EVAL_SECOND_USER_TOKEN` in the process
+   environment. Follow the [application acceptance runbook](application-e2e.md). Set
    `$env:PIXELRAG_EVAL_API_URL='http://127.0.0.1:8000'`, then run:
 
    ```powershell

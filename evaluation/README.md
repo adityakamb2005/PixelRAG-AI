@@ -43,8 +43,9 @@ Run this gate on CPU only if the recorded CPU pipeline has been independently va
 it is not interchangeable with direct_gpu. Never publish simulated results as a GPU run.
 
 ## Executable API workflow
-After configuring and starting the real application, set PIXELRAG_EVAL_API_URL and
-PIXELRAG_EVAL_USER_TOKEN in process environment, then run from the repository root:
+After configuring and starting the real application, set `PIXELRAG_EVAL_API_URL`,
+`PIXELRAG_EVAL_USER_TOKEN` (owner) and `PIXELRAG_EVAL_SECOND_USER_TOKEN` (a distinct
+test user) in the process environment. Run from the repository root:
 
 ```powershell
 npm run evaluate:avl -- .local/evaluation/manifest.json
@@ -52,8 +53,11 @@ npm run evaluate:avl -- .local/evaluation/manifest.json
 
 pdf_path resolves relative to the manifest. Include both answerable and unsupported
 human-labelled questions. The runner validates PDF signature/hash/size, uploads it,
-waits for real indexing, creates a conversation, asks questions and validates cited
-page identities/source authorization. It creates resources in that user's account.
+waits for the accepted durable ingestion job to complete, creates a conversation,
+asks questions and verifies signed original PDF bytes, cited pages and persisted
+history. It also requires the second authenticated user to be denied access to the
+owner's document, job, original, rendered images, conversation and saved messages.
+It creates resources only in the owner's account.
 Reports go to ignored .local/evaluation/results and contain private answer content;
 they omit access tokens and signed URLs. Clean up test resources after review.
 Indexing polling defaults to two hours to cover the supported one-hour build window
@@ -62,7 +66,6 @@ plus queue time. PIXELRAG_EVAL_TIMEOUT_SECONDS may adjust it up to 24 hours.
 The public contract exposes cited sources, not every retrieval rank. This runner
 therefore reports a cited relevant-page gate and cannot claim Recall@5 or MRR@5.
 Record raw retrieval metrics separately at the private AI boundary. Human explanation
-review, actual browser PDF navigation, provider/model/hardware provenance and real
-two-user isolation remain necessary. The report deliberately keeps milestone_complete
-false until those external review gates are completed. Its unit tests use an explicitly
-mocked transport; no live evaluation result has been produced.
+review, actual browser PDF navigation, provider/model/hardware provenance and the
+separate live Supabase security probes remain necessary. The report deliberately
+keeps `milestone_complete` false. Its unit tests use an explicitly mocked transport.

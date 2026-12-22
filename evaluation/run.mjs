@@ -4,6 +4,8 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
 export function validateManifest(manifest) {
   if (!manifest || manifest.permission_confirmed !== true || manifest.contains_handwriting !== true)
     throw new Error('Manifest must confirm permission and real handwriting.');
@@ -96,52 +98,91 @@ async function persistedMessages(request, conversationId, expectedCount) {
   return null;
 }
 
-export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = fetch, pollMs = 2000, maxPolls = Number.POSITIVE_INFINITY, timeoutMs = 7_200_000, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, pdf, fetchImpl = fetch, pollMs = 2000, maxPolls = Number.POSITIVE_INFINITY, timeoutMs = 7_200_000, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   validateManifest(manifest);
   const base = new URL(apiUrl);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/')
     throw new Error('API URL must be an HTTP(S) origin.');
   if (!secureTransport(base))
     throw new Error('Remote API requires HTTPS.');
-  if (!token) throw new Error('A real user access token is required.');
+  if (!token || !secondUserToken || token === secondUserToken)
+    throw new Error('Two distinct real user access tokens are required.');
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw new Error('Evaluation timeout must be positive and at most 24 hours.');
   if (pdf.length > 52428800 || pdf.subarray(0, 5).toString() !== '%PDF-' || createHash('sha256').update(pdf).digest('hex') !== manifest.sha256)
     throw new Error('PDF size, signature or hash does not match the manifest.');
-  const request = async (route, { method = 'GET', body, key } = {}) => {
-    const headers = { Authorization: `Bearer ${token}` };
+  const fetchApi = (route, { method = 'GET', body, key, accessToken = token } = {}) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
     if (key) headers['Idempotency-Key'] = key;
     if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
-    const response = await fetchImpl(new URL(route, base), { method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(120000), redirect: 'error' });
+    return fetchImpl(new URL(route, base), { method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(120000), redirect: 'error' });
+  };
+  const request = async (route, options) => {
+    const response = await fetchApi(route, options);
     if (!response.ok) throw new Error(`Evaluation API request failed (${response.status}) at ${route.split('?')[0]}.`);
     return response.json();
   };
+  const secondUserStatus = async (route, options) => {
+    const response = await fetchApi(route, { ...options, accessToken: secondUserToken });
+    // Keep the status only. An unexpected success may have returned private data.
+    await response.body?.cancel();
+    return response.status;
+  };
+  if (await secondUserStatus('/v1/documents?limit=1') !== 200)
+    throw new Error('The second user must be able to list their own documents before upload.');
   const started = Date.now();
   const form = new FormData();
   form.set('file', new Blob([pdf], { type: 'application/pdf' }), 'handwritten-avl.pdf');
   form.set('title', `AVL evaluation ${manifest.fixture_id}`.slice(0, 200));
   const uploaded = await request('/v1/documents', { method: 'POST', body: form, key: randomUUID() });
   let document = uploaded.document;
-  if (!document?.id) throw new Error('Upload response is missing document identity.');
+  const queuedJob = uploaded.job;
+  if (!uuid.test(document?.id) || document.status !== 'queued' ||
+      !uuid.test(queuedJob?.id) || queuedJob.document_id !== document.id ||
+      queuedJob.kind !== 'ingest' || queuedJob.status !== 'queued')
+    throw new Error('Upload did not return a queued document and its durable ingestion job.');
+  const documentRoute = `/v1/documents/${document.id}`;
+  const observedDocumentStatuses = new Set([document.status]);
   for (let attempt = 0; document.status !== 'ready'; attempt++) {
     if (['failed', 'deleting'].includes(document.status)) throw new Error(`Document ended in ${document.status}.`);
     if (attempt >= maxPolls || Date.now() - started >= timeoutMs) throw new Error('Timed out waiting for real visual indexing.');
     await pause(pollMs);
-    document = await request(`/v1/documents/${document.id}`);
+    document = await request(documentRoute);
+    if (document?.id !== uploaded.document.id) throw new Error('Document identity changed while polling.');
+    observedDocumentStatuses.add(document.status);
   }
-  const { items: pages } = await request(`/v1/documents/${document.id}/pages`);
+  const completedJob = await request(`${documentRoute}/jobs/latest`);
+  if (completedJob.id !== queuedJob.id || completedJob.document_id !== document.id ||
+      completedJob.kind !== 'ingest' || completedJob.status !== 'completed' ||
+      !Number.isInteger(completedJob.attempt) || completedJob.attempt < 1 || completedJob.error_code !== null)
+    throw new Error('Ready document is missing its completed durable ingestion job.');
+  const { items: pages } = await request(`${documentRoute}/pages`);
   const pageMap = new Map(pages.map(p => [p.id, p]));
   if (pages.length !== document.page_count || pageMap.size !== pages.length ||
       pages.length < 1 || pages.length > 100 ||
-      pages.some((page, index) => !page.id || page.document_id !== document.id || page.page_number !== index + 1))
+      pages.some((page, index) => !uuid.test(page.id) || page.document_id !== document.id || page.page_number !== index + 1))
     throw new Error('Incomplete canonical page mapping.');
-  const originalSource = await request(`/v1/documents/${document.id}/content`);
+  const originalSource = await request(`${documentRoute}/content`);
   const originalSourceAuthorized = validSignedAsset(originalSource, ['application/pdf']);
   const originalPdfVerified = originalSourceAuthorized &&
     await verifyOriginalBytes(originalSource, pdf.length, manifest.sha256, fetchImpl);
   const conversation = await request('/v1/conversations', { method: 'POST', body: { title: 'Handwritten AVL evaluation', document_ids: [document.id] } });
+  if (!uuid.test(conversation?.id) || !isDeepStrictEqual(conversation.document_ids, [document.id]) || conversation.scope_available !== true)
+    throw new Error('Conversation did not retain the owned ready document as its only source.');
+  const conversationRoute = `/v1/conversations/${conversation.id}`;
+  const foreignChecks = {
+    document: await secondUserStatus(documentRoute),
+    ingestion_job: await secondUserStatus(`${documentRoute}/jobs/latest`),
+    page_list: await secondUserStatus(`${documentRoute}/pages`),
+    original_pdf: await secondUserStatus(`${documentRoute}/content`),
+    page_image: await secondUserStatus(`${documentRoute}/pages/${pages[0].id}/image`),
+    conversation: await secondUserStatus(conversationRoute),
+    messages: await secondUserStatus(`${conversationRoute}/messages`),
+  };
   const results = [];
   const expectedMessages = new Map();
-  for (const question of manifest.questions) {
+  const initialIsolationVerified = Object.values(foreignChecks).every(status => status === 404);
+  const foreignCitedImages = new Map([[pages[0].id, foreignChecks.page_image]]);
+  for (const question of initialIsolationVerified ? manifest.questions : []) {
     const turnStarted = Date.now();
     const { assistant_message: answer, user_message: user } = await request(`/v1/conversations/${conversation.id}/messages`, { method: 'POST', key: randomUUID(), body: { content: question.query, top_k: 5 } });
     if (answer?.status !== 'completed' || answer.role !== 'assistant' || answer.conversation_id !== conversation.id ||
@@ -155,12 +196,15 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
     let validSources = true;
     for (const citation of citations) {
       const page = pageMap.get(citation.page_id);
-      if (citation.document_id !== document.id || !page || page.page_number !== citation.page_number || !citation.index_version) {
+      if (citation.document_id !== document.id || !page || page.page_number !== citation.page_number || !uuid.test(citation.index_version)) {
         validSources = false;
         continue;
       }
-      const asset = await request(`/v1/documents/${document.id}/pages/${citation.page_id}/image`);
+      const imageRoute = `${documentRoute}/pages/${citation.page_id}/image`;
+      const asset = await request(imageRoute);
       if (!validSignedAsset(asset, ['image/png', 'image/jpeg'])) validSources = false;
+      if (!foreignCitedImages.has(citation.page_id))
+        foreignCitedImages.set(citation.page_id, await secondUserStatus(imageRoute));
     }
     const relevant = citations.some(c => question.relevant_pages.includes(c.page_number));
     const automaticPass = validSources && (question.answerable
@@ -170,13 +214,19 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
       answer, source_membership_valid: validSources, cited_relevant_page: relevant, automatic_pass: automaticPass, latency_ms: Date.now() - turnStarted,
       human_explanation_review: 'pending', browser_page_navigation: 'pending' });
   }
-  const history = await persistedMessages(request, conversation.id, expectedMessages.size);
+  if (initialIsolationVerified) foreignChecks.persisted_messages = await secondUserStatus(`${conversationRoute}/messages`);
+  const isolationVerified = initialIsolationVerified && foreignChecks.persisted_messages === 404 &&
+    [...foreignCitedImages.values()].every(status => status === 404);
+  const history = initialIsolationVerified && await persistedMessages(request, conversation.id, expectedMessages.size);
   const historyVerified = !!history && [...expectedMessages].every(([id, message]) => isDeepStrictEqual(history.get(id), message));
   return { run_id: randomUUID(), completed_at: new Date().toISOString(), fixture_id: manifest.fixture_id, pdf_sha256: manifest.sha256,
     document_id: document.id, conversation_id: conversation.id, elapsed_ms: Date.now() - started,
+    observed_document_statuses: [...observedDocumentStatuses],
+    ingestion_job: { id: completedJob.id, status: completedJob.status, attempt: completedJob.attempt },
     original_pdf_source_authorized: originalSourceAuthorized, original_pdf_bytes_verified: originalPdfVerified,
-    persisted_history_verified: historyVerified,
-    automatic_gate_pass: originalPdfVerified && historyVerified && results.every(r => r.automatic_pass), milestone_complete: false,
+    persisted_history_verified: historyVerified, second_user_statuses: foreignChecks,
+    second_user_page_image_statuses: Object.fromEntries(foreignCitedImages), two_user_isolation_verified: isolationVerified,
+    automatic_gate_pass: originalPdfVerified && historyVerified && isolationVerified && results.every(r => r.automatic_pass), milestone_complete: false,
     limitations: ['Public responses expose cited pages, not raw retrieval ranks: no Recall@5 claim.', 'Human diagram explanation review and browser navigation still required.', 'Inspect AI index manifest separately for upstream/model/hardware provenance.'], results };
 }
 
@@ -187,7 +237,8 @@ async function main() {
   const manifest = validateManifest(JSON.parse(await readFile(absolute, 'utf8')));
   const pdfPath = path.resolve(path.dirname(absolute), manifest.pdf_path);
   if ((await stat(pdfPath)).size > 52428800) throw new Error('PDF exceeds upload limit.');
-  const result = await runEvaluation({ apiUrl: process.env.PIXELRAG_EVAL_API_URL ?? 'http://localhost:8000', token: process.env.PIXELRAG_EVAL_USER_TOKEN, manifest, pdf: await readFile(pdfPath), timeoutMs: Number(process.env.PIXELRAG_EVAL_TIMEOUT_SECONDS ?? 7200) * 1000 });
+  const result = await runEvaluation({ apiUrl: process.env.PIXELRAG_EVAL_API_URL ?? 'http://localhost:8000', token: process.env.PIXELRAG_EVAL_USER_TOKEN,
+    secondUserToken: process.env.PIXELRAG_EVAL_SECOND_USER_TOKEN, manifest, pdf: await readFile(pdfPath), timeoutMs: Number(process.env.PIXELRAG_EVAL_TIMEOUT_SECONDS ?? 7200) * 1000 });
   const outputDir = path.resolve('.local/evaluation/results');
   await mkdir(outputDir, { recursive: true });
   const output = path.join(outputDir, `${result.run_id}.json`);
