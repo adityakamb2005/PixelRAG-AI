@@ -84,3 +84,14 @@ test('standalone cloud host exposes AI only through loopback and receives AI-onl
   assert.ok(names.includes('VLM_API_KEY'));
   assert.ok(!names.some(name => name === 'DATABASE_URL' || name.startsWith('NEXT_PUBLIC_') || name.includes('JWT')));
 });
+
+test('CUDA 13 compatibility build stays opt-in and uses only the Python 3.12 candidate', async () => {
+  const dockerfile = await read('infrastructure/docker/ai.Dockerfile');
+  const candidate = dockerfile.split('FROM service AS gpu-cu130-candidate')[1].split('FROM service AS gpu')[0];
+  assert.match(candidate, /--require-hashes.*--torch-backend cu130.*-r \/app\/cu130-py312\.lock/);
+  assert.match(candidate, /uv pip check/);
+  assert.match(candidate, /USER app/);
+  assert.doesNotMatch(candidate, /py313|requirements-gpu\.lock/);
+  const cloud = YAML.parse(await read('infrastructure/docker/compose.cloud-gpu.yaml'));
+  assert.equal(cloud.services.ai.build.target, 'gpu');
+});

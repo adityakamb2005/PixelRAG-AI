@@ -270,6 +270,45 @@ provisioned for this profile.
 [vLLM served alias](https://docs.vllm.ai/en/stable/cli/serve/#--served-model-name) ·
 [NVIDIA L4 specifications](https://www.nvidia.com/en-us/data-center/l4/)
 
+### Isolated Python 3.12 and CUDA 13 compatibility probe
+
+Use the `gpu-cu130-candidate` build target for an isolated compatibility check
+on an authorized Linux x86-64 NVIDIA L4 host. The CUDA 13 driver starts at the
+580 series. The probe verifies the complete installed candidate lock, exact
+upstream and model pins, CUDA 13.0 and native BF16 on the L4. An image probe
+also checks real image and query vectors and reloads a FAISS index. The
+standard deployment uses its existing GPU build target.
+[NVIDIA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+
+On the authorized host, use an existing, verified embedding snapshot and a
+permitted rendered page in a private directory readable by container UID 10001.
+Set `PIXELRAG_MODEL_HOST_PATH` to the snapshot directory and
+`PIXELRAG_CANDIDATE_PAGE` to the PNG. Run the dependency audit before using the
+image with private data. The December 22 audit reported unresolved advisories
+in this lock, so the build is prepared for compatibility work and adoption is
+pending. See [GPU dependency status](pixelrag-verification.md#december-22-dependency-recheck).
+
+~~~bash
+docker build --platform linux/amd64 --target gpu-cu130-candidate \
+  -f infrastructure/docker/ai.Dockerfile -t pixelrag-ai:cu130-candidate .
+docker run --rm --gpus device=0 --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /tmp:size=2g,mode=1777 \
+  --env HF_HOME=/tmp/huggingface --env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1 \
+  --mount "type=bind,src=$PIXELRAG_MODEL_HOST_PATH,dst=/models/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda,readonly" \
+  --mount "type=bind,src=$PIXELRAG_CANDIDATE_PAGE,dst=/probe.png,readonly" \
+  pixelrag-ai:cu130-candidate timeout --kill-after=10s 600s \
+  /app/.venv/bin/python -m pixelrag_ai.gpu_readiness \
+  --candidate-lock /app/cu130-py312.lock \
+  --model-path /models/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda \
+  --image /probe.png
+~~~
+
+Retain the private receipt and record driver, peak memory and duration with the
+target-host evidence. A successful receipt must include `model_loaded=true`
+and `image_query_smoke=true`. Application ingestion, source persistence after
+restart, hosted generation and the clicked original-page citation are separate
+acceptance checks.
+
 ## Real acceptance and rollback
 
 Use the Advanced Trees PDF if supplied privately with permission and annotated

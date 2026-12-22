@@ -343,3 +343,25 @@ then rerun the dependency and image security checks. Use a versioned rebuild
 through the ingestion pipeline if the selected runtime changes embedding
 identity. The Colab FP16 vectors remain experiment evidence.
 [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+
+### December 22 dependency recheck
+
+The current OSV audit reports Pillow 13.0.0 in the AI CPU lock, CUDA 12.9 lock
+and both CUDA 13 candidates. The maintainer lists 13.1.0 as the fix, but that
+version returned HTTP 404 on PyPI. The application does not use ImageMath.
+Keep the finding open and rerun the audit once the patched wheel is available.
+[Pillow advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)
+
+Both CUDA 13 candidates also report the Transformers serving advisory on
+5.10.1. Transformers 5.25.0 is published as the fix. The application uses the
+private FastAPI adapter and the pinned local model loader. A new resolved
+candidate with the published fixes must undergo native imports, Qwen forward
+passes and index-persistence checks. Preserve the historical locks and receipts
+for reproducing previous Colab runs. The current audit continues to reject the
+affected locks. [Transformers advisory](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6)
+
+The December audit of the incumbent GPU and historical notebook locks also
+reported Filelock, Torch and additional Transformers advisories. Use the
+[isolated target-host workflow](cloud-gpu.md#isolated-python-312-and-cuda-13-compatibility-probe)
+after dependency requalification. The L4 probe is implemented and covered by
+CPU fixtures. Container build and physical GPU execution are still pending.

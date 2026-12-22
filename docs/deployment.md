@@ -154,10 +154,11 @@ is hosting-specific and remains unconfigured; no monitoring account is inferred.
 
 Set shared ingress/IP rate limits and provider spend caps before public access.
 Follow the [operations and restore procedure](operations.md), including separate
-private object backups and manifest/index integrity. The worker reconciles interrupted work, but full orphan-object/account
-cleanup still needs implementation and a tested schedule. Do not delete objects based
-only on an old listing: active builds, immutable versions and delayed remote writes
-must be accounted for. Treat that reconciliation as an open release gate.
+private object backups and manifest/index integrity. Local tests cover orphan and
+account cleanup, concurrent worker fencing and encrypted restoration. Configure
+the staging schedule and verify cleanup and restore on an authorized target.
+Recheck active builds, immutable versions and delayed writes before deleting
+objects. An old inventory alone cannot establish cleanup eligibility.
 
 For a failed rollout, stop new traffic/work, retain durable queue/database state,
 and restore the previous reviewed container/web revision. Preserve published index

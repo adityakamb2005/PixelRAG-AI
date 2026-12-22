@@ -1,9 +1,13 @@
 """Offline deployment checks; optional real model load and local image/query inference."""
 
 import argparse
+import hashlib
 import importlib.metadata
 import json
 from pathlib import Path
+import platform
+import re
+import sys
 
 import numpy as np
 
@@ -12,6 +16,7 @@ from .embedding import OfficialPixelRAGEmbedder
 from .errors import EngineError
 from .model_snapshot import SnapshotError, model_pin, verify_snapshot
 
+CANDIDATE_LOCK_SHA256 = "a1779cec39123e5dc30f424b9e059095016d1e896d51482ff4ec7b78e2ec512f"
 
 def _vectors(value: np.ndarray, count: int) -> None:
     if (
@@ -22,12 +27,38 @@ def _vectors(value: np.ndarray, count: int) -> None:
         raise EngineError("invalid_embedding_output", "Embedding smoke validation failed.", 503)
 
 
-def check(model_path: Path, *, load_model: bool = False, image: Path | None = None) -> dict:
+def _candidate_versions(lock: Path) -> dict[str, str]:
+    if lock.is_symlink() or not lock.is_file() or not 0 < lock.stat().st_size <= 1_000_000:
+        raise EngineError("invalid_candidate_lock", "Use the reviewed Python 3.12 GPU candidate lock.", 503)
+    data = lock.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CANDIDATE_LOCK_SHA256:
+        raise EngineError("invalid_candidate_lock", "Use the reviewed Python 3.12 GPU candidate lock.", 503)
+    return dict(re.findall(r"(?m)^([a-zA-Z0-9_-]+)==([^\s]+)", data.decode("utf-8")))
+
+
+def _gpu_target(torch, cuda_version: str, *, candidate: bool) -> tuple[int, int]:
+    if torch.version.cuda != cuda_version or not torch.cuda.is_available():
+        raise EngineError("gpu_unavailable", "The reviewed CUDA runtime is required.", 503)
+    capability = torch.cuda.get_device_capability(0)
+    if (capability[0] < 8 or not torch.cuda.is_bf16_supported(including_emulation=False)):
+        raise EngineError("gpu_unavailable", "A CUDA device with native BF16 support is required.", 503)
+    if candidate and (capability != (8, 9) or torch.cuda.get_device_name(0) not in ("NVIDIA L4", "L4")):
+        raise EngineError("gpu_target_mismatch", "This candidate probe targets an NVIDIA L4.", 503)
+    return capability
+
+
+def check(model_path: Path, *, load_model: bool = False, image: Path | None = None,
+          candidate_lock: Path | None = None) -> dict:
     result = verify_snapshot(model_path)
     expected = {
         "torch": "2.9.1+cu129", "torchvision": "0.24.1+cu129",
         "transformers": "4.57.1", "faiss-cpu": "1.11.0",
     }
+    candidate = candidate_lock is not None
+    if candidate_lock is not None:
+        if sys.platform != "linux" or platform.machine() != "x86_64" or sys.version_info[:2] != (3, 12):
+            raise EngineError("gpu_target_mismatch", "Use Linux x86-64 and Python 3.12 for the L4 candidate.", 503)
+        expected = _candidate_versions(candidate_lock)
     for package, version in expected.items():
         if importlib.metadata.version(package) != version:
             raise EngineError("embedding_dependency_mismatch", "Install the reviewed GPU dependency lock.", 503)
@@ -35,9 +66,13 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
     if direct.get("vcs_info", {}).get("commit_id") != UPSTREAM_REVISION:
         raise EngineError("upstream_revision_mismatch", "Install the reviewed PixelRAG source revision.", 503)
     import torch
-    if torch.version.cuda != "12.9" or not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise EngineError("gpu_unavailable", "A CUDA device with BF16 support is required.", 503)
-    result.update(cuda=True, bf16=True, model_loaded=False, image_query_smoke=False)
+    cuda_version = "13.0" if candidate else "12.9"
+    capability = _gpu_target(torch, cuda_version, candidate=candidate)
+    result.update(cuda=True, bf16=True, cuda_version=cuda_version, compute_capability=list(capability),
+                  profile="cu130-py312-l4-candidate" if candidate else "cu129-py312",
+                  model_loaded=False, image_query_smoke=False)
+    if candidate:
+        result["dependency_lock_sha256"] = CANDIDATE_LOCK_SHA256
     if load_model or image is not None:
         settings = Settings(model_path=str(model_path.resolve()), model_revision=model_pin()["revision"])
         embedder = OfficialPixelRAGEmbedder(settings)
@@ -70,9 +105,10 @@ def main() -> None:
     parser.add_argument("--model-path", required=True, type=Path)
     parser.add_argument("--load-model", action="store_true")
     parser.add_argument("--image", type=Path, help="Opt in to real embedding of one permitted local page image")
+    parser.add_argument("--candidate-lock", type=Path, help="Verify the isolated CUDA 13 Python 3.12 profile on an L4")
     args = parser.parse_args()
     try:
-        result = check(args.model_path, load_model=args.load_model, image=args.image)
+        result = check(args.model_path, load_model=args.load_model, image=args.image, candidate_lock=args.candidate_lock)
     except (SnapshotError, EngineError, ImportError, OSError, ValueError, RuntimeError) as exc:
         if isinstance(exc, SnapshotError):
             code = str(exc)

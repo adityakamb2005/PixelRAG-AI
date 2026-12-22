@@ -240,3 +240,43 @@ def test_readiness_rejects_wrong_dependency_before_loading_model(snapshot, monke
     with pytest.raises(gpu_readiness.EngineError) as caught:
         gpu_readiness.check(path, load_model=True)
     assert caught.value.code == "embedding_dependency_mismatch"
+
+
+def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l4(snapshot, monkeypatch):
+    model, _, _ = snapshot
+    lock = Path(__file__).resolve().parents[1] / "candidates/cu130-py312.lock"
+    versions = gpu_readiness._candidate_versions(lock)
+    assert len(versions) == 65 and versions["torch"] == "2.13.0+cu130"
+    metadata = gpu_readiness.importlib.metadata
+    monkeypatch.setattr(metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda _: json.dumps({
+        "vcs_info": {"commit_id": UPSTREAM_REVISION},
+    })))
+    monkeypatch.setattr(gpu_readiness, "sys", SimpleNamespace(platform="linux", version_info=(3, 12, 16)))
+    monkeypatch.setattr(gpu_readiness.platform, "machine", lambda: "x86_64")
+    probes = []
+    cuda = SimpleNamespace(is_available=lambda: True, get_device_capability=lambda _: (8, 9),
+                           get_device_name=lambda _: "NVIDIA L4",
+                           is_bf16_supported=lambda *, including_emulation: probes.append(including_emulation) or True)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(version=SimpleNamespace(cuda="13.0"), cuda=cuda))
+    report = gpu_readiness.check(model, candidate_lock=lock)
+    assert probes == [False]
+    assert report["dependency_lock_sha256"] == gpu_readiness.CANDIDATE_LOCK_SHA256
+    assert report["profile"] == "cu130-py312-l4-candidate" and report["compute_capability"] == [8, 9]
+    assert report["model_loaded"] is report["image_query_smoke"] is False
+    cuda.get_device_name = lambda _: "Different Ada GPU"
+    with pytest.raises(EngineError) as caught:
+        gpu_readiness.check(model, candidate_lock=lock)
+    assert caught.value.code == "gpu_target_mismatch"
+    cuda.get_device_capability = lambda _: (7, 5)
+    with pytest.raises(EngineError) as caught:
+        gpu_readiness.check(model, candidate_lock=lock)
+    assert caught.value.code == "gpu_unavailable"
+
+
+def test_candidate_readiness_rejects_modified_lock(tmp_path):
+    lock = tmp_path / "candidate.lock"
+    lock.write_bytes(b"torch==2.13.0+cu130\n")
+    with pytest.raises(EngineError) as caught:
+        gpu_readiness._candidate_versions(lock)
+    assert caught.value.code == "invalid_candidate_lock"
