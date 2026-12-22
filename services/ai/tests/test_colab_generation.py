@@ -256,12 +256,31 @@ def test_old_crop_encoder_cannot_be_verified_under_new_pillow(inputs, example):
         verify(report, pdf, inputs)
 
 
-@pytest.mark.parametrize("case", ["other_encoder", "bad_sha", "wrong_pixels", "wrong_size", "wrong_format", "bad_encoder"])
-def test_cross_platform_crop_requires_exact_png_and_independently_derived_pixels(inputs, example, tmp_path, case):
+def archived_crop_fixture(report, inputs, tmp_path):
+    view = report["image_input"]
+    if view["mode"] != "manual_crop":
+        return None
+    source = report["source"]
+    prepared, _ = experiment.prepare_image(inputs / source["image"]["path"], source,
+                                           report["generation_variant"], view["bbox"])
+    archive = tmp_path / "archived-crop.png"
+    with prepared:
+        prepared.save(archive, format="PNG")
+    assert generation.sha(archive.read_bytes()) == view["input_image_sha256"]
+    view["encoder"]["Pillow"] = report["packages"]["Pillow"]
+    return archive
+
+
+@pytest.mark.parametrize("case", ["other_encoder", "other_pillow", "bad_sha", "wrong_pixels", "wrong_size",
+                                  "wrong_format", "bad_encoder", "bad_pillow"])
+def test_cross_platform_crop_requires_exact_png_and_independently_derived_pixels(inputs, example, tmp_path, monkeypatch, case):
     report, pdf = example
     v3_report(report, inputs, "manual-crop-1mp-v3")
     view = report["image_input"]
+    view["encoder"]["Pillow"] = report["packages"]["Pillow"]
     view["encoder"]["zlib"] = "0.1.2"
+    if case in ("other_pillow", "bad_pillow"):
+        monkeypatch.setattr(experiment, "PILLOW_VERSION", "99.1.0")
     crop_png = tmp_path / "alternate-encoder.png"
     prepared, _ = experiment.prepare_image(inputs / report["source"]["image"]["path"], report["source"],
                                            report["generation_variant"], view["bbox"])
@@ -280,7 +299,9 @@ def test_cross_platform_crop_requires_exact_png_and_independently_derived_pixels
         view["input_image_sha256"] = generation.sha(crop_png.read_bytes())
     if case == "bad_encoder":
         view["encoder"]["format"] = "unreviewed"
-    if case == "other_encoder":
+    if case == "bad_pillow":
+        view["encoder"]["Pillow"] = "99.1.0"
+    if case in ("other_encoder", "other_pillow"):
         with pytest.raises(generation.EvidenceError, match="generation_crop_encoder_unavailable"):
             verify(report, pdf, inputs)
         result = verify(report, pdf, inputs, crop_png=crop_png)
@@ -289,7 +310,8 @@ def test_cross_platform_crop_requires_exact_png_and_independently_derived_pixels
         assert result["image_input"] == view
     else:
         expected = {"bad_sha": "png_checksum", "wrong_pixels": "png_pixels", "wrong_size": "png_format",
-                    "wrong_format": "png_format", "bad_encoder": "encoder_unavailable"}[case]
+                    "wrong_format": "png_format", "bad_encoder": "encoder_unavailable",
+                    "bad_pillow": "encoder_unavailable"}[case]
         with pytest.raises(generation.EvidenceError, match=f"generation_crop_{expected}"):
             verify(report, pdf, inputs, crop_png=crop_png)
 
@@ -362,9 +384,10 @@ def test_structured_tree_observation_checks_both_directions_and_never_repairs(in
         assert experiment.validate_tree_observation(text, source, True) == (answer, expected)
 
 
-def test_import_recomputes_structured_observation_conflicts_and_pins_prompt(inputs, example):
+def test_import_recomputes_structured_observation_conflicts_and_pins_prompt(inputs, example, tmp_path):
     report, pdf = example
     v3_report(report, inputs, experiment.TREE_VARIANT)
+    crop = archived_crop_fixture(report, inputs, tmp_path)
     report["prompt"] = {"version": experiment.TREE_PROMPT_VERSION, "sha256": experiment.TREE_PROMPT_SHA256}
     answer = observation(report["source"])
     answer["observation"]["direction"] = "left"
@@ -372,16 +395,16 @@ def test_import_recomputes_structured_observation_conflicts_and_pins_prompt(inpu
     report["answer"], report["rotation_consistency"] = experiment.validate_tree_observation(
         report["raw_output"], report["source"], True,
     )
-    receipt = verify(report, pdf, inputs)
+    receipt = verify(report, pdf, inputs, crop_png=crop)
     assert receipt["rotation_consistency_status"] == "direction_conflict"
     assert receipt["semantic_correctness_verified"] is False
     altered = copy.deepcopy(report)
     altered["rotation_consistency"]["status"] = "consistent"
     with pytest.raises(generation.EvidenceError, match="rotation_consistency_changed"):
-        verify(altered, pdf, inputs)
+        verify(altered, pdf, inputs, crop_png=crop)
     report["prompt"] = {"version": generation.SYSTEM_PROMPT_VERSION, "sha256": generation.SYSTEM_PROMPT_SHA256}
     with pytest.raises(generation.EvidenceError, match="prompt_profile_mismatch"):
-        verify(report, pdf, inputs)
+        verify(report, pdf, inputs, crop_png=crop)
 
 
 @pytest.mark.parametrize("case,code", [
@@ -461,10 +484,11 @@ def test_raw_capture_precedes_validation_and_only_one_format_retry_is_allowed(in
 
 @pytest.mark.parametrize("case", ["valid", "too_many", "false_reason", "wrong_prompt", "changed_final", "old_variant",
                                   "bad_first_timing", "changed_grid", "logical_conflict", "wrong_citation"])
-def test_import_replays_retry_records_and_counts_both_attempts(inputs, example, case):
+def test_import_replays_retry_records_and_counts_both_attempts(inputs, example, tmp_path, case):
     report, pdf = example
     variant = experiment.TREE_RECOVERY_VARIANT
     v3_report(report, inputs, variant)
+    crop = archived_crop_fixture(report, inputs, tmp_path)
     report["prompt"] = experiment.experiment_prompt(variant)[0]
     answer = observation(report["source"])
     report["raw_output"] = json.dumps(answer)
@@ -499,19 +523,20 @@ def test_import_replays_retry_records_and_counts_both_attempts(inputs, example, 
             answer["citation_ids"] = ["unknown"]
         first["raw_output"] = json.dumps(answer)
     if case == "valid":
-        receipt = verify(report, pdf, inputs)
+        receipt = verify(report, pdf, inputs, crop_png=crop)
         assert receipt["summary"]["generation_seconds"] == 2
         assert receipt["generation_attempt_count"] == 2 and receipt["total_generated_tokens"] == 200
         assert receipt["semantic_correctness_verified"] is False
     else:
         with pytest.raises(generation.EvidenceError):
-            verify(report, pdf, inputs)
+            verify(report, pdf, inputs, crop_png=crop)
 
 
 @pytest.mark.parametrize("variant", ["full-page-1mp-v3", "full-page-2mp-v3", "manual-crop-1mp-v3"])
-def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(inputs, example, variant):
+def test_v3_view_metadata_is_recomputed_without_claiming_semantic_correctness(inputs, example, tmp_path, variant):
     report, pdf = example
-    receipt = verify(v3_report(report, inputs, variant), pdf, inputs)
+    v3_report(report, inputs, variant)
+    receipt = verify(report, pdf, inputs, crop_png=archived_crop_fixture(report, inputs, tmp_path))
     assert receipt["image_input"] == report["image_input"]
     assert receipt["semantic_correctness_verified"] is False
     assert receipt["assistant_grounding_review"] == "requires_independent_review"

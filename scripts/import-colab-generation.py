@@ -196,8 +196,9 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
             crop = experiment.GENERATION_VARIANTS[variant]["mode"] == "manual_crop"
             legacy = report["profile"] == experiment.LEGACY_PROFILE
             if crop:
-                require(report["packages"]["Pillow"] == experiment.PILLOW_VERSION,
-                        "generation_crop_encoder_unavailable")
+                if legacy or crop_png is None:
+                    require(report["packages"]["Pillow"] == experiment.PILLOW_VERSION,
+                            "generation_crop_encoder_unavailable")
                 if legacy:
                     require(not {"encoder", "input_pixels_sha256", "input_pixels_format"} & image_input.keys(),
                             "historical_crop_metadata_changed")
@@ -211,7 +212,7 @@ def verify(data: bytes, inputs: Path, pages: Path, pdf: Path, *, crop_png: Path 
                 if crop_png is not None:
                     require(isinstance(encoder, dict) and set(encoder) == set(expected["encoder"])
                             and encoder["format"] == expected["encoder"]["format"]
-                            and encoder["Pillow"] == expected["encoder"]["Pillow"]
+                            and encoder["Pillow"] == report["packages"]["Pillow"]
                             and isinstance(encoder["zlib"], str)
                             and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}(?:\.zlib-ng)?", encoder["zlib"]),
                             "generation_crop_encoder_unavailable")

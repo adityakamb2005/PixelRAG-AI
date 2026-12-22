@@ -216,10 +216,12 @@ The private preview was checked to include the requested figure, its caption and
 both states, with the neighboring figures excluded. The report binds the crop
 to the full original page and records normalized/pixel bounds and derived hashes.
 Import with the existing verifier. If the local Pillow/zlib encoder differs from
-the report, pass `--crop-png` with bytes whose SHA-256 matches the report. The
-importer decodes the supplied PNG and recomputes its pixel identity from the
-original page and exact crop bounds. The first crop already ran and failed the
-direction criterion. Require complete before/after links, explicit direction and
+the report, pass `--crop-png` with the exact archived PNG for a report that
+records the encoder and RGB pixel digest. The importer checks the archived PNG
+hash and the recorded Pillow version against the experiment lock, then derives
+the expected pixels from the original page and exact crop bounds. Legacy
+reports without that provenance still require their original encoder. The first
+crop failed the direction criterion. Require complete before/after links, explicit direction and
 pivot, supported claims and the original-page citation. Preserve failure evidence
 and keep the diagram, detailed observations and raw reports private.
 
