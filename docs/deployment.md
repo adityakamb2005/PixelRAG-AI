@@ -148,9 +148,10 @@ CPU images; remote CI and target-host execution remain unverified here.
 
 Configure the hosting platform's private log collector and alerts for API 5xx,
 provider timeouts, GPU OOM, oldest queued job, expired leases, repeated failures and
-documents stuck deleting. Retain only safe IDs/codes/durations. Disable request-body,
-Authorization and signed-URL capture in proxies/error monitors. Collector integration
-is hosting-specific and remains unconfigured; no monitoring account is inferred.
+documents stuck deleting. Use the [private queue probe and alert rehearsal](operations.md#schedule-private-queue-alerts)
+for the database signals. Retain only safe IDs, codes and durations. Disable
+request-body, Authorization and signed-URL capture in proxies and error monitors.
+Collector integration and alert delivery still need verification on the intended host.
 
 Set shared ingress/IP rate limits and provider spend caps before public access.
 Follow the [operations and restore procedure](operations.md), including separate

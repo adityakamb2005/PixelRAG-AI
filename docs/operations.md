@@ -56,8 +56,37 @@ Keep the connection server-side.
   tombstones and the longest time since one was updated. Age fields are NULL
   when the corresponding population is empty.
 
-Treat connection, permission and timeout failures as missing measurements. Alert
-delivery and thresholds still require validation on the deployment target.
+### Schedule private queue alerts
+
+Run the [queue alert probe](../scripts/queue-alerts.py) every minute from a
+private host with Python 3.12+, `psql` on `PATH`, the repository revision being
+monitored and the same scoped libpq connection used above. Supply private
+credentials through the scheduler's secret configuration or a protected libpq
+password file. Keep the probe and its receipts off public ingress.
+
+```powershell
+& $python scripts/queue-alerts.py --due-seconds 300 --expired-leases 1 --failed-jobs-24h 3 --deleting-seconds 7200
+```
+
+Use the configured Python 3.12+ executable for `$python`. The example thresholds
+are inclusive. Set deletion age above the configured AI build timeout plus
+deletion grace and normal queue delay. Use a consecutive-sample rule for lease
+expiry so ordinary worker restart and reclaim do not cause repeated pages. A
+sample emits a single JSON receipt with aggregate metrics and breached fields.
+Exit 0 means the sample is healthy, exit 1 reports a threshold breach, and exit 2
+means measurement is unavailable. A failed or timed-out query emits a safe code
+and omits metrics. Alert separately on repeated exit 2, missing runs and the
+breach conditions. The wrapper sets a 12-second subprocess deadline and omits
+raw `psql` errors from monitoring output.
+
+Before release, route those conditions to the private on-call destination. On
+authorized staging, observe a healthy sample, run with a threshold known to
+be breached by a disposable workload, and verify delivery and recovery. Invoke
+the probe with an intentionally invalid staging-only DSN and verify the
+missing-measurement alert. Also verify API 5xx, private AI answer latency and
+errors, worker maintenance failures, and host GPU OOM monitoring without enabling
+raw request or URL logging. Record the tested thresholds, delivery times and
+collector settings. Hosted delivery remains a separate gate.
 
 ## Private logging
 
