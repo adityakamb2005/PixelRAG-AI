@@ -92,6 +92,22 @@ destination. Passing the original `--workspace` is optional. Open
 `pixelrag_document_candidate_held_out.ipynb` privately in free Colab with a T4 and
 run its code cell. If prompted, select `pixelrag-document-held-out-input.zip`.
 
+Cache selection checks the installed candidate package names and exact versions
+in the isolated target directory and the cached upstream Git revision before
+reusing them. A stale or incomplete target is left in place, and a fresh
+install uses a new workspace. The locked CUDA preflight still runs before
+model loading. Local rehearsal passed the fresh, cached and interrupted cases.
+
+The prepared private notebook and input ZIP under
+`.local/colab/computer-networks/held-out-4b-cache-checked/` retain the baseline
+lock and frozen inputs. Keep this bundle as historical evidence. The
+[replacement locks](../docs/pixelrag-verification.md#resolution-of-the-replacement-dependency-sets)
+still fail the Pillow audit. After the exact Colab lock passes the audit and
+native smoke, issue a dependency-qualified notebook with a new profile digest
+and the same evidence and protocol. If the environment changes, run both
+generation models on the new runtime to isolate model differences. Retain
+the original 2B output and score separately.
+
 The study uses all 11 preregistered held-out cases and exactly the original top
 three page images for each. It sends no expected answers, rubric criteria, 2B
 outputs, oracle pages or retry prompt to generation. The original baseline is the
@@ -119,7 +135,13 @@ question. The same configured deadline covers both requests.
 
 Compare this option on development cases after the frozen held-out model comparison.
 Use the same question, retrieved pages, model and provider settings for each pair.
-Record false approvals, false abstentions, contract failures, latency and request
-counts. The reviewer can still misread an image. Independent inspection of the
-source is required for accuracy scoring. The notebook baseline and default
-application behavior remain unchanged.
+Use both short factual cases and the observed waveform and multi-page failures.
+Freeze binary grounding and abstention verdicts before unblinding the on/off
+condition. Count transitions between fully grounded, unsupported and abstained,
+including false approvals and false abstentions. Record structural failures,
+latency and provider request counts. The observed development accuracy and the
+possibility of trading bad answers for excessive abstention warrant this
+separate experiment. Require fewer unsupported answers without a loss of fully
+grounded answers under the same deadline and approved quota before considering
+enablement. Independent inspection of the source is required for accuracy
+scoring. Preserve the original 2B and 4B scores and leave the default off.

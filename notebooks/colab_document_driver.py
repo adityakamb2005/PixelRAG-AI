@@ -1,5 +1,7 @@
 """Source of the private Colab cell assembled by prepare-document-colab.py."""
 
+import importlib.metadata
+
 
 def unpack_document_bundle(uploaded, workspace, *, restored=None):
     require(uploaded.is_file() and not uploaded.is_symlink() and 0 < uploaded.stat().st_size <= MAX_BUNDLE,
@@ -89,21 +91,43 @@ def document_workspace(name):
     return path
 
 
-def document_dependencies(workspace, root, origin, *, install_missing=True):
-    def cached(path):
-        return all((path / name).is_dir() and not (path / name).is_symlink() for name in ("candidate", "upstream"))
+def candidate_cache_matches(root, workspace):
+    candidate = workspace / "candidate"
+    upstream = workspace / "upstream"
+    if not all(path.is_dir() and not path.is_symlink() for path in (workspace, candidate, upstream)):
+        return False
+    data = (root / LOCK).read_bytes()
+    require(sha(data) == LOCK_SHA, "source_or_lock_mismatch")
+    locked = dict(re.findall(r"(?m)^([a-z0-9-]+)==([^\s]+)", data.decode("utf-8")))
+    installed = {}
+    try:
+        for distribution in importlib.metadata.distributions(path=[str(candidate)]):
+            name = re.sub(r"[-_.]+", "-", distribution.metadata["Name"].lower())
+            if name in installed:
+                return False
+            installed[name] = distribution.version
+        if installed != locked:
+            return False
+        pixelrag = list(importlib.metadata.distributions(name="pixelrag", path=[str(upstream)]))
+        provenance = json.loads(pixelrag[0].read_text("direct_url.json") or "{}") if len(pixelrag) == 1 else {}
+        return provenance["vcs_info"]["commit_id"] == UPSTREAM
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return False
 
+
+def document_dependencies(workspace, root, origin, *, install_missing=True):
     env = environment(workspace)
-    if cached(origin):
-        return candidate_environment(env, root, origin), True
-    for path in globals().get("DOCUMENT_RESTORED_WORKSPACES", {}).values():
-        if isinstance(path, Path) and path.parent == CONTENT and not path.is_symlink() and cached(path):
+    installations = globals().setdefault("DOCUMENT_DEPENDENCY_WORKSPACES", {})
+    paths = dict.fromkeys([origin, installations.get(LOCK_SHA),
+                           *globals().get("DOCUMENT_RESTORED_WORKSPACES", {}).values(),
+                           CONTENT / "pixelrag-gpu-clr4b95d"])
+    for path in paths:
+        if isinstance(path, Path) and path.parent == CONTENT and candidate_cache_matches(root, path):
             return candidate_environment(env, root, path), True
-    reusable = CONTENT / "pixelrag-gpu-clr4b95d"
-    if cached(reusable):
-        return candidate_environment(env, root, previous_workspace(str(reusable))), True
     require(install_missing, "document_cached_dependencies_unavailable")
-    return install(workspace, root, env), False
+    installed_env = install(workspace, root, env)
+    installations[LOCK_SHA] = workspace
+    return installed_env, False
 
 
 def run_document_baseline(resume=""):

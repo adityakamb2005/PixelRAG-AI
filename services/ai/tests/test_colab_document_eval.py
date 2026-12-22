@@ -19,6 +19,7 @@ from test_document_corpus import corpus, source
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / path) for path in ("notebooks", "evaluation")]
 import colab_document_eval as runner
+from colab_t4 import dependency_versions
 
 
 def load_tool(name):
@@ -137,6 +138,55 @@ def test_restore_rejects_changed_source_evidence(restored_upload):
         followups.restored_payloads(*args)
 
 
+def fixture_dependency_cache(workspace, scope):
+    versions = dependency_versions(scope["PROFILE"])
+    for name, version in versions.items():
+        metadata = workspace / "candidate" / f"{name.replace('-', '_')}-{version}.dist-info"
+        metadata.mkdir(parents=True)
+        (metadata / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+    upstream = workspace / "upstream/pixelrag-0.dist-info"
+    upstream.mkdir(parents=True)
+    (upstream / "METADATA").write_text("Name: pixelrag\nVersion: 0\n", encoding="utf-8")
+    corpus.write_json(upstream / "direct_url.json", {"vcs_info": {"commit_id": scope["UPSTREAM"]}})
+    return upstream
+
+
+def test_stale_colab_cache_is_skipped_without_reinstalling_over_it(tmp_path):
+    scope = {}
+    cell = builder.notebook_cell(b"not uploaded", {}, ["part-01"])
+    exec(compile(cell.strip().removesuffix("run_document_baseline()"), "cache-metadata", "exec"), scope)
+    origin = tmp_path / "origin"
+    valid = tmp_path / "valid"
+    work = tmp_path / "new"
+    work.mkdir()
+    root = tmp_path / "bundle"
+    lock = root / scope["LOCK"]
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes((ROOT / scope["LOCK"]).read_bytes())
+    corrupt = fixture_dependency_cache(origin, scope)
+    fixture_dependency_cache(valid, scope)
+    (corrupt / "direct_url.json").write_text(json.dumps({"vcs_info": {"commit_id": "0" * 40}}),
+                                             encoding="utf-8")
+    scope.update(CONTENT=tmp_path, DOCUMENT_RESTORED_WORKSPACES={"exact": valid})
+    resolve = scope["document_dependencies"]
+    environment, reused = resolve(work, root, origin, install_missing=False)
+    assert reused and str(valid / "candidate") in environment["PYTHONPATH"]
+    missing = next((valid / "candidate").glob("transformers-*.dist-info")) / "METADATA"
+    missing.write_text("Name: transformers\nVersion: 0\n", encoding="utf-8")
+    with pytest.raises(scope["ValidationStopped"], match="document_cached_dependencies_unavailable"):
+        resolve(work, root, origin, install_missing=False)
+    def install(destination, _root, _env):
+        fixture_dependency_cache(destination, scope)
+        return destination
+
+    scope["install"] = install
+    assert resolve(work, root, origin) == (work, False)
+    another = tmp_path / "another"
+    another.mkdir()
+    environment, reused = resolve(another, root, origin, install_missing=False)
+    assert reused and str(work / "candidate") in environment["PYTHONPATH"]
+
+
 @pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle", "held_out"])
 def test_portable_followup_restores_missing_workspace_and_packages_results(
         restored_upload, visual_source, tmp_path, monkeypatch, execution):
@@ -161,8 +211,7 @@ def test_portable_followup_restores_missing_workspace_and_packages_results(
 
     def install(workspace, root, env):
         installs.append(workspace)
-        (workspace / "candidate").mkdir()
-        (workspace / "upstream").mkdir()
+        fixture_dependency_cache(workspace, scope)
         return scope["candidate_environment"](env, root, workspace)
 
     def run(work, label, command, env, _timeout):
@@ -255,8 +304,7 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
     retrieval = original / "retrieval"
     part = retrieval / "part-01"
     part.mkdir(parents=True)
-    (original / "candidate").mkdir()
-    (original / "upstream").mkdir()
+    fixture_dependency_cache(original, scope)
     (original / "upload.zip").write_bytes(base)
     (part / "index.faiss").write_bytes(b"synthetic index")
     (part / "embeddings.npy").write_bytes(b"synthetic vectors")
@@ -277,7 +325,14 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
                         SimpleNamespace(files=SimpleNamespace(upload_file=reject, download=downloaded.append)))
     scope["hardware"] = lambda *_, **__: {}
     scope["runtime_host"] = lambda _: {}
-    scope["unpack_document_bundle"] = lambda upload, work: work if upload.read_bytes() == base else reject()
+    def unpack(upload, work):
+        assert upload.read_bytes() == base
+        lock = work / scope["LOCK"]
+        lock.parent.mkdir(parents=True)
+        lock.write_bytes((ROOT / scope["LOCK"]).read_bytes())
+        return work
+
+    scope["unpack_document_bundle"] = unpack
     scope["install"] = reject
     snapshots, stages = [], []
 
@@ -329,7 +384,7 @@ def test_resume_preserves_ranked_indexes_and_runs_only_generation(tmp_path, monk
         assert receipt["resumed_from"] == original.name and receipt["reused_dependency_cache"] is True
         assert set(result.namelist()) == {"run.json", "generation/answers.json"}
 
-    (original / "candidate").rmdir()
+    (original / "candidate").rename(original / "discarded-candidate-fixture")
     scope["run_document_oracle"](resume=original.name)
     with ZipFile(downloaded[-1]) as result:
         assert json.loads(result.read("run.json"))["failure_code"] == "document_cached_dependencies_unavailable"
