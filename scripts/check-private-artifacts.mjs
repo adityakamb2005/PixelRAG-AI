@@ -3,17 +3,27 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+const importedExperimentArchives = new Set([
+  'baseline.zip', 'retrieval.zip', 'retrieval-results.zip', 'oracle.zip',
+  'contract-retry.zip', 'candidate-4b.zip', 'candidate-4b-results.zip', 'followups.zip',
+]);
+
 export function privateArtifact(file) {
   const normalized = file.replaceAll('\\', '/').toLowerCase();
   const name = normalized.split('/').at(-1);
+  const downloadName = name.replace(/ \([^()]+\)(?=\.(?:json|zip)$)/, '');
+  const fixture = normalized.startsWith('tests/fixtures/');
   if (normalized.startsWith('.local/') || normalized.startsWith('.worktrees/')) return true;
   if (/\.(?:faiss|safetensors|npz|npy|pt|pth|gguf)$/.test(name)) return true;
   if (name.endsWith('.gpg') || name === 'database.sql') return true;
   if (/^pixelrag-complete-gpu-(?:input|results).*\.zip$/.test(name)) return true;
+  if (/^pixelrag-document-[a-z0-9_-]+-(?:input|results)\.zip$/.test(downloadName)) return true;
+  if (/^(?:pixelrag-vlm-private|pixelrag-v3-crop-[a-z0-9_-]+|private-vlm-reports-[a-f0-9-]+)\.zip$/.test(downloadName)) return true;
   if (/^pytorch_model.*\.bin$/.test(name)) return true;
-  if (/^(?:generation|retrieval|evaluation)(?: \([^()]+\))?\.json$/.test(name)
-      && !normalized.startsWith('tests/fixtures/')) return true;
-  return normalized.endsWith('.pdf') && !normalized.startsWith('tests/fixtures/');
+  if (downloadName.endsWith('.private.json')) return true;
+  if (fixture) return false;
+  return name.endsWith('.pdf') || importedExperimentArchives.has(downloadName)
+    || /^(?:generation|retrieval|evaluation|answers|rankings)\.json$/.test(downloadName);
 }
 
 export function checkTracked(directory) {
