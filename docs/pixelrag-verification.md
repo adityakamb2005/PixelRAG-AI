@@ -313,8 +313,9 @@ and rejects missing requirement hashes or a missing Torch digest. Published
 wheel hashes matched all other target packages. The OSV audit on November 30
 returned zero findings across 66 version queries. The receipts are under
 `.local/validation/cu130-candidate/`.
-The AI CI job audits both isolated CUDA 13 locks and fails on an advisory or
-incomplete response.
+Independent CI jobs audit the CPU and both isolated CUDA 13 locks. Each fails
+on an advisory or an incomplete response, while the functional tests collect
+their own results.
 
 ```powershell
 . .\scripts\dev-environment.ps1
@@ -355,7 +356,10 @@ Keep the finding open and rerun the audit once the patched wheel is available.
 Both CUDA 13 candidates also report the Transformers serving advisory on
 5.10.1. Transformers 5.25.0 is published as the fix. The application uses the
 private FastAPI adapter and the pinned local model loader. A new resolved
-candidate with the published fixes must undergo native imports, Qwen forward
+candidate needs Hugging Face Hub 2.4 or later, Tokenizers 0.23.1 or later in
+the 0.23 series, and the newly required `kernels` package in the 0.19 series
+according to the published 5.25.0 metadata. Requalify the dependency set as a
+unit. It must undergo native imports, Qwen forward
 passes and index-persistence checks. Preserve the historical locks and receipts
 for reproducing previous Colab runs. The current audit continues to reject the
 affected locks. [Transformers advisory](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6)

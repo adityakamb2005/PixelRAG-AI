@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         service: [api, ai]
     steps:
@@ -58,13 +59,6 @@ jobs:
         working-directory: services/${{ matrix.service }}
       - run: uv run --project services/api --locked --extra test python -m unittest discover -s scripts/tests
         if: matrix.service == 'api'
-      - run: uv run --project services/api --locked --extra test python scripts/audit-python-locks.py
-        if: matrix.service == 'api'
-      - name: Audit both isolated CUDA 13 candidates
-        if: matrix.service == 'ai'
-        run: |
-          uv run --project services/ai --locked --extra test python scripts/audit-python-locks.py --candidate-cu130
-          uv run --project services/ai --locked --extra test python scripts/audit-python-locks.py --candidate-colab-cu130
       - uses: actions/setup-node@v4
         if: matrix.service == 'api'
         with:
@@ -89,6 +83,26 @@ jobs:
           uv run --project services/api --locked --extra test python -m pytest -q \
             --asyncio-mode=auto -o asyncio_default_fixture_loop_scope=function \
             tests/integration --ignore=tests/integration/test_runtime.py
+  python-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cpu, cuda13-py312, cuda13-py313]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.6'
+          python-version: '3.12'
+          enable-cache: false
+      - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py
+        if: matrix.profile == 'cpu'
+      - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --candidate-cu130
+        if: matrix.profile == 'cuda13-py312'
+      - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --candidate-colab-cu130
+        if: matrix.profile == 'cuda13-py313'
   containers:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -95,3 +95,18 @@ test('CUDA 13 compatibility build stays opt-in and uses only the Python 3.12 can
   const cloud = YAML.parse(await read('infrastructure/docker/compose.cloud-gpu.yaml'));
   assert.equal(cloud.services.ai.build.target, 'gpu');
 });
+
+test('Linux functional suites and all Python advisory gates run independently', async () => {
+  const workflow = YAML.parse(await read('.github/workflows/implementation.yml'));
+  const functional = workflow.jobs.python;
+  const advisory = workflow.jobs['python-advisories'];
+  assert.equal(functional.strategy['fail-fast'], false);
+  assert.ok(functional.steps.some(step => step.run === 'npm run test:runtime'));
+  assert.ok(functional.steps.every(step => !step.run?.includes('audit-python-locks.py')));
+  assert.equal(advisory.strategy['fail-fast'], false);
+  assert.deepEqual(advisory.strategy.matrix.profile, ['cpu', 'cuda13-py312', 'cuda13-py313']);
+  const scans = advisory.steps.filter(step => step.run?.includes('audit-python-locks.py'));
+  assert.equal(scans.length, 3);
+  assert.deepEqual(scans.map(step => step.if), advisory.strategy.matrix.profile.map(profile => `matrix.profile == '${profile}'`));
+  assert.ok(scans.every(step => step['continue-on-error'] === undefined));
+});
