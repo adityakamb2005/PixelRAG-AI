@@ -144,6 +144,37 @@ CPU images, GPU driver/runtime, resource ceilings, outbound provider/storage acc
 and restart recovery before changing DNS or publishing Vercel. Existing CI builds
 CPU images; remote CI and target-host execution remain unverified here.
 
+### Private AI and provider credential cutover
+
+Treat `AI_SERVICE_TOKEN` and `VLM_API_KEY` as separate credentials. The API and
+worker use the shared internal token to call the AI service. Only the AI service
+uses the provider key. Each process reads one value at startup.
+
+1. Confirm the staging revision, provider account/model and document-data approval.
+   Schedule the cutover, stop admitting new application requests and pause worker
+   claims. Let in-flight requests finish or verify lease recovery before resuming.
+2. To rotate the internal token, update the private secret for AI, API and worker
+   together. Restart AI first, then restart API and keep the worker paused.
+   From the permitted private network, use the
+   [private authentication probes](cloud-gpu.md#connect-the-existing-backend-securely)
+   with the replacement token. Require 401 for absent, invalid and, if still
+   safely available for the probe, retired credentials. Require 422 for the new
+   token with the empty validation request. The listener stays private.
+3. To rotate the provider key, place the replacement only in the AI environment
+   and restart AI. Run a real, permitted-image answer in staging and verify model
+   identity when configured, valid citation IDs and safe provider telemetry.
+   Revoke the superseded key through the authorized provider interface and retain
+   only a revocation receipt. Revoke a suspected compromised provider key at
+   once and keep AI-dependent traffic paused until a replacement passes.
+4. Resume exactly one worker and authenticated traffic after private readiness.
+   Verify persisted indexes still load, a queued job can be processed, and the
+   retried answer has the expected access and citation behavior. Record revision,
+   timestamps, status codes and outcome without storing any secret value.
+
+On a failed smoke, keep affected traffic paused and diagnose. Roll back only to
+a credential still authorized and uncompromised. This cutover requires staging
+execution before release.
+
 ## Operations and release evidence
 
 Configure the hosting platform's private log collector and alerts for API 5xx,
