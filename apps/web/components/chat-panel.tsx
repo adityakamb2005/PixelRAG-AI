@@ -509,7 +509,7 @@ export function ChatPanel({
             <Button
               type="submit"
               size="icon"
-              className="size-8 rounded-lg"
+              className="size-8 rounded-lg max-md:size-11 pointer-coarse:size-11"
               aria-label="Send question"
               disabled={
                 !draft.trim() ||

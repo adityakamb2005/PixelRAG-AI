@@ -367,7 +367,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 max-md:size-11 pointer-coarse:size-11"
               aria-label="Previous page"
               onClick={() => onPage(page - 1)}
               disabled={page <= 1 || !pdf}
@@ -382,7 +382,7 @@ export function PdfViewer({
                 min={1}
                 max={pdf?.numPages || 100}
                 value={page}
-                className="h-7 w-11 rounded border bg-card px-1 text-center text-foreground"
+                className="h-7 w-11 rounded border border-input bg-card px-1 text-center text-foreground max-md:h-11 pointer-coarse:h-11"
                 onChange={(event) => {
                   const next = Number(event.target.value);
                   if (
@@ -398,7 +398,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 max-md:size-11 pointer-coarse:size-11"
               aria-label="Next page"
               onClick={() => onPage(page + 1)}
               disabled={!pdf || page >= pdf.numPages}
@@ -410,7 +410,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 max-md:size-11 pointer-coarse:size-11"
               aria-label="Zoom out"
               onClick={() => setZoom((value) => Math.max(0.5, value - 0.25))}
               disabled={zoom <= 0.5}
@@ -420,7 +420,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="sm"
-              className="h-8 px-1.5 text-[11px]"
+              className="h-8 px-1.5 text-[11px] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               onClick={() => setZoom(1)}
               aria-label="Fit page width"
             >
@@ -429,7 +429,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 max-md:size-11 pointer-coarse:size-11"
               aria-label="Zoom in"
               onClick={() => setZoom((value) => Math.min(2, value + 0.25))}
               disabled={zoom >= 2}
@@ -439,7 +439,7 @@ export function PdfViewer({
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 max-md:size-11 pointer-coarse:size-11"
               aria-label="Refresh source"
               onClick={() => setReload((value) => value + 1)}
             >

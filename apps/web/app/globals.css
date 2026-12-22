@@ -55,8 +55,10 @@
   --destructive-foreground: #0f172a;
   --success: #86efac;
 }
-* {
-  border-color: var(--border);
+@layer base {
+  * {
+    border-color: var(--border);
+  }
 }
 body {
   margin: 0;

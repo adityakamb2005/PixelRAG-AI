@@ -829,7 +829,7 @@ export function Workspace({
         aria-label="Workspace panels"
       >
         <SheetTrigger asChild>
-          <Button variant={libraryOpen ? "secondary" : "ghost"} size="sm" className="flex-1">
+          <Button variant={libraryOpen ? "secondary" : "ghost"} size="sm" className="min-h-11 flex-1">
             <Library /> Library
           </Button>
         </SheetTrigger>
@@ -843,7 +843,7 @@ export function Workspace({
             key={name}
             variant={pane === name ? "secondary" : "ghost"}
             size="sm"
-            className="flex-1"
+            className="min-h-11 flex-1"
             onClick={() => setPane(name)}
             aria-current={pane === name ? "page" : undefined}
           >

@@ -31,6 +31,23 @@ async function authenticate(context) {
     },
   ]);
 }
+
+function contrastRatio(foreground, background) {
+  const luminance = (color) => {
+    const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)?.slice(1);
+    expect(channels, `Opaque RGB color expected for ${color}`).toHaveLength(3);
+    const [red, green, blue] = channels.map((channel) => {
+      const intensity = Number(channel) / 255;
+      return intensity <= 0.04045
+        ? intensity / 12.92
+        : ((intensity + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const first = luminance(foreground);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
 test("desktop three panes, keyboard question, cited original page and signed refresh", async ({
   page,
   context,
@@ -99,6 +116,7 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   const library = page.getByRole("button", { name: "Library", exact: true });
+  const touchTargets = [library, page.getByRole("button", { name: "Chat", exact: true })];
   await library.click();
   await expect(page.getByRole("dialog", { name: "Document library" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -122,6 +140,14 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   await expect(
     page.getByRole("img", { name: /Original PDF page 3/ }),
   ).toBeVisible();
+  for (const label of ["Previous page", "Next page", "Zoom in", "Zoom out", "Fit page width", "Refresh source"]) {
+    touchTargets.push(page.getByRole("button", { name: label, exact: true }));
+  }
+  for (const target of [...touchTargets, page.getByLabel("PDF page number")]) {
+    const bounds = await target.boundingBox();
+    expect(bounds?.width).toBeGreaterThanOrEqual(44);
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+  }
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -135,6 +161,41 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   await page.getByRole("button", { name: "Back to chat" }).click();
   await expect(page.getByLabel("Ask about your documents")).toBeVisible();
   await expect(page.getByLabel("Ask about your documents")).toBeFocused();
+  const send = await page.getByRole("button", { name: "Send question" }).boundingBox();
+  expect(send?.width).toBeGreaterThanOrEqual(44);
+  expect(send?.height).toBeGreaterThanOrEqual(44);
+});
+
+test("citation remains usable at the CSS viewport of a 1440px window at 200% zoom", async ({ page, context }) => {
+  await authenticate(context);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto("/?conversation=22222222-2222-4222-8222-222222222222");
+  await expect(page.getByRole("complementary", { name: "Document library" })).toBeVisible();
+  await page.setViewportSize({ width: 720, height: 480 });
+  await expect(page.getByRole("complementary", { name: "Document library" })).toBeHidden();
+  const question = page.getByLabel("Ask about your documents");
+  await expect(question).toBeEnabled();
+  await question.fill("Show the original page with the zoomed workspace");
+  await question.press("Enter");
+  await page.getByRole("button", { name: /Open Browser fixture.*page 3/ }).last().click();
+  await expect(page.getByRole("img", { name: /Original PDF page 3/ })).toBeVisible();
+  const numberInput = page.getByLabel("PDF page number");
+  await expect(numberInput).toHaveValue("3");
+  for (const theme of ["light", "dark"]) {
+    const styles = await numberInput.evaluate((input) => {
+      const { color, backgroundColor, borderTopColor } = getComputedStyle(input);
+      return { color, backgroundColor, borderTopColor };
+    });
+    expect(contrastRatio(styles.color, styles.backgroundColor), `${theme} input text`).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(styles.borderTopColor, styles.backgroundColor), `${theme} input boundary`).toBeGreaterThanOrEqual(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (theme === "light") {
+      await page.getByRole("button", { name: "Use dark theme" }).click();
+      await expect(page.getByRole("button", { name: "Use light theme" })).toBeVisible();
+    }
+  }
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await expect(question).toBeFocused();
 });
 
 test("desktop resizing has 44px pointer targets, keyboard bounds and persisted widths", async ({ page, context }) => {
