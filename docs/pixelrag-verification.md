@@ -412,3 +412,59 @@ of the exact locks selected for release, then do clean target installs and
 verify the Qwen processor, native inference and persisted index reload. Keep
 new runtime identities separate from historical evidence when running the
 [held-out comparison](../evaluation/vlm-candidates.md#held-out-run).
+
+#### Maintainer fix and isolated nightly qualification
+
+PyPI and GitHub Releases still list Pillow 13.0.0 as the latest stable release.
+PyPI, the GitHub release API and the Git tag API returned 404 for 13.1.0.
+The [upstream 13.1.0 notes](https://pillow.readthedocs.io/en/latest/releasenotes/13.1.0.html)
+still label it unreleased. The maintainer's fix is the signed commit
+`f1d7ae17507a9131ee5f7599dd045a6ef4d40e08`. GitHub's comparison identifies
+it as an ancestor of `5c3205589bea62291698c760e7d12bbf12392897`, the source
+used in the December 20 official nightly workflow.
+[Maintainer fix](https://github.com/python-pillow/Pillow/pull/10641)
+· [Official wheels workflow run](https://github.com/python-pillow/Pillow/actions/runs/50586443388)
+· [Pillow releases](https://github.com/python-pillow/Pillow/releases)
+
+The registry's `13.1.0.dev0` wheels below matched the SHA-256 digests of
+the same files in the GitHub workflow artifacts. The downloaded artifact
+archives also matched the digests published by GitHub Actions.
+[Nightly wheel registry](https://anaconda.org/channels/scientific-python-nightly-wheels/packages/pillow/files)
+
+| Target | Nightly wheel SHA-256 |
+| --- | --- |
+| CPython 3.12 Linux x86-64 manylinux | `52087eab9f8f22870f0c5f81364aa0f9f08ed18e78829768bff15b7021be85d5` |
+| CPython 3.13 Linux x86-64 manylinux | `d17f4c4c5c878a55c098807fbd58dc14bb97c553c109deca55fd930c45c327d6` |
+| CPython 3.12 Windows x64 | `87ff952d66998ccd3b5cda321b5e8b0050c437603a657032d2cc173a4d9861f7` |
+
+The named nightly is an option for isolated compatibility tests. Keep its
+artifact provenance separate from the production locks and the frozen
+benchmark. Stable release qualification still requires published Pillow
+wheels, an audit of the exact selected locks and the native GPU checks.
+
+The verified nightly wheels installed with hash enforcement and decoded a
+native PNG pixel round-trip on Linux x86-64 CPython 3.12.16 and 3.13.16.
+Windows CPython 3.12 passed all 118 generation import tests with both
+Pillow 13.0.0 and the isolated nightly. Importing the preserved real V3 crop
+with the nightly reverified the original PDF, full page, exact archived PNG
+hash and derived RGB pixels. This did not execute inference or change the
+historical grounding verdict.
+
+An isolated Linux CPython 3.12 run also checked the selected package
+requirements and imported the nightly with CPU Torch 2.13.0 and torchvision
+0.28.0, Transformers 5.25.0, Hub 2.8.0, Tokenizers 0.23.3, Kernels 0.19.3 and
+Filelock 4.6.0. A tiny randomly initialized Qwen3-VL exercised text and
+rendered-image processor inputs, native forward and generation interfaces,
+normalized vectors and a FAISS round trip. It used synthetic pixels and
+32-dimensional vectors. No pinned model was downloaded or loaded, and no
+semantic accuracy was measured.
+
+Private trial copies of all three GPU replacement locks change only the
+Pillow entry and use the verified wheel hash for each target Python.
+Hash-enforced `uv pip install --dry-run` resolved all 70, 70 and 69 package
+entries respectively for CUDA 12.9/Python 3.12, CUDA 13/Python 3.12 and
+CUDA 13/Python 3.13. These were install plans. No CUDA package imports or GPU
+execution were tested. The five regular advisory scopes were rerun and
+still fail. The CPU and the three replacement locks report Pillow 13.0.0.
+The current CUDA 13 candidates also report Transformers 5.10.1, and the
+incumbent CUDA 12.9 profile reports additional Torch and Filelock findings.
