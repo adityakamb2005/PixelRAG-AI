@@ -145,3 +145,45 @@ separate experiment. Require fewer unsupported answers without a loss of fully
 grounded answers under the same deadline and approved quota before considering
 enablement. Independent inspection of the source is required for accuracy
 scoring. Preserve the original 2B and 4B scores and leave the default off.
+
+## Waveform observation diagnostic
+
+The q003 retry read the legend correctly and inverted part of the trace when
+assigning bits. Freeze the original top-three images and prompts for both model
+sizes. Run a separate diagnostic on q003 and any other development examples
+with a visible legend that defines each bit by its two half-cell levels. Use
+ordinary constant-level or midpoint-transition traces where that rule applies.
+Leave differential and history-dependent traces, including the differential part
+of q004, in the original evaluation.
+
+1. Give the pinned model the same ordered retrieved images and their citation
+   IDs. Ask it to transcribe one trace and the legend printed with that trace.
+   The observation is a JSON object with the cited page's `citation_id`,
+   `boundaries_visible` (boolean), `legend` (object with keys `"0"` and `"1"`, or
+   null if unreadable), and `cells` (left-to-right list of pairs). Each legend
+   or trace pair lists the first-half and second-half levels. The vocabulary is
+   `high`, `low`, `zero`, and `unreadable` for the trace. Supply no expected
+   bit string, reference answers or assumed signal convention. Save the raw
+   observation privately. Repeat with the other model on the same inputs.
+2. On A:, use the [verified candidate import](#execute-and-score-the-paired-run)
+   to constrain the diagnostic to the development split and the original
+   retrieved sources. Decode each observation separately using that same case:
+
+   ```powershell
+   . .\scripts\dev-environment.ps1
+   services/ai/.venv/Scripts/python.exe evaluation/waveform_observation.py --case q003 --candidate .local/evaluation/computer-networks/followups-a64hljts/candidate_4b/answers.json --references .local/evaluation/computer-networks/prepared-v2/references.private.json --observation .local/evaluation/waveform-observation.private.json --destination .local/evaluation/waveform-decode.private.json
+   ```
+
+3. Independently assess the cited legend, visible cell boundaries and every
+   transcribed pair before looking at the decoder's result. Report separately
+   whether the model transcribed the trace accurately, whether decoding
+   abstained, and whether the decoded bits matched the figure. Count incorrect
+   transcriptions that decode successfully. The decoder checks that a proposed
+   trace is compatible with its proposed legend. Visual correctness and full
+   answer completeness require independent review. Retain the original 2B/4B
+   answers and scores alongside this narrower diagnostic.
+
+The evaluation-only decoder has no model or network calls. It abstains on an
+unreadable, off-legend or unaligned trace and rejects a foreign citation or a
+mixed held-out export. CPU fixtures verify those controls and both legend
+orientations. Genuine visual accuracy for this diagnostic remains unmeasured.
