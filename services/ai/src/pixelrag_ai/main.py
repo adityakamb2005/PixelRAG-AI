@@ -33,6 +33,7 @@ def create_app(settings: Settings | None = None, engine: VisualEngine | None = N
 
     @application.exception_handler(EngineError)
     async def engine_error(request: Request, exc: EngineError):
+        request.state.engine_error_code = exc.code
         return JSONResponse(status_code=exc.status, content={"error": {"code": exc.code, "message": exc.message, "request_id": request.state.request_id, "retryable": exc.retryable}})
 
     @application.exception_handler(RequestValidationError)
@@ -52,8 +53,10 @@ def create_app(settings: Settings | None = None, engine: VisualEngine | None = N
         return engine.build(request)
 
     @application.post("/internal/v1/retrieve", response_model=RetrieveResponse, response_model_exclude_none=True, dependencies=[Depends(service_auth)])
-    def retrieve(request: RetrieveRequest):
-        return engine.retrieve(request)
+    def retrieve(request: Request, body: RetrieveRequest):
+        response = engine.retrieve(body)
+        request.state.empty_retrieval = not response.hits
+        return response
 
     @application.post("/internal/v1/answers", response_model=AnswerResponse, dependencies=[Depends(service_auth)])
     def answer(request: AnswerRequest):

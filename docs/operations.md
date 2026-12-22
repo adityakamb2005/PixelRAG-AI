@@ -94,12 +94,19 @@ Keep both supplied Uvicorn commands' `--no-access-log`. Never enable raw URI,
 request/response body, Authorization, cookie, signed URL, document or provider text
 capture at a proxy or collector. Do not enable HTTPX/SDK debug logging globally.
 
-AI HTTP events use generated request IDs, finite operation/method names, status,
-outcome and duration. They never copy incoming correlation IDs, raw paths, query
-strings, headers or bodies. Error envelopes share that request ID; a request can
-be correlated without disclosing its question. A private completion event proves
-an HTTP outcome, not that a generated answer is grounded. Retain only the approved
-safe fields; restrict log access/retention and test failure/disconnect redaction.
+Use `private_http_completed` for operation/method, status, outcome and duration.
+Successful authorized retrieval includes `empty_retrieval`. Calculate the empty
+retrieval rate across events with that boolean. Failed answer requests can carry
+the allowlisted `failure_code` for provider timeout, unavailability, invalid
+output or missing configuration. Use `vlm_provider_completed` for per-call
+latency and transport outcome, including calls made by optional claim review.
+Measure grounding through the separate evaluation rubric.
+
+API event `source_signing_failed` counts failed Storage signing requests for
+authorized sources with canonical object keys. Expected authorization denials
+are excluded. AI HTTP errors share the server-generated request ID with the
+completion event. Retain safe fields only and test failure/disconnect redaction.
+Events omit caller-supplied IDs, raw paths, query strings, headers and bodies.
 
 The worker emits allowlisted job, lease, maintenance and fatal events as JSON, with
 canonical job IDs, stage, safe code and finite duration when available. Its logger

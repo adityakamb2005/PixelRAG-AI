@@ -16,6 +16,7 @@ _OPERATIONS = {
     "/internal/v1/retrieve": "retrieve",
     "/internal/v1/answers": "answer",
 }
+_VLM_FAILURE_CODES = {"ai_timeout", "ai_unavailable", "invalid_vlm_response", "vlm_not_configured"}
 
 
 def configure_events() -> None:
@@ -80,9 +81,18 @@ class RequestTelemetry:
             except Exception:
                 raise RuntimeError("Private failure response could not be sent.") from None
         finally:
-            log.info(json.dumps({
+            event = {
                 "event": "private_http_completed", "request_id": request_id,
                 "operation": operation, "method": method, "status_code": status,
                 "outcome": outcome or ("disconnected" if disconnected else "completed" if status is not None else "no_response"),
                 "duration_seconds": round(max(0, time.monotonic() - started), 6),
-            }, separators=(",", ":")))
+            }
+            state = scope["state"]
+            empty = state.get("empty_retrieval")
+            if operation == "retrieve" and status == 200 and type(empty) is bool:
+                event["empty_retrieval"] = empty
+            failure_code = state.get("engine_error_code")
+            if (operation == "answer" and status in {502, 503, 504}
+                    and isinstance(failure_code, str) and failure_code in _VLM_FAILURE_CODES):
+                event["failure_code"] = failure_code
+            log.info(json.dumps(event, separators=(",", ":")))

@@ -6,12 +6,15 @@ import traceback
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from pixelrag_ai.config import Settings
+from pixelrag_ai.errors import EngineError
 from pixelrag_ai.main import create_app
-from pixelrag_ai.models import AnswerResponse
+from pixelrag_ai.models import AnswerResponse, RetrieveResponse
 from pixelrag_ai.telemetry import RequestTelemetry, configure_events, log
+from pixelrag_ai.vlm import HostedVLM
 
 
 TOKEN = "fixture-service-token-with-at-least-32-characters"
@@ -160,3 +163,73 @@ def test_mounted_paths_use_safe_operation_names_and_logger_configuration_is_idem
     asyncio.run(RequestTelemetry(app)({"type": "http", "method": "POST", "path": "/private/internal/v1/retrieve",
                                       "root_path": "/private"}, receive, send))
     assert events[0]["operation"] == "retrieve"
+
+
+@pytest.mark.parametrize("case", ["empty", "hit", "unauthenticated"])
+def test_only_authorized_successful_retrieval_reports_whether_it_was_empty(events, case):
+    class Engine:
+        def retrieve(self, request):
+            assert case != "unauthenticated"
+            hits = [] if case == "empty" else [{
+                "id": uuid4(), "document_id": uuid4(), "page_id": uuid4(), "page_number": 1,
+                "rank": 1, "index_version": uuid4(), "image": {"bucket": "page-images", "key": PRIVATE}, "score": 0.5,
+            }]
+            return RetrieveResponse.model_validate({"hits": hits})
+
+    client = TestClient(create_app(Settings(service_token=TOKEN), engine=Engine()))
+    headers = {} if case == "unauthenticated" else {"authorization": "Bearer " + TOKEN}
+    response = client.post("/internal/v1/retrieve", headers=headers, json={
+        "owner_id": str(uuid4()), "query": PRIVATE, "top_k": 1,
+        "indexes": [{"document_id": str(uuid4()), "index_version": str(uuid4()), "pipeline_fingerprint": PRIVATE}],
+    })
+    assert len(events) == 1
+    if case == "unauthenticated":
+        assert response.status_code == 401 and "empty_retrieval" not in events[0]
+    else:
+        assert response.status_code == 200 and events[0]["empty_retrieval"] is (case == "empty")
+    assert PRIVATE not in json.dumps(events)
+
+
+@pytest.mark.parametrize("code,status", [("ai_timeout", 504), ("invalid_vlm_response", 502), (PRIVATE, 502)])
+def test_answer_request_failure_fields_are_allowlisted(events, code, status):
+    class FailedVLM:
+        def answer(self, request):
+            raise EngineError(code, PRIVATE, status)
+
+    app = create_app(Settings(service_token=TOKEN), engine=object(), vlm=FailedVLM())
+    reply = TestClient(app).post("/internal/v1/answers", headers={"authorization": "Bearer " + TOKEN}, json=payload())
+    assert reply.status_code == status and len(events) == 1
+    assert events[0].get("failure_code") == (None if code == PRIVATE else code)
+    assert PRIVATE not in json.dumps(events)
+
+
+@pytest.mark.parametrize("case,exception", [
+    ("ok", None), ("timeout", httpx.ReadTimeout), ("transport_error", httpx.HTTPStatusError),
+    ("invalid_response", ValueError), ("cancelled", asyncio.CancelledError),
+])
+def test_provider_measurement_uses_actual_transport_and_only_safe_dimensions(events, case, exception):
+    def provider(request):
+        if case in {"timeout", "cancelled"}:
+            raise exception(PRIVATE)
+        if case == "transport_error":
+            return httpx.Response(503, text=PRIVATE)
+        if case == "invalid_response":
+            return httpx.Response(200, text=PRIVATE)
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"content": PRIVATE})}}]})
+
+    vlm = HostedVLM(Settings(vlm_base_url="https://provider.invalid", vlm_key=PRIVATE), object(),
+                    httpx.MockTransport(provider))
+
+    async def complete():
+        return await vlm._complete({"private": PRIVATE}, deadline=asyncio.get_running_loop().time() + 2)
+
+    if exception:
+        with pytest.raises(exception):
+            asyncio.run(complete())
+    else:
+        assert asyncio.run(complete()) == {"content": PRIVATE}
+    assert len(events) == 1
+    assert set(events[0]) == {"event", "duration_seconds", "outcome"}
+    assert events[0]["event"] == "vlm_provider_completed" and events[0]["outcome"] == case
+    assert events[0]["duration_seconds"] >= 0
+    assert PRIVATE not in json.dumps(events)
