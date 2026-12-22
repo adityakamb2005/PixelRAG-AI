@@ -187,6 +187,80 @@ def test_hosted_model_match_is_off_by_default_and_rejects_a_misspelled_flag(monk
         Settings.from_env()
 
 
+@pytest.mark.parametrize("decision", ["pass", "contradicted", "unclear", "partial", "foreign", "missing_page", "answers_other_question"])
+def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup_engine, decision):
+    engine, request, settings = answer_fixture(setup_engine)
+    built = engine.build(setup_engine[-1])
+    hits = engine.retrieve(RetrieveRequest(owner_id=OWNER, indexes=[built.index], query="fixture", top_k=2)).hits
+    request = request.model_copy(update={"sources": hits})
+    first, second = (str(hit.id) for hit in hits)
+    cited = [first] if decision == "foreign" else [first, second]
+    draft = {
+        "content": "The first diagram has one label. The next diagram shows a different label.",
+        "answer_status": "grounded",
+        "citation_ids": cited,
+    }
+    claims = [
+        {"quote": "The first diagram has one label.", "verdict": "supported",
+         "observations": [{"citation_id": first, "detail": "Example label on the first diagram"}]},
+        {"quote": "The next diagram shows a different label.", "verdict": "supported",
+         "observations": [{"citation_id": second, "detail": "Different label on the second diagram"}]},
+    ]
+    if decision in ("contradicted", "unclear"):
+        claims[1]["verdict"] = decision
+    if decision == "partial":
+        claims.pop()
+    if decision == "missing_page":
+        claims[1]["observations"][0]["citation_id"] = first
+    review = {"answers_question": decision != "answers_other_question", "claims": claims}
+    payloads = []
+
+    def provider(http_request):
+        payloads.append(json.loads(http_request.content))
+        value = draft if len(payloads) == 1 else review
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                                                     "message": {"content": json.dumps(value)}}]})
+
+    vlm = HostedVLM(replace(settings, vlm_verify_claims=True), engine, httpx.MockTransport(provider))
+    if decision in ("partial", "foreign"):
+        with pytest.raises(EngineError) as error:
+            vlm.answer(request)
+        assert error.value.code == "invalid_vlm_response"
+    else:
+        answer = vlm.answer(request)
+        if decision == "pass":
+            assert [str(citation) for citation in answer.citation_ids] == cited
+            assert answer.content == draft["content"]
+        else:
+            assert answer.answer_status == "insufficient_evidence" and answer.citation_ids == []
+    assert len(payloads) == 2 and len(payloads[1]["messages"]) == 2
+    assert payloads[1]["messages"][1]["content"][2:] == payloads[0]["messages"][-1]["content"][1:1 + len(cited) * 2]
+
+
+def test_opt_in_claim_review_shares_deadline_and_skips_initial_abstention(setup_engine, monkeypatch):
+    engine, request, settings = answer_fixture(setup_engine)
+    deadlines = []
+    mode = "insufficient_evidence"
+
+    async def provider(_self, _payload, *, deadline):
+        deadlines.append(deadline)
+        if len(deadlines) == 2:
+            raise TimeoutError
+        answer = {"content": "Fixture response.", "answer_status": mode,
+                  "citation_ids": [str(request.sources[0].id)] if mode == "grounded" else []}
+        return json.dumps({"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
+
+    monkeypatch.setattr(HostedVLM, "_provider_response", provider)
+    vlm = HostedVLM(replace(settings, vlm_verify_claims=True), engine)
+    assert vlm.answer(request).answer_status == "insufficient_evidence" and len(deadlines) == 1
+    deadlines.clear()
+    mode = "grounded"
+    with pytest.raises(EngineError) as error:
+        vlm.answer(request)
+    assert error.value.code == "ai_timeout"
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+
+
 def test_mock_experiment_citation_is_rejected_when_absent_from_live_sources(setup_engine):
     engine, request, settings = answer_fixture(setup_engine)
     experiment_id = uuid5(NAMESPACE_URL, "pixelrag:colab-evaluation:fixture-pdf:page:1")

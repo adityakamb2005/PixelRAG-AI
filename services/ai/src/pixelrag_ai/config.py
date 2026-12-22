@@ -30,6 +30,7 @@ class Settings:
     dpi: int = 200
     work_dir: Path = Path("/tmp/pixelrag-ai")
     vlm_require_model_match: bool = False
+    vlm_verify_claims: bool = False
 
     def __post_init__(self) -> None:
         if self.service_token and len(self.service_token) < 32:
@@ -52,6 +53,9 @@ class Settings:
         require_model_match = os.getenv("VLM_REQUIRE_MODEL_MATCH", "false")
         if require_model_match not in ("true", "false"):
             raise ValueError("VLM_REQUIRE_MODEL_MATCH must be true or false")
+        verify_claims = os.getenv("VLM_VERIFY_CLAIMS", "false")
+        if verify_claims not in ("true", "false"):
+            raise ValueError("VLM_VERIFY_CLAIMS must be true or false")
         return cls(
             service_token=os.getenv("AI_SERVICE_TOKEN", ""),
             supabase_url=os.getenv("SUPABASE_URL", "").rstrip("/"),
@@ -71,6 +75,7 @@ class Settings:
             build_timeout=float(os.getenv("AI_BUILD_TIMEOUT_SECONDS", "3600")),
             work_dir=Path(os.getenv("AI_WORK_DIR", "/tmp/pixelrag-ai")),
             vlm_require_model_match=require_model_match == "true",
+            vlm_verify_claims=verify_claims == "true",
         )
 
     def require_storage(self) -> None:

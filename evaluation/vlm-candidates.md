@@ -107,3 +107,19 @@ rankings, split, candidate and per-case input processing. A stopped archive is
 preserved without producing a semantic score. Use the same rubric, citation
 checks and paired measures as in development. Review the results independently
 before revisiting model, prompt or evidence selection.
+
+## Staged claim review experiment
+
+The optional `VLM_VERIFY_CLAIMS=true` mode sends a grounded draft and only its
+cited images to a second completion. The reviewer must quote the complete draft
+in order and extract visible supporting observations for each segment. The adapter
+checks quoted coverage, source IDs and citation coverage. It abstains when the
+review finds a contradiction, uncertainty, missing cited support or an unanswered
+question. The same configured deadline covers both requests.
+
+Compare this option on development cases after the frozen held-out model comparison.
+Use the same question, retrieved pages, model and provider settings for each pair.
+Record false approvals, false abstentions, contract failures, latency and request
+counts. The reviewer can still misread an image. Independent inspection of the
+source is required for accuracy scoring. The notebook baseline and default
+application behavior remain unchanged.
