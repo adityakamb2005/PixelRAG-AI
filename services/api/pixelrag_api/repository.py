@@ -1,12 +1,14 @@
 import base64
 import hashlib
 import json
+import logging
 import math
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 import asyncpg
+import httpx
 from fastapi.encoders import jsonable_encoder
 
 from .errors import APIError, conflict, missing
@@ -20,6 +22,9 @@ from .models import (
     Page,
     Question,
 )
+
+
+log = logging.getLogger("pixelrag_api")
 
 
 def digest(payload: dict) -> str:
@@ -450,7 +455,11 @@ class Repository:
                 # persisted metadata is inconsistent. Both paths are server-generated.
                 raise ValueError("Source object identity mismatch")
             # Keep a source read lock until the capability has been minted.
-            return await storage.sign(bucket, key, content_type)
+            try:
+                return await storage.sign(bucket, key, content_type)
+            except (httpx.HTTPError, ValueError, TimeoutError):
+                log.warning("source_signing_failed", extra={"safe_code": "SOURCE_SIGNING_FAILED"})
+                raise
 
     async def source_exists(self, owner: UUID, identity: UUID) -> bool:
         return await self.pool.fetchval(

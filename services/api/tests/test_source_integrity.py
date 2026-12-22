@@ -54,7 +54,7 @@ async def test_canonical_owned_source_paths_are_still_signed(page_image):
                                         "image/png" if page_image else "application/pdf")
 
 
-async def test_source_integrity_failure_is_a_safe_contract_error_before_url_minting(settings):
+async def test_source_integrity_failure_is_a_safe_contract_error_before_url_minting(settings, caplog):
     connection, pool, storage = MagicMock(), MagicMock(), AsyncMock()
     connection.fetchrow = AsyncMock(return_value={"status": "ready", "storage_path": "PRIVATE-FOREIGN-PATH"})
     pool.acquire.return_value.__aenter__ = AsyncMock(return_value=connection)
@@ -69,6 +69,38 @@ async def test_source_integrity_failure_is_a_safe_contract_error_before_url_mint
         assert "PRIVATE" not in response.text
         assert connection.fetchrow.await_args.args[1:] == (owner, document)
     storage.sign.assert_not_awaited()
+    assert "source_signing_failed" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("PRIVATE-DETAIL"), ValueError("PRIVATE-DETAIL"),
+                                   TimeoutError("PRIVATE-DETAIL")])
+async def test_upstream_source_signing_failure_emits_safe_monitor_signal(settings, caplog, error):
+    connection, pool, storage = MagicMock(), MagicMock(), AsyncMock()
+    connection.fetchrow = AsyncMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=connection)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    connection.transaction.return_value.__aenter__ = AsyncMock()
+    connection.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    storage.sign.side_effect = error
+    async with client_for(settings, repo=Repository(pool), storage=storage) as (client, _, owner):
+        document = uuid4()
+        path = f"/v1/documents/{document}/content"
+        connection.fetchrow.return_value = None
+        assert (await client.get(path)).status_code == 404
+        storage.sign.assert_not_awaited()
+        assert "source_signing_failed" not in caplog.text
+
+        connection.fetchrow.return_value = {"status": "ready", "storage_path": f"{owner}/{document}/original.pdf"}
+        response = await client.get(path)
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "storage_unavailable"
+    records = [record for record in caplog.records if record.getMessage() == "source_signing_failed"]
+    assert len(records) == 1
+    assert records[0].safe_code == "SOURCE_SIGNING_FAILED"
+    assert records[0].exc_info is None
+    assert "PRIVATE-DETAIL" not in caplog.text + response.text
+    assert str(owner) not in caplog.text
+    assert str(document) not in caplog.text
 
 
 @pytest.mark.parametrize("interrupt", [False, True])
