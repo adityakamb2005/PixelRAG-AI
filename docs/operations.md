@@ -88,6 +88,36 @@ errors, worker maintenance failures, and host GPU OOM monitoring without enablin
 raw request or URL logging. Record the tested thresholds, delivery times and
 collector settings. Hosted delivery remains a separate gate.
 
+### Check private Storage capacity
+
+Run the [Storage capacity probe](../scripts/storage-capacity.py) on the private
+operator host using a separate read-only libpq connection with unfiltered
+SELECT on `storage.objects(bucket_id, metadata)`. The query fails when row
+security would filter the snapshot. The connection needs no access to object
+names, document contents or signed URLs.
+
+```powershell
+& $python scripts/storage-capacity.py --max-project-bytes 600000000 --max-generated-bytes 400000000
+```
+
+The example ceilings are in bytes. Set the project ceiling below its budgeted
+share of the organization's Storage quota, with headroom for uploads and
+in-flight builds. Set a lower generated-artifact ceiling to reserve capacity
+for originals. The project total includes all buckets and retained object
+versions. The generated subtotal includes page images and retrieval artifacts,
+including stale or orphaned objects. Compare the snapshot with the provider's
+organization usage and plan limits. Provider billing and organization sharing
+are outside the database snapshot. [Supabase Storage usage](https://supabase.com/docs/guides/platform/manage-your-usage/storage-size)
+
+Exit 0 means both totals are below their ceilings, exit 1 means a ceiling was reached, and
+exit 2 means a valid measurement is unavailable. Any missing or invalid object
+size makes the measurement unavailable. The receipt contains only aggregate
+counts and bytes on measurable samples. Schedule it before public release and
+verify breach, failure and recovery delivery on authorized staging. On a breach
+or an unavailable sample, keep new uploads and worker claims paused until the
+intended project's capacity is confirmed. The probe checks a snapshot. Configure
+and rehearse the actual admission pause at the deployment host.
+
 ## Private logging
 
 Keep both supplied Uvicorn commands' `--no-access-log`. Never enable raw URI,
