@@ -1,10 +1,10 @@
 """Query public OSV records for exact locked versions; no environment/credentials read.
 
 Default: API/AI CPU locks and pinned build tools. --include-gpu adds the reviewed
-production CUDA and current Colab profiles. The candidate flags select the separate
+production CUDA and current Colab profiles. --incumbent-gpu selects just the incumbent
+GPU runtime and its build dependencies. The candidate flags select the separate
 CPython 3.12 or 3.13 candidate, and --requalification checks the proposed patch sets.
-A finding or an unavailable audit fails
-closed. Resolution is not installation, exploitability analysis or GPU validation.
+A finding or an unavailable audit fails closed.
 """
 from __future__ import annotations
 
@@ -99,6 +99,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--include-gpu", action="store_true")
+    scope.add_argument("--incumbent-gpu", action="store_true",
+                       help="Audit the default Linux GPU runtime and build dependency locks.")
     scope.add_argument("--candidate-cu130", action="store_true",
                        help="Audit only the isolated CPython 3.12 cu130 candidate.")
     scope.add_argument("--candidate-colab-cu130", action="store_true",
@@ -110,6 +112,8 @@ def main() -> int:
              "services/ai/requirements-build.lock"]
     if args.include_gpu:
         paths += ["services/ai/requirements-gpu.lock", "notebooks/deps/colab-t4-py313.lock"]
+    if args.incumbent_gpu:
+        paths = ["services/ai/requirements-gpu.lock", "services/ai/requirements-build.lock"]
     if args.candidate_cu130:
         paths = ["services/ai/candidates/cu130-py312.lock"]
     if args.candidate_colab_cu130:

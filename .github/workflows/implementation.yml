@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [cpu, cuda13-py312, cuda13-py313]
+        profile: [cpu, incumbent-gpu, cuda13-py312, cuda13-py313, requalification]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -99,10 +99,14 @@ jobs:
           enable-cache: false
       - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py
         if: matrix.profile == 'cpu'
+      - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --incumbent-gpu
+        if: matrix.profile == 'incumbent-gpu'
       - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --candidate-cu130
         if: matrix.profile == 'cuda13-py312'
       - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --candidate-colab-cu130
         if: matrix.profile == 'cuda13-py313'
+      - run: uv run --no-project --python 3.12 python scripts/audit-python-locks.py --requalification
+        if: matrix.profile == 'requalification'
   containers:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -89,6 +89,21 @@ class LockAuditTests(unittest.TestCase):
         })
         self.assertEqual([finding["name"] for finding in receipt["findings"]], ["pillow"])
 
+    def test_incumbent_audits_container_runtime_and_build_lock_separately(self):
+        out = io.StringIO()
+
+        def response(pairs):
+            self.assertIn(("torch", "2.9.1+cu129"), pairs)
+            self.assertIn(("torch", "2.9.1"), pairs)
+            return {"results": [{} for _ in pairs]}
+
+        with patch("sys.argv", ["audit", "--incumbent-gpu"]), \
+             patch.object(audit, "request_batch", side_effect=response), redirect_stdout(out):
+            self.assertEqual(audit.main(), 0)
+        self.assertEqual(set(json.loads(out.getvalue())["scope"]), {
+            "services/ai/requirements-gpu.lock", "services/ai/requirements-build.lock",
+        })
+
 
 if __name__ == "__main__":
     unittest.main()
