@@ -75,7 +75,7 @@ async def test_signed_url_ttl_and_checksum_verification(settings):
         seen.append(request)
         if request.method == "POST":
             return httpx.Response(
-                200, json={"signedURL": "/object/sign/documents/test?token=test-only"}
+                200, json={"signedURL": "/object/sign/documents/owner/document/original.pdf?token=test-only"}
             )
         return httpx.Response(200, content=b"actual-object")
 
@@ -92,6 +92,7 @@ async def test_signed_url_ttl_and_checksum_verification(settings):
             <= 300
         )
         assert b'"expiresIn":300' in seen[0].content
+        assert signed["url"] == str(seen[0].url) + "?token=test-only"
         await storage.verify_object(
             "page-images",
             "owner/doc/page.png",
@@ -114,7 +115,7 @@ async def test_storage_server_key_headers_support_opaque_and_legacy_keys(setting
 
     def transport(request):
         seen.append(request)
-        return httpx.Response(200, json={"signedURL": "/object/sign/documents/test"})
+        return httpx.Response(200, json={"signedUrl": "/object/sign/documents/owner/doc/original.pdf?token=test-only"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
         await Storage(settings, client).sign("documents", "owner/doc/original.pdf", "application/pdf")
@@ -123,6 +124,26 @@ async def test_storage_server_key_headers_support_opaque_and_legacy_keys(setting
         assert "authorization" not in seen[0].headers
     else:
         assert seen[0].headers["authorization"] == "Bearer " + key
+
+
+@pytest.mark.parametrize("reply", [
+    {"signedURL": "/object/sign/page-images/foreign/doc/page.png?token=fixture"},
+    {"signedURL": "/object/sign/documents/owner/doc/original.pdf?token=fixture"},
+    {"signedURL": "/object/sign/page-images/owner/doc/other.png?token=fixture"},
+    {"signedURL": "https://example.invalid/object/sign/page-images/owner/doc/page.png?token=fixture"},
+    {"signedURL": "/object/sign/page-images/owner/doc/page.png?token="},
+    {"signedURL": "/object/sign/page-images/owner/doc/page.png?token=fixture&token=other"},
+    {"signedURL": "/object/sign/page-images/owner/doc/page.png?token=fixture#fragment"},
+    {"signedURL": "/object/sign/page-images/owner/doc/page.png?token=fixture", "signedUrl": "/different"},
+])
+async def test_storage_rejects_signing_responses_for_unrequested_assets(settings, reply):
+    def response(request):
+        assert request.url.path.endswith("/object/sign/page-images/owner/doc/page.png")
+        return httpx.Response(200, json=reply)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        with pytest.raises(ValueError, match="Unexpected signed URL"):
+            await Storage(settings, client).sign("page-images", "owner/doc/page.png", "image/png")
 
 
 def manifest_fixture():

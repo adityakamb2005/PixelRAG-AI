@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
@@ -120,22 +121,21 @@ class Storage:
 
     async def sign(self, bucket: str, key: str, content_type: str) -> dict:
         ttl = self.settings.signed_url_ttl_seconds
+        object_path = "/object/sign/" + bucket + "/" + quote(key, safe="/")
         value = await bounded_json(
-            self.client, "POST",
-            self.base + "/object/sign/" + bucket + "/" + quote(key, safe="/"),
+            self.client, "POST", self.base + object_path,
             headers=self.headers, json={"expiresIn": ttl}, maximum=65536,
         )
         if not isinstance(value, dict):
             raise ValueError("Invalid signing response")
         signed = value.get("signedURL", value.get("signedUrl"))
-        if (
-            not isinstance(signed, str)
-            or not signed.startswith("/")
-            or signed.startswith("//")
-        ):
+        prefix = object_path + "?token="
+        if (not isinstance(signed, str) or not signed.startswith(prefix)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", signed[len(prefix):])
+                or ("signedUrl" in value and value["signedUrl"] != signed)):
             raise ValueError("Unexpected signed URL")
         return {
-            "url": self.settings.supabase_url.rstrip("/") + "/storage/v1" + signed,
+            "url": self.base + signed,
             "expires_at": datetime.now(timezone.utc) + timedelta(seconds=ttl),
             "content_type": content_type,
         }
