@@ -69,6 +69,26 @@ class LockAuditTests(unittest.TestCase):
                     self.assertEqual(audit.main(), 1)
                 self.assertEqual(list(json.loads(out.getvalue())["scope"]), [f"services/ai/candidates/cu130-py{python}.lock"])
 
+    def test_requalification_checks_every_target_and_keeps_pillow_failure_visible(self):
+        out = io.StringIO()
+
+        def response(pairs):
+            self.assertIn(("torch", "2.13.0+cu129"), pairs)
+            self.assertIn(("torch", "2.13.0+cu130"), pairs)
+            self.assertIn(("transformers", "5.25.0"), pairs)
+            return {"results": [{"vulns": [{"id": "synthetic-advisory"}]}
+                                if name == "pillow" else {} for name, _ in pairs]}
+
+        with patch("sys.argv", ["audit", "--requalification"]), \
+             patch.object(audit, "request_batch", side_effect=response), redirect_stdout(out):
+            self.assertEqual(audit.main(), 1)
+        receipt = json.loads(out.getvalue())
+        self.assertEqual(set(receipt["scope"]), {
+            f"services/ai/candidates/{profile}-requalification.lock"
+            for profile in ("cu129-py312", "cu130-py312", "cu130-py313")
+        })
+        self.assertEqual([finding["name"] for finding in receipt["findings"]], ["pillow"])
+
 
 if __name__ == "__main__":
     unittest.main()

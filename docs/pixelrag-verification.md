@@ -369,3 +369,46 @@ reported Filelock, Torch and additional Transformers advisories. Use the
 [isolated target-host workflow](cloud-gpu.md#isolated-python-312-and-cuda-13-compatibility-probe)
 after dependency requalification. The L4 probe is implemented and covered by
 CPU fixtures. Container build and physical GPU execution are still pending.
+
+#### Resolution of the replacement dependency sets
+
+The incumbent CUDA 12.9 and both CUDA 13 replacement locks use Transformers
+5.25.0, Hub 2.8.0, Tokenizers 0.23.3 and Kernels 0.19.3. Tokenizers 0.23.1 and
+0.23.2 require Hub below 2.0. The 0.23.3 wheel is compatible with both target
+Python versions and permits Hub 2.x. The CUDA 12.9 replacement also uses the
+published Torch 2.13.0 / torchvision 0.28.0 CUDA 12.9 pair and Filelock 4.6.0.
+[Transformers metadata](https://pypi.org/pypi/transformers/5.25.0/json)
+· [Tokenizers metadata](https://pypi.org/pypi/tokenizers/0.23.3/json)
+· [CUDA 12.9 Torch index](https://download.pytorch.org/whl/cu129/torch/)
+· [CUDA 12.9 torchvision index](https://download.pytorch.org/whl/cu129/torchvision/)
+
+| Replacement lock in `services/ai/candidates/` | Compatible Linux x86-64 wheel hashes matched | Lock SHA-256 |
+| --- | ---: | --- |
+| `cu129-py312-requalification.lock` | 70/70 | `571ada0fdde415da38ee8b889a75f52b9d3cf5049fb279d570c83b5ddcd0f3ea` |
+| `cu130-py312-requalification.lock` | 70/70 | `77fd613d20e842f16ddf4874a6dfe28d8eb7fc956c246827bf054388730709b2` |
+| `cu130-py313-requalification.lock` | 69/69 | `e8515a7700403fded6bcbe3a0ad3210020fd5ef0bddb01792c70e41ee43a278f` |
+
+All three `uv 0.13.6` compilations reproduced byte-for-byte offline after initial
+resolution. Official wheel metadata or a streamed wheel digest matched each
+locked package on its target. The combined OSV run checked 96 distinct
+package-version pairs. It found only Pillow 13.0.0. PyPI's newest Pillow
+release remained 13.0.0, with HTTP 404 for 13.1.0. The CPU and selected
+runtime profiles continue to fail their applicable gates. These three locks
+are pending Pillow remediation and target execution. The default Docker
+target, pinned model revisions and frozen Colab benchmark locks are unchanged.
+
+```powershell
+. .\scripts\dev-environment.ps1
+$python = 'services/ai/.venv/Scripts/python.exe'
+& $python services/ai/scripts/compile_gpu_lock.py --requalify-cu129
+& $python services/ai/scripts/compile_gpu_lock.py --candidate-cu130 --requalify
+& $python services/ai/scripts/compile_gpu_lock.py --candidate-colab-cu130 --requalify
+& $python scripts/audit-python-locks.py --requalification
+```
+
+After compatible Pillow wheels are published, update the AI CPU and Colab
+Pillow pins and regenerate the replacement locks. Require successful audits
+of the exact locks selected for release, then do clean target installs and
+verify the Qwen processor, native inference and persisted index reload. Keep
+new runtime identities separate from historical evidence when running the
+[held-out comparison](../evaluation/vlm-candidates.md#held-out-run).

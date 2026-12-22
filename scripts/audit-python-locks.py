@@ -2,7 +2,8 @@
 
 Default: API/AI CPU locks and pinned build tools. --include-gpu adds the reviewed
 production CUDA and current Colab profiles. The candidate flags select the separate
-CPython 3.12 or 3.13 candidate instead. A finding or an unavailable audit fails
+CPython 3.12 or 3.13 candidate, and --requalification checks the proposed patch sets.
+A finding or an unavailable audit fails
 closed. Resolution is not installation, exploitability analysis or GPU validation.
 """
 from __future__ import annotations
@@ -102,6 +103,8 @@ def main() -> int:
                        help="Audit only the isolated CPython 3.12 cu130 candidate.")
     scope.add_argument("--candidate-colab-cu130", action="store_true",
                        help="Audit only the isolated CPython 3.13 cu130 candidate.")
+    scope.add_argument("--requalification", action="store_true",
+                       help="Audit all three separate GPU requalification locks.")
     args = parser.parse_args()
     paths = ["services/api/uv.lock", "services/api/pyproject.toml", "services/ai/uv.lock",
              "services/ai/requirements-build.lock"]
@@ -111,6 +114,9 @@ def main() -> int:
         paths = ["services/ai/candidates/cu130-py312.lock"]
     if args.candidate_colab_cu130:
         paths = ["services/ai/candidates/cu130-py313.lock"]
+    if args.requalification:
+        paths = [f"services/ai/candidates/{profile}-requalification.lock"
+                 for profile in ("cu129-py312", "cu130-py312", "cu130-py313")]
     try:
         scopes = {path: locked_packages(ROOT / path) for path in paths}
         exact = {pair for values in scopes.values() for pair in values}

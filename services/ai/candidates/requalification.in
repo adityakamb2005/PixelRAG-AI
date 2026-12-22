@@ -1,0 +1,2 @@
+# Only the reviewed serving fix across CUDA 13 candidates; the incumbent also uses this pin.
+transformers==5.25.0
