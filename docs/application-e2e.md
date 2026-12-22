@@ -202,8 +202,12 @@ requires a genuine answer using the images the application actually retrieves.
    that persisted turns and citations match the responses returned when each turn finished.
    It requires the original durable ingestion job to complete, and user B to get
    `404` for the document, job, original PDF, images, conversation and saved messages.
-   A failed PDF byte or isolation check before the first question stops generation. Reports store
-   the denial statuses without response bodies, credentials or signed URLs.
+   A failed PDF byte or isolation check before the first question stops generation.
+   The report records the original completed job, canonical page UUIDs and the single
+   version all valid citations must use. It also checks that the completed job did
+   not change while answering. Reports store denial statuses without responses,
+   credentials or signed URLs. Compare the cited version to the private active
+   index manifest during the following steps.
    Signed viewer and page-image URLs must use HTTPS, with HTTP allowed on loopback.
    It creates real resources in that user's account and saves private reports under
    `.local/evaluation/results/`. Its automatic gate is separate from human review;

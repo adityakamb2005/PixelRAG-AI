@@ -6,10 +6,11 @@ import { runEvaluation, validateManifest } from './run.mjs';
 const pdf = Buffer.from('%PDF-test-only-mock-transport');
 const documentId = '00112233-4455-4677-8899-aabbccddeeff';
 const jobId = '10112233-4455-4677-8899-aabbccddeeff';
-const pageId = '20112233-4455-4677-8899-aabbccddeeff';
+const pageId = 'cca7efdd-7f37-5bc8-82b6-2a2de64eeade';
 const conversationId = '30112233-4455-4677-8899-aabbccddeeff';
 const indexVersion = '40112233-4455-4677-8899-aabbccddeeff';
-const secondPageId = '50112233-4455-4677-8899-aabbccddeeff';
+const secondPageId = 'a5b19aa8-6dc3-588a-8361-bba9b4a56aea';
+const citationId = '60112233-4455-4677-8899-aabbccddeeff';
 const auth = { token: 'test-token', secondUserToken: 'other-test-token' };
 const documentRoute = `/v1/documents/${documentId}`;
 const messagesRoute = `/v1/conversations/${conversationId}/messages`;
@@ -23,6 +24,7 @@ test('evaluation rejects false provenance and inconsistent human labels before a
 });
 
 function fixtureTransport({ persisted = items => items, original = {}, nextCursor = null, jobOverride = {}, citeSecondPage = false,
+  mapPages = pages => pages, mapCitations = citations => citations,
   secondUserResponse = ({ path }) => path === '/v1/documents' ? 200 : 404,
   download = () => new Response(pdf, { headers: { 'content-type': 'application/pdf' } }) } = {}) {
   const history = [];
@@ -47,8 +49,9 @@ function fixtureTransport({ persisted = items => items, original = {}, nextCurso
     if (citeSecondPage) pages.push({ id: secondPageId, document_id: documentId, page_number: 2 });
     if (route === '/v1/documents') body = { document: { id: documentId, status: 'queued' }, job };
     else if (route === documentRoute) body = { id: documentId, status: 'ready', page_count: pages.length };
-    else if (route === `${documentRoute}/jobs/latest`) body = { ...job, status: 'completed', attempt: 1, error_code: null, ...jobOverride };
-    else if (route === `${documentRoute}/pages`) body = { items: pages };
+    else if (route === `${documentRoute}/jobs/latest`) body = { ...job, status: 'completed', attempt: 1, error_code: null,
+      ...(typeof jobOverride === 'function' ? jobOverride(history.length) : jobOverride) };
+    else if (route === `${documentRoute}/pages`) body = { items: mapPages(pages) };
     else if (route === `${documentRoute}/content`) body = { content_type: 'application/pdf', url: 'https://storage.invalid/original',
       expires_at: new Date(Date.now() + 300000).toISOString(), ...original };
     else if (route === '/v1/conversations') {
@@ -60,7 +63,8 @@ function fixtureTransport({ persisted = items => items, original = {}, nextCurso
       const user = { ...base, id: `u${history.length}`, role: 'user', content: JSON.parse(options.body).content, citations: [] };
       const answer = { ...base, id: `a${history.length}`, role: 'assistant',
         answer_status: supported ? 'grounded' : 'insufficient_evidence', content: 'MOCK TEST ONLY',
-        citations: supported ? [{ document_id: documentId, page_id: pages.at(-1).id, page_number: pages.length, index_version: indexVersion }] : [] };
+        citations: supported ? mapCitations([{ id: citationId, document_id: documentId, page_id: pages.at(-1).id,
+          page_number: pages.length, rank: 1, index_version: indexVersion }]) : [] };
       history.push(user, answer);
       body = { user_message: user, assistant_message: answer };
     } else if (route === messagesRoute && options.method === 'GET') {
@@ -87,6 +91,10 @@ test('mock transport verifies signed sources and persisted turns without marking
   assert.equal(report.two_user_isolation_verified, true);
   assert.deepEqual(report.observed_document_statuses, ['queued', 'ready']);
   assert.deepEqual(report.ingestion_job, { id: jobId, status: 'completed', attempt: 1 });
+  assert.equal(report.completed_job_unchanged, true);
+  assert.deepEqual(report.canonical_page_ids, [pageId]);
+  assert.equal(report.cited_index_version_consistent, true);
+  assert.deepEqual(report.cited_index_versions, [indexVersion]);
   assert.ok(report.results.every(r => r.browser_page_navigation === 'pending'));
   assert.ok(!JSON.stringify(report).includes('test-token'));
   assert.ok(!JSON.stringify(report).includes('https://storage.invalid/private'));
@@ -189,6 +197,28 @@ test('a ready document must have the original completed durable ingestion job', 
   for (const jobOverride of [{ id: indexVersion }, { status: 'indexing' }, { attempt: 0 }]) {
     await assert.rejects(run(fixtureTransport({ jobOverride })), /completed durable ingestion job/);
   }
+});
+
+test('a matching page number with a noncanonical page ID fails before requesting answers', async () => {
+  await assert.rejects(run(fixtureTransport({ mapPages: pages => [{ ...pages[0], id: citationId }] })),
+    /canonical page mapping/);
+});
+
+test('duplicate ranks, mixed index versions and a replacement job fail acceptance', async () => {
+  const duplicateRank = await run(fixtureTransport({ mapCitations: ([citation]) =>
+    [citation, { ...citation, id: conversationId }] }));
+  assert.equal(duplicateRank.results[0].source_membership_valid, false);
+  assert.equal(duplicateRank.automatic_gate_pass, false);
+
+  const mixedVersions = await run(fixtureTransport({ mapCitations: ([citation]) =>
+    [citation, { ...citation, id: conversationId, rank: 2, index_version: jobId }] }));
+  assert.equal(mixedVersions.persisted_history_verified, true);
+  assert.equal(mixedVersions.cited_index_version_consistent, false);
+  assert.equal(mixedVersions.automatic_gate_pass, false);
+
+  const replacementJob = await run(fixtureTransport({ jobOverride: count => count ? { id: indexVersion } : {} }));
+  assert.equal(replacementJob.completed_job_unchanged, false);
+  assert.equal(replacementJob.automatic_gate_pass, false);
 });
 
 test('second-user isolation also checks the actual cited image when it is not the first page', async () => {

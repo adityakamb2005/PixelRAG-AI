@@ -6,6 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
+function canonicalPageId(documentId, pageNumber) {
+  const namespace = Buffer.from(documentId.replaceAll('-', ''), 'hex');
+  const bytes = createHash('sha1').update(namespace).update(`page:${pageNumber}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 export function validateManifest(manifest) {
   if (!manifest || manifest.permission_confirmed !== true || manifest.contains_handwriting !== true)
     throw new Error('Manifest must confirm permission and real handwriting.');
@@ -159,7 +168,8 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
   const pageMap = new Map(pages.map(p => [p.id, p]));
   if (pages.length !== document.page_count || pageMap.size !== pages.length ||
       pages.length < 1 || pages.length > 100 ||
-      pages.some((page, index) => !uuid.test(page.id) || page.document_id !== document.id || page.page_number !== index + 1))
+      pages.some((page, index) => page.id !== canonicalPageId(document.id, index + 1) ||
+        page.document_id !== document.id || page.page_number !== index + 1))
     throw new Error('Incomplete canonical page mapping.');
   const originalSource = await request(`${documentRoute}/content`);
   const originalSourceAuthorized = validSignedAsset(originalSource, ['application/pdf']);
@@ -183,6 +193,7 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
   const initialIsolationVerified = Object.values(foreignChecks).every(status => status === 404);
   const questionsAllowed = originalPdfVerified && initialIsolationVerified;
   const foreignCitedImages = new Map([[pages[0].id, foreignChecks.page_image]]);
+  const citedIndexVersions = new Set();
   for (const question of questionsAllowed ? manifest.questions : []) {
     const turnStarted = Date.now();
     const { assistant_message: answer, user_message: user } = await request(`/v1/conversations/${conversation.id}/messages`, { method: 'POST', key: randomUUID(), body: { content: question.query, top_k: 5 } });
@@ -194,13 +205,22 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
     expectedMessages.set(user.id, user);
     expectedMessages.set(answer.id, answer);
     const citations = answer.citations;
+    if (!Array.isArray(citations) || citations.length > 5)
+      throw new Error('API returned citations outside the requested retrieval limit.');
     let validSources = true;
+    const citationIds = new Set();
+    const citationRanks = new Set();
     for (const citation of citations) {
       const page = pageMap.get(citation.page_id);
-      if (citation.document_id !== document.id || !page || page.page_number !== citation.page_number || !uuid.test(citation.index_version)) {
+      if (citation.document_id !== document.id || !page || page.page_number !== citation.page_number ||
+          !uuid.test(citation.id) || citationIds.has(citation.id) || !uuid.test(citation.index_version) ||
+          !Number.isInteger(citation.rank) || citation.rank < 1 || citation.rank > 5 || citationRanks.has(citation.rank)) {
         validSources = false;
         continue;
       }
+      citationIds.add(citation.id);
+      citationRanks.add(citation.rank);
+      citedIndexVersions.add(citation.index_version);
       const imageRoute = `${documentRoute}/pages/${citation.page_id}/image`;
       const asset = await request(imageRoute);
       if (!validSignedAsset(asset, ['image/png', 'image/jpeg'])) validSources = false;
@@ -220,14 +240,19 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
     [...foreignCitedImages.values()].every(status => status === 404);
   const history = questionsAllowed && await persistedMessages(request, conversation.id, expectedMessages.size);
   const historyVerified = !!history && [...expectedMessages].every(([id, message]) => isDeepStrictEqual(history.get(id), message));
+  const jobUnchanged = questionsAllowed && isDeepStrictEqual(await request(`${documentRoute}/jobs/latest`), completedJob);
+  const indexVersionConsistent = citedIndexVersions.size === 1;
   return { run_id: randomUUID(), completed_at: new Date().toISOString(), fixture_id: manifest.fixture_id, pdf_sha256: manifest.sha256,
     document_id: document.id, conversation_id: conversation.id, elapsed_ms: Date.now() - started,
     observed_document_statuses: [...observedDocumentStatuses],
     ingestion_job: { id: completedJob.id, status: completedJob.status, attempt: completedJob.attempt },
+    completed_job_unchanged: jobUnchanged, canonical_page_ids: pages.map(page => page.id),
+    cited_index_versions: [...citedIndexVersions], cited_index_version_consistent: indexVersionConsistent,
     original_pdf_source_authorized: originalSourceAuthorized, original_pdf_bytes_verified: originalPdfVerified,
     persisted_history_verified: historyVerified, second_user_statuses: foreignChecks,
     second_user_page_image_statuses: Object.fromEntries(foreignCitedImages), two_user_isolation_verified: isolationVerified,
-    automatic_gate_pass: originalPdfVerified && historyVerified && isolationVerified && results.every(r => r.automatic_pass), milestone_complete: false,
+    automatic_gate_pass: originalPdfVerified && historyVerified && isolationVerified && jobUnchanged && indexVersionConsistent &&
+      results.every(r => r.automatic_pass), milestone_complete: false,
     limitations: ['Public responses expose cited pages, not raw retrieval ranks: no Recall@5 claim.', 'Human diagram explanation review and browser navigation still required.', 'Inspect AI index manifest separately for upstream/model/hardware provenance.'], results };
 }
 
