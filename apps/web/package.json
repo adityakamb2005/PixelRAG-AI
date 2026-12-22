@@ -50,7 +50,12 @@
     "yaml": "2.9.1"
   },
   "overrides": {
-    "minimatch@10.2.6": "11.0.1"
+    "cross-spawn@7": "7.1.1",
+    "minimatch@10.2.6": "11.0.10",
+    "parse5@8": "8.1.1",
+    "semver@6": "6.3.2",
+    "semver@7": "7.8.6",
+    "vite@8": "8.3.7"
   },
   "type": "module"
 }
