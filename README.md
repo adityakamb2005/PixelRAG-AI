@@ -37,7 +37,9 @@ docs/                       Architecture, design, database and four agent tasks
 
 Start with [architecture](docs/architecture.md), [design system](docs/design-system.md),
 [database design](docs/database.md), [upstream verification](docs/pixelrag-verification.md)
-and [integration strategy](docs/integration-testing.md). Coding rules and exclusive
+and [integration strategy](docs/integration-testing.md). The
+[release readiness review](docs/release-readiness.md) tracks each blueprint requirement
+and the evidence needed to release. Coding rules and exclusive
 ownership are in [AGENTS.md](AGENTS.md).
 
 ## Install and validate
