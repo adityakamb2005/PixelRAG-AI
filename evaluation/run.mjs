@@ -44,6 +44,35 @@ function validSignedAsset(asset, types) {
   }
 }
 
+async function verifyOriginalBytes(asset, expectedSize, expectedHash, fetchImpl) {
+  try {
+    const response = await fetchImpl(new URL(asset.url), {
+      method: 'GET', headers: { 'Accept-Encoding': 'identity' }, credentials: 'omit',
+      redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(60_000),
+    });
+    const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    const encoding = response.headers.get('content-encoding')?.toLowerCase() ?? 'identity';
+    const length = response.headers.get('content-length');
+    if (response.status !== 200 || type !== 'application/pdf' || encoding !== 'identity' ||
+        (length !== null && (!/^\d+$/.test(length) || Number(length) !== expectedSize))) {
+      await response.body?.cancel();
+      return false;
+    }
+    if (!response.body) return false;
+    const hash = createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of response.body) {
+      bytes += chunk.byteLength;
+      if (bytes > expectedSize) return false;
+      hash.update(chunk);
+    }
+    return bytes === expectedSize && hash.digest('hex') === expectedHash;
+  } catch {
+    // Never print a signed URL from a failed network request.
+    return false;
+  }
+}
+
 async function persistedMessages(request, conversationId, expectedCount) {
   const history = new Map();
   const seen = new Set();
@@ -107,6 +136,8 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
     throw new Error('Incomplete canonical page mapping.');
   const originalSource = await request(`/v1/documents/${document.id}/content`);
   const originalSourceAuthorized = validSignedAsset(originalSource, ['application/pdf']);
+  const originalPdfVerified = originalSourceAuthorized &&
+    await verifyOriginalBytes(originalSource, pdf.length, manifest.sha256, fetchImpl);
   const conversation = await request('/v1/conversations', { method: 'POST', body: { title: 'Handwritten AVL evaluation', document_ids: [document.id] } });
   const results = [];
   const expectedMessages = new Map();
@@ -143,8 +174,9 @@ export async function runEvaluation({ apiUrl, token, manifest, pdf, fetchImpl = 
   const historyVerified = !!history && [...expectedMessages].every(([id, message]) => isDeepStrictEqual(history.get(id), message));
   return { run_id: randomUUID(), completed_at: new Date().toISOString(), fixture_id: manifest.fixture_id, pdf_sha256: manifest.sha256,
     document_id: document.id, conversation_id: conversation.id, elapsed_ms: Date.now() - started,
-    original_pdf_source_authorized: originalSourceAuthorized, persisted_history_verified: historyVerified,
-    automatic_gate_pass: originalSourceAuthorized && historyVerified && results.every(r => r.automatic_pass), milestone_complete: false,
+    original_pdf_source_authorized: originalSourceAuthorized, original_pdf_bytes_verified: originalPdfVerified,
+    persisted_history_verified: historyVerified,
+    automatic_gate_pass: originalPdfVerified && historyVerified && results.every(r => r.automatic_pass), milestone_complete: false,
     limitations: ['Public responses expose cited pages, not raw retrieval ranks: no Recall@5 claim.', 'Human diagram explanation review and browser navigation still required.', 'Inspect AI index manifest separately for upstream/model/hardware provenance.'], results };
 }
 

@@ -191,7 +191,9 @@ requires a genuine answer using the images the application actually retrieves.
 
    This performs authenticated multipart upload, durable indexing polling, canonical
    page listing, original-PDF authorization, conversation creation, questions and
-   citation-source authorization. The evaluator rereads the conversation and checks
+   citation-source authorization. The evaluator downloads the signed original
+   without the session token and checks its bytes against the uploaded PDF hash.
+   The evaluator rereads the conversation and checks
    that persisted turns and citations match the responses returned when each turn finished.
    Signed viewer and page-image URLs must use HTTPS, with HTTP allowed on loopback.
    It creates real resources in that user's account and saves private reports under

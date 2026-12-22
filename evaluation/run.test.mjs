@@ -13,9 +13,16 @@ test('evaluation rejects false provenance and inconsistent human labels before a
   assert.throws(() => validateManifest({ ...manifest, questions: [{ ...manifest.questions[0], relevant_pages: [] }, manifest.questions[1]] }), /disagree/);
 });
 
-function fixtureTransport({ persisted = items => items, original = {}, nextCursor = null } = {}) {
+function fixtureTransport({ persisted = items => items, original = {}, nextCursor = null,
+  download = () => new Response(pdf, { headers: { 'content-type': 'application/pdf' } }) } = {}) {
   const history = [];
   return async (url, options) => {
+    if (url.pathname === '/original') {
+      assert.equal(options.headers.Authorization, undefined);
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      return download();
+    }
     assert.equal(options.headers.Authorization, 'Bearer test-token');
     const route = url.pathname;
     let body;
@@ -52,6 +59,7 @@ test('mock transport verifies signed sources and persisted turns without marking
   assert.equal(report.automatic_gate_pass, true);
   assert.equal(report.milestone_complete, false);
   assert.equal(report.original_pdf_source_authorized, true);
+  assert.equal(report.original_pdf_bytes_verified, true);
   assert.equal(report.persisted_history_verified, true);
   assert.ok(report.results.every(r => r.browser_page_navigation === 'pending'));
   assert.ok(!JSON.stringify(report).includes('test-token'));
@@ -65,6 +73,24 @@ test('mock transport verifies signed sources and persisted turns without marking
   assert.equal(invalidReport.automatic_gate_pass, false);
 });
 
+test('the signed original must return exactly the uploaded bytes within the expected size', async () => {
+  const wrong = Buffer.from(pdf);
+  wrong[wrong.length - 1] ^= 1;
+  for (const download of [
+    () => new Response(wrong, { headers: { 'content-type': 'application/pdf' } }),
+    () => new Response(Buffer.concat([pdf, pdf]), { headers: { 'content-type': 'application/pdf' } }),
+    () => new Response(pdf.subarray(0, -1), { headers: { 'content-type': 'application/pdf' } }),
+    () => new Response(pdf, { headers: { 'content-type': 'image/png' } }),
+    () => new Response(pdf, { headers: { 'content-type': 'application/pdf', 'content-encoding': 'gzip' } }),
+    () => Response.redirect('https://storage.invalid/elsewhere'),
+  ]) {
+    const report = await runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf,
+      fetchImpl: fixtureTransport({ download }) });
+    assert.equal(report.original_pdf_source_authorized, true);
+    assert.equal(report.original_pdf_bytes_verified, false);
+    assert.equal(report.automatic_gate_pass, false);
+  }
+});
 test('evaluator catches changed persisted citations and invalid original viewer authorization', async () => {
   const run = options => runEvaluation({ apiUrl: 'http://localhost:8000', token: 'test-token', manifest, pdf,
     fetchImpl: fixtureTransport(options) });
