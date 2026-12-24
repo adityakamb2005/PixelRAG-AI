@@ -187,7 +187,8 @@ def test_hosted_model_match_is_off_by_default_and_rejects_a_misspelled_flag(monk
         Settings.from_env()
 
 
-@pytest.mark.parametrize("decision", ["pass", "contradicted", "unclear", "partial", "foreign", "missing_page", "answers_other_question"])
+@pytest.mark.parametrize("decision", ["pass", "line_break", "changed_boundary", "contradicted", "unclear",
+                                      "partial", "foreign", "missing_page", "answers_other_question"])
 def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup_engine, decision):
     engine, request, settings = answer_fixture(setup_engine)
     built = engine.build(setup_engine[-1])
@@ -210,6 +211,10 @@ def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup
         claims[1]["verdict"] = decision
     if decision == "partial":
         claims.pop()
+    if decision == "changed_boundary":
+        claims[0]["quote"] = "The first diagram has one la bel."
+    if decision == "line_break":
+        claims[0]["quote"] = "The first diagram\n has one label."
     if decision == "missing_page":
         claims[1]["observations"][0]["citation_id"] = first
     review = {"answers_question": decision != "answers_other_question", "claims": claims}
@@ -222,13 +227,13 @@ def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup
                                                      "message": {"content": json.dumps(value)}}]})
 
     vlm = HostedVLM(replace(settings, vlm_verify_claims=True), engine, httpx.MockTransport(provider))
-    if decision in ("partial", "foreign"):
+    if decision in ("partial", "foreign", "changed_boundary"):
         with pytest.raises(EngineError) as error:
             vlm.answer(request)
         assert error.value.code == "invalid_vlm_response"
     else:
         answer = vlm.answer(request)
-        if decision == "pass":
+        if decision in ("pass", "line_break"):
             assert [str(citation) for citation in answer.citation_ids] == cited
             assert answer.content == draft["content"]
         else:

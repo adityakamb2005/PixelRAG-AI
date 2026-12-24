@@ -129,7 +129,8 @@ before revisiting model, prompt or evidence selection.
 The optional `VLM_VERIFY_CLAIMS=true` mode sends a grounded draft and only its
 cited images to a second completion. The reviewer must quote the complete draft
 in order and extract visible supporting observations for each segment. The adapter
-checks quoted coverage, source IDs and citation coverage. It abstains when the
+checks quoted coverage, preserving word boundaries while allowing line wrapping,
+and verifies source IDs and citation coverage. It abstains when the
 review finds a contradiction, uncertainty, missing cited support or an unanswered
 question. The same configured deadline covers both requests.
 

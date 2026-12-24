@@ -243,8 +243,10 @@ class HostedVLM:
             {"role": "user", "content": review_content},
         ]}
         review = ClaimReview.model_validate(await self._complete(review_payload, deadline=deadline))
-        excerpts = "".join("".join(claim.quote.split()) for claim in review.claims)
-        if any(not claim.quote.strip() for claim in review.claims) or excerpts != "".join(answer.content.split()):
+        excerpts = [claim.quote.split() for claim in review.claims]
+        if any(not excerpt for excerpt in excerpts) or [
+            token for excerpt in excerpts for token in excerpt
+        ] != answer.content.split():
             raise ValueError("claim review does not cover the answer")
         reviewed_sources = set()
         for claim in review.claims:
