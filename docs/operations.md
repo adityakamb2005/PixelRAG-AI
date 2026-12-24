@@ -35,8 +35,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Queue snapshot unavailable.' }
 ```
 
 The query takes one snapshot inside a read-only transaction, limits lock waits
-to 500 ms and query time to 5 s, and emits one aggregate row. It fails if row
-security would filter the operator's results. After migration 0003, the operator
+to 500 ms and query time to 5 s, and emits one aggregate row. It measures ages
+and lease eligibility against one clock reading after acquiring the row snapshot.
+It fails if row security would filter the operator's results. After migration 0003, the operator
 needs schema usage and unfiltered SELECT on the required columns of
 `public.processing_jobs`, `public.documents` and `pixelrag_private.account_write_gates`.
 Keep the connection server-side.

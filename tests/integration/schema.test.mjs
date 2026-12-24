@@ -117,6 +117,27 @@ test('operator queue snapshot excludes frozen ingest and refuses RLS-filtered re
   }
 });
 
+test('operator queue clock includes rows visible after the transaction opened', async () => {
+  const sql = await readFile(new URL('../../scripts/queue-health.sql', import.meta.url), 'utf8');
+  // Keep the SELECT under the earlier transaction clock to reproduce a row
+  // with an update timestamp between transaction start and the SELECT snapshot.
+  const query = sql.replace(/^begin read only;\r?$/m, '').replace(/^commit;\r?$/m, '');
+  await db.exec('begin');
+  try {
+    await db.query('select pg_sleep(0.1)');
+    const { rows: [{ id }] } = await db.query('select gen_random_uuid() as id');
+    await db.query(`insert into public.documents
+      (id, owner_id, title, filename, byte_size, sha256, storage_path, status, updated_at)
+      values ($1,$2,'Queue clock fixture','clock.pdf',1,$3,$4,'deleting',clock_timestamp())`,
+      [id, a, sha, `${a}/${id}/original.pdf`]);
+    const [snapshot] = (await db.exec(query)).flatMap(result => result.rows);
+    assert.equal(snapshot.deleting_documents, 1);
+    assert.ok(snapshot.oldest_deleting_update_seconds >= 0, 'deletion age must be nonnegative');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+
 test('private Storage inventory counts references, reservations and ambiguous prefixes without exposing keys', async () => {
   const sql = await readFile(new URL('../../scripts/storage-inventory.sql', import.meta.url), 'utf8');
   const snapshot = async () => (await db.exec(sql)).flatMap(result => result.rows);
