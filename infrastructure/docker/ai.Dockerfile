@@ -18,8 +18,10 @@ CMD ["/app/.venv/bin/uvicorn", "pixelrag_ai.main:app", "--host", "0.0.0.0", "--p
 FROM service AS gpu-cu130-candidate
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY services/ai/candidates/cu130-py312.lock services/ai/requirements-build.lock /app/
-RUN uv pip install --python /app/.venv/bin/python --require-hashes --only-binary :all: --no-deps --torch-backend cu130 -r /app/cu130-py312.lock
+ARG PIXELRAG_CU130_LOCK=cu130-py312.lock
+COPY services/ai/candidates/cu130-py312.lock services/ai/candidates/cu130-py312-requalification.lock services/ai/requirements-build.lock /app/
+RUN case "$PIXELRAG_CU130_LOCK" in cu130-py312.lock|cu130-py312-requalification.lock) ;; *) exit 2 ;; esac \
+    && uv pip install --python /app/.venv/bin/python --require-hashes --only-binary :all: --no-deps --torch-backend cu130 -r "/app/$PIXELRAG_CU130_LOCK"
 RUN uv pip check --python /app/.venv/bin/python
 RUN uv pip install --python /app/.venv/bin/python --build-constraints /app/requirements-build.lock --require-build-hashes --no-deps 'pixelrag @ git+https://github.com/StarTrail-org/PixelRAG.git@cf91bd4fc6891a3530627a5304a3ca566e3160c2'
 USER app

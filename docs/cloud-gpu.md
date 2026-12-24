@@ -284,12 +284,14 @@ On the authorized host, use an existing, verified embedding snapshot and a
 permitted rendered page in a private directory readable by container UID 10001.
 Set `PIXELRAG_MODEL_HOST_PATH` to the snapshot directory and
 `PIXELRAG_CANDIDATE_PAGE` to the PNG. Run the dependency audit before using the
-image with private data. The December 22 audit reported unresolved advisories
-in this lock, so the build is prepared for compatibility work and adoption is
-pending. See [GPU dependency status](pixelrag-verification.md#december-22-dependency-recheck).
+image with private data. The replacement lock still has an open Pillow finding.
+The image is for isolated compatibility evidence until the audit and native
+release gates pass. See the [GPU dependency status](pixelrag-verification.md#resolution-of-the-replacement-dependency-sets).
 
 ~~~bash
+LOCK=cu130-py312-requalification.lock
 docker build --platform linux/amd64 --target gpu-cu130-candidate \
+  --build-arg "PIXELRAG_CU130_LOCK=$LOCK" \
   -f infrastructure/docker/ai.Dockerfile -t pixelrag-ai:cu130-candidate .
 docker run --rm --gpus device=0 --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --tmpfs /tmp:size=2g,mode=1777 \
@@ -298,13 +300,15 @@ docker run --rm --gpus device=0 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PIXELRAG_CANDIDATE_PAGE,dst=/probe.png,readonly" \
   pixelrag-ai:cu130-candidate timeout --kill-after=10s 600s \
   /app/.venv/bin/python -m pixelrag_ai.gpu_readiness \
-  --candidate-lock /app/cu130-py312.lock \
+  --candidate-lock "/app/$LOCK" \
   --model-path /models/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda \
   --image /probe.png
 ~~~
 
 Retain the private receipt and the host's `nvidia-smi` driver version. Require
 `bf16_kernel_verified=true`, `model_loaded=true` and `image_query_smoke=true`.
+The receipt identifies the exact installed lock by SHA-256. Use
+`LOCK=cu130-py312.lock` only for the earlier compatibility profile.
 The receipt records free/total device memory before model load, peak
 allocated/reserved bytes and synchronized model, image and query durations.
 Application ingestion, source persistence after

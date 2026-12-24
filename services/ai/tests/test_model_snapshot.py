@@ -242,11 +242,17 @@ def test_readiness_rejects_wrong_dependency_before_loading_model(snapshot, monke
     assert caught.value.code == "embedding_dependency_mismatch"
 
 
-def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l4(snapshot, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("filename", "transformers", "profile"), [
+    ("cu130-py312.lock", "5.10.1", "cu130-py312-l4-candidate"),
+    ("cu130-py312-requalification.lock", "5.25.0", "cu130-py312-l4-requalification"),
+])
+def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l4(
+    snapshot, monkeypatch, tmp_path, filename, transformers, profile,
+):
     model, _, _ = snapshot
-    lock = Path(__file__).resolve().parents[1] / "candidates/cu130-py312.lock"
-    versions = gpu_readiness._candidate_versions(lock)
-    assert len(versions) == 65 and versions["torch"] == "2.13.0+cu130"
+    lock = Path(__file__).resolve().parents[1] / "candidates" / filename
+    digest, versions = gpu_readiness._candidate_requirements(lock)
+    assert versions["torch"] == "2.13.0+cu130" and versions["transformers"] == transformers
     metadata = gpu_readiness.importlib.metadata
     monkeypatch.setattr(metadata, "version", versions.__getitem__)
     monkeypatch.setattr(metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda _: json.dumps({
@@ -268,8 +274,8 @@ def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l
     report = gpu_readiness.check(model, candidate_lock=lock)
     assert probes == [False]
     assert kernels == [torch] and report["bf16_kernel_verified"] is True
-    assert report["dependency_lock_sha256"] == gpu_readiness.CANDIDATE_LOCK_SHA256
-    assert report["profile"] == "cu130-py312-l4-candidate" and report["compute_capability"] == [8, 9]
+    assert report["dependency_lock_sha256"] == digest == hashlib.sha256(lock.read_bytes()).hexdigest()
+    assert report["profile"] == profile and report["compute_capability"] == [8, 9]
     assert report["model_loaded"] is report["image_query_smoke"] is False
     assert report["free_before_model_bytes"] == 21_000_000_000
     assert report["total_device_bytes"] == 24_000_000_000
@@ -299,6 +305,11 @@ def test_candidate_readiness_binds_report_to_the_real_lock_and_requires_native_l
     with pytest.raises(EngineError) as caught:
         gpu_readiness.check(model, candidate_lock=lock)
     assert caught.value.code == "gpu_unavailable"
+
+    monkeypatch.setattr(metadata, "version", lambda name: "wrong" if name == "transformers" else versions[name])
+    with pytest.raises(EngineError) as caught:
+        gpu_readiness.check(model, candidate_lock=lock)
+    assert caught.value.code == "embedding_dependency_mismatch"
 
 
 @pytest.mark.parametrize("correct", [True, False])
@@ -336,7 +347,7 @@ def test_candidate_readiness_rejects_modified_lock(tmp_path):
     lock = tmp_path / "candidate.lock"
     lock.write_bytes(b"torch==2.13.0+cu130\n")
     with pytest.raises(EngineError) as caught:
-        gpu_readiness._candidate_versions(lock)
+        gpu_readiness._candidate_requirements(lock)
     assert caught.value.code == "invalid_candidate_lock"
 
 

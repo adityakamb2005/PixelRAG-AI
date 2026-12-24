@@ -18,6 +18,10 @@ from .errors import EngineError
 from .model_snapshot import SnapshotError, model_pin, verify_snapshot
 
 CANDIDATE_LOCK_SHA256 = "a1779cec39123e5dc30f424b9e059095016d1e896d51482ff4ec7b78e2ec512f"
+L4_PROFILES = {
+    CANDIDATE_LOCK_SHA256: "cu130-py312-l4-candidate",
+    "77fd613d20e842f16ddf4874a6dfe28d8eb7fc956c246827bf054388730709b2": "cu130-py312-l4-requalification",
+}
 
 
 def _vectors(value: np.ndarray, count: int) -> None:
@@ -29,13 +33,14 @@ def _vectors(value: np.ndarray, count: int) -> None:
         raise EngineError("invalid_embedding_output", "Embedding smoke validation failed.", 503)
 
 
-def _candidate_versions(lock: Path) -> dict[str, str]:
+def _candidate_requirements(lock: Path) -> tuple[str, dict[str, str]]:
     if lock.is_symlink() or not lock.is_file() or not 0 < lock.stat().st_size <= 1_000_000:
         raise EngineError("invalid_candidate_lock", "Use the reviewed Python 3.12 GPU candidate lock.", 503)
     data = lock.read_bytes()
-    if hashlib.sha256(data).hexdigest() != CANDIDATE_LOCK_SHA256:
+    identity = hashlib.sha256(data).hexdigest()
+    if identity not in L4_PROFILES:
         raise EngineError("invalid_candidate_lock", "Use the reviewed Python 3.12 GPU candidate lock.", 503)
-    return dict(re.findall(r"(?m)^([a-zA-Z0-9_-]+)==([^\s]+)", data.decode("utf-8")))
+    return identity, dict(re.findall(r"(?m)^([a-zA-Z0-9_-]+)==([^\s]+)", data.decode("utf-8")))
 
 
 def _gpu_target(torch, cuda_version: str, *, candidate: bool) -> tuple[int, int]:
@@ -73,11 +78,12 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
         "torch": "2.9.1+cu129", "torchvision": "0.24.1+cu129",
         "transformers": "4.57.1", "faiss-cpu": "1.11.0",
     }
-    candidate = candidate_lock is not None
+    candidate_sha = None
     if candidate_lock is not None:
         if sys.platform != "linux" or platform.machine() != "x86_64" or sys.version_info[:2] != (3, 12):
             raise EngineError("gpu_target_mismatch", "Use Linux x86-64 and Python 3.12 for the L4 candidate.", 503)
-        expected = _candidate_versions(candidate_lock)
+        candidate_sha, expected = _candidate_requirements(candidate_lock)
+    candidate = candidate_sha is not None
     for package, version in expected.items():
         if importlib.metadata.version(package) != version:
             raise EngineError("embedding_dependency_mismatch", "Install the reviewed GPU dependency lock.", 503)
@@ -88,12 +94,12 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
     cuda_version = "13.0" if candidate else "12.9"
     capability = _gpu_target(torch, cuda_version, candidate=candidate)
     result.update(cuda=True, bf16=True, cuda_version=cuda_version, compute_capability=list(capability),
-                  profile="cu130-py312-l4-candidate" if candidate else "cu129-py312",
+                  profile=L4_PROFILES[candidate_sha] if candidate_sha is not None else "cu129-py312",
                   model_loaded=False, image_query_smoke=False)
     if candidate:
         _l4_kernel(torch)
         free, total = torch.cuda.mem_get_info(0)
-        result["dependency_lock_sha256"] = CANDIDATE_LOCK_SHA256
+        result["dependency_lock_sha256"] = candidate_sha
         result.update(device_name=torch.cuda.get_device_name(0), bf16_kernel_verified=True,
                       free_before_model_bytes=free, total_device_bytes=total, timings_seconds={})
         torch.cuda.reset_peak_memory_stats(0)
