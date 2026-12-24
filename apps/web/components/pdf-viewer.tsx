@@ -116,7 +116,7 @@ export function PdfViewer({
   useEffect(() => {
     if (!target?.citationId) return;
     heading.current?.focus();
-  }, [target?.citationId]);
+  }, [target]);
   useEffect(() => {
     let cancelled = false;
     let loadingTask: PDFDocumentLoadingTask | undefined;

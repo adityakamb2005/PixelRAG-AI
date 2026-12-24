@@ -187,6 +187,10 @@ test("mobile panels stay in viewport and citation returns to chat", async ({
   const send = await page.getByRole("button", { name: "Send question" }).boundingBox();
   expect(send?.width).toBeGreaterThanOrEqual(44);
   expect(send?.height).toBeGreaterThanOrEqual(44);
+  await source.first().press("Enter");
+  const viewer = page.getByRole("region", { name: "Source viewer" });
+  await expect(viewer.getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(viewer.getByRole("img", { name: /Original PDF page 3/ })).toBeVisible();
 });
 
 test("citation remains usable at the CSS viewport of a 1440px window at 200% zoom", async ({ page, context }) => {
