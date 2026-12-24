@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from pixelrag_ai.config import Settings
 from pixelrag_ai.errors import EngineError
 from pixelrag_ai.main import create_app
-from pixelrag_ai.models import AnswerRequest, RetrieveRequest, StorageRef
+from pixelrag_ai.models import AnswerRequest, HistoryMessage, RetrieveRequest, StorageRef
 from pixelrag_ai.vlm import (HostedVLM, SYSTEM_PROMPT, SYSTEM_PROMPT_HISTORY, SYSTEM_PROMPT_SHA256,
                             SYSTEM_PROMPT_V1, SYSTEM_PROMPT_V2, SYSTEM_PROMPT_VERSION)
 from test_engine import OWNER, setup_engine
@@ -187,15 +187,20 @@ def test_hosted_model_match_is_off_by_default_and_rejects_a_misspelled_flag(monk
         Settings.from_env()
 
 
-@pytest.mark.parametrize("decision", ["pass", "line_break", "changed_boundary", "contradicted", "unclear",
+@pytest.mark.parametrize("decision", ["pass", "follow_up", "line_break", "changed_boundary", "contradicted", "unclear",
                                       "partial", "foreign", "missing_page", "answers_other_question"])
 def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup_engine, decision):
     engine, request, settings = answer_fixture(setup_engine)
     built = engine.build(setup_engine[-1])
     hits = engine.retrieve(RetrieveRequest(owner_id=OWNER, indexes=[built.index], query="fixture", top_k=2)).hits
     request = request.model_copy(update={"sources": hits})
+    if decision == "follow_up":
+        request = request.model_copy(update={"question": "How is the next one different?", "history": [
+            HistoryMessage(role="user", content="Compare the two labels in the diagram."),
+            HistoryMessage(role="assistant", content="The first label is at the top."),
+        ]})
     first, second = (str(hit.id) for hit in hits)
-    cited = [first] if decision == "foreign" else [first, second]
+    cited = [first] if decision in ("foreign", "follow_up") else [first, second]
     draft = {
         "content": "The first diagram has one label. The next diagram shows a different label.",
         "answer_status": "grounded",
@@ -215,7 +220,7 @@ def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup
         claims[0]["quote"] = "The first diagram has one la bel."
     if decision == "line_break":
         claims[0]["quote"] = "The first diagram\n has one label."
-    if decision == "missing_page":
+    if decision in ("missing_page", "follow_up"):
         claims[1]["observations"][0]["citation_id"] = first
     review = {"answers_question": decision != "answers_other_question", "claims": claims}
     payloads = []
@@ -233,13 +238,23 @@ def test_opt_in_claim_review_checks_coverage_and_cited_visual_observations(setup
         assert error.value.code == "invalid_vlm_response"
     else:
         answer = vlm.answer(request)
-        if decision in ("pass", "line_break"):
+        if decision in ("pass", "line_break", "follow_up"):
             assert [str(citation) for citation in answer.citation_ids] == cited
             assert answer.content == draft["content"]
         else:
             assert answer.answer_status == "insufficient_evidence" and answer.citation_ids == []
     assert len(payloads) == 2 and len(payloads[1]["messages"]) == 2
-    assert payloads[1]["messages"][1]["content"][2:] == payloads[0]["messages"][-1]["content"][1:1 + len(cited) * 2]
+    reviewed = payloads[1]["messages"][1]["content"]
+    first_source = 2
+    if decision == "follow_up":
+        policy = payloads[1]["messages"][0]["content"]
+        assert "only to resolve references" in policy and "never evidence for a claim" in policy
+        assert reviewed[2]["type"] == "text"
+        prefix, history = reviewed[2]["text"].split("\n", 1)
+        assert prefix == "Prior conversation (context only):"
+        assert json.loads(history) == payloads[0]["messages"][1:-1]
+        first_source = 3
+    assert reviewed[first_source:] == payloads[0]["messages"][-1]["content"][1:1 + len(cited) * 2]
 
 
 def test_opt_in_claim_review_shares_deadline_and_skips_initial_abstention(setup_engine, monkeypatch):

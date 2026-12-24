@@ -127,7 +127,9 @@ before revisiting model, prompt or evidence selection.
 ## Staged claim review experiment
 
 The optional `VLM_VERIFY_CLAIMS=true` mode sends a grounded draft and only its
-cited images to a second completion. The reviewer must quote the complete draft
+cited images to a second completion. The same bounded conversation history is
+available to resolve follow-up references. Support must come from the cited
+images. The reviewer must quote the complete draft
 in order and extract visible supporting observations for each segment. The adapter
 checks quoted coverage, preserving word boundaries while allowing line wrapping,
 and verifies source IDs and citation coverage. It abstains when the
