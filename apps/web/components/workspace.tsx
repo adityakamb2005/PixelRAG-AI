@@ -1,5 +1,6 @@
 ﻿"use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import {
   ArrowUpRight,
@@ -49,6 +50,10 @@ import { PaneSeparator, useWorkspaceWidths } from "@/components/workspace-resize
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useDesktopWorkspace } from "@/lib/use-desktop-workspace";
 type Pane = "chat" | "sources";
+const skipLinks: ReadonlyArray<{ pane: Pane; label: string }> = [
+  { pane: "chat", label: "Skip to conversation" },
+  { pane: "sources", label: "Skip to sources" },
+];
 type Edit = {
   kind: "document" | "conversation";
   mode: "rename" | "delete";
@@ -786,12 +791,21 @@ export function Workspace({
   return (
     <Sheet open={libraryOpen && !desktop} onOpenChange={setLibraryOpen}>
     <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
-      <a
-        href="#chat"
-        className="sr-only z-50 focus:not-sr-only focus:absolute focus:bg-card focus:p-3"
-      >
-        Skip to conversation
-      </a>
+      {skipLinks.map(({ pane: destination, label }) => (
+        <a
+          key={destination}
+          href={`#${destination}`}
+          className="sr-only z-50 focus:not-sr-only focus:absolute focus:bg-card focus:p-3"
+          onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            if (!desktop && pane !== destination) flushSync(() => setPane(destination));
+            document.getElementById(destination)?.focus();
+          }}
+        >
+          {label}
+        </a>
+      ))}
       <header className="flex h-16 shrink-0 items-center justify-between border-b bg-card px-5">
         <Brand compact />
         <div className="hidden items-center gap-2 text-xs text-muted-foreground md:flex">
@@ -909,6 +923,7 @@ export function Workspace({
         <section
           id="chat"
           aria-label="AI conversation"
+          tabIndex={-1}
           className={cn(
             "workspace-pane min-h-0 min-w-0 flex-col bg-background",
             pane === "chat" ? "flex" : "pane-hidden",
@@ -1010,6 +1025,7 @@ export function Workspace({
         <section
           id="sources"
           aria-label="Source viewer"
+          tabIndex={-1}
           className={cn(
             "workspace-pane min-h-0 min-w-0 flex-col border-l bg-muted/70",
             pane === "sources" ? "flex" : "pane-hidden",

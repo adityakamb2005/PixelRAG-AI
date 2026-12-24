@@ -48,6 +48,29 @@ function contrastRatio(foreground, background) {
   const second = luminance(background);
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
+for (const width of [390, 1440]) {
+  test(`workspace skip links reach both panel landmarks at ${width}px`, async ({ page, context }) => {
+    await authenticate(context);
+    await page.setViewportSize({ width, height: 860 });
+    await page.goto("/");
+    const conversation = page.getByRole("region", { name: "AI conversation" });
+    const viewer = page.getByRole("region", { name: "Source viewer" });
+    const chatLink = page.getByRole("link", { name: "Skip to conversation" });
+    const sourcesLink = page.getByRole("link", { name: "Skip to sources" });
+    await expect(conversation).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(chatLink).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(sourcesLink).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(viewer).toBeFocused();
+    await chatLink.focus();
+    await page.keyboard.press("Enter");
+    await expect(conversation).toBeFocused();
+    await expect(page).toHaveURL(/\/$/);
+  });
+}
+
 test("desktop three panes, keyboard question, cited original page and signed refresh", async ({
   page,
   context,
