@@ -60,8 +60,9 @@ owner's document, job, original, rendered images, conversation and saved message
 It creates resources only in the owner's account.
 Reports go to ignored .local/evaluation/results and contain private answer content;
 they omit access tokens and signed URLs. Clean up test resources after review.
-Indexing polling defaults to two hours to cover the supported one-hour build window
-plus queue time. PIXELRAG_EVAL_TIMEOUT_SECONDS may adjust it up to 24 hours.
+Indexing polling defaults to two hours after the upload is accepted to cover
+the supported one-hour build window plus queue time. The deadline also bounds
+in-flight status requests. PIXELRAG_EVAL_TIMEOUT_SECONDS may adjust it up to 24 hours.
 
 The public contract exposes cited sources, not every retrieval rank. This runner
 therefore reports a cited relevant-page gate and cannot claim Recall@5 or MRR@5.

@@ -119,11 +119,11 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 86_400_000) throw new Error('Evaluation timeout must be positive and at most 24 hours.');
   if (pdf.length > 52428800 || pdf.subarray(0, 5).toString() !== '%PDF-' || createHash('sha256').update(pdf).digest('hex') !== manifest.sha256)
     throw new Error('PDF size, signature or hash does not match the manifest.');
-  const fetchApi = (route, { method = 'GET', body, key, accessToken = token } = {}) => {
+  const fetchApi = (route, { method = 'GET', body, key, accessToken = token, signal = AbortSignal.timeout(120000) } = {}) => {
     const headers = { Authorization: `Bearer ${accessToken}` };
     if (key) headers['Idempotency-Key'] = key;
     if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
-    return fetchImpl(new URL(route, base), { method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(120000), redirect: 'error' });
+    return fetchImpl(new URL(route, base), { method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal, redirect: 'error' });
   };
   const request = async (route, options) => {
     const response = await fetchApi(route, options);
@@ -151,11 +151,23 @@ export async function runEvaluation({ apiUrl, token, secondUserToken, manifest, 
     throw new Error('Upload did not return a queued document and its durable ingestion job.');
   const documentRoute = `/v1/documents/${document.id}`;
   const observedDocumentStatuses = new Set([document.status]);
+  const indexingDeadline = performance.now() + timeoutMs;
+  const indexingTimeout = () => new Error('Timed out waiting for real visual indexing.');
   for (let attempt = 0; document.status !== 'ready'; attempt++) {
     if (['failed', 'deleting'].includes(document.status)) throw new Error(`Document ended in ${document.status}.`);
-    if (attempt >= maxPolls || Date.now() - started >= timeoutMs) throw new Error('Timed out waiting for real visual indexing.');
-    await pause(pollMs);
-    document = await request(documentRoute);
+    const remaining = indexingDeadline - performance.now();
+    if (attempt >= maxPolls || remaining <= 0) throw indexingTimeout();
+    await pause(Math.min(pollMs, remaining));
+    const requestBudget = indexingDeadline - performance.now();
+    if (requestBudget <= 0) throw indexingTimeout();
+    const signal = AbortSignal.timeout(Math.ceil(Math.min(requestBudget, 120000)));
+    try {
+      document = await request(documentRoute, { signal });
+    } catch (error) {
+      if (signal.aborted && requestBudget <= 120000) throw indexingTimeout();
+      throw error;
+    }
+    if (performance.now() >= indexingDeadline) throw indexingTimeout();
     if (document?.id !== uploaded.document.id) throw new Error('Document identity changed while polling.');
     observedDocumentStatuses.add(document.status);
   }

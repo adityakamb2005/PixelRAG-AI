@@ -199,6 +199,25 @@ test('a ready document must have the original completed durable ingestion job', 
   }
 });
 
+test('the indexing deadline aborts a stalled status request', async () => {
+  const fixture = fixtureTransport();
+  let pollingAborted = false;
+  const fetchImpl = (url, options) => {
+    if (url.pathname !== documentRoute) return fixture(url, options);
+    return new Promise((resolve, reject) => {
+      const watchdog = setTimeout(() => reject(new Error('Status request exceeded the test deadline')), 1500);
+      options.signal.addEventListener('abort', () => {
+        clearTimeout(watchdog);
+        pollingAborted = true;
+        reject(options.signal.reason);
+      }, { once: true });
+    });
+  };
+  await assert.rejects(runEvaluation({ apiUrl: 'http://localhost:8000', ...auth, manifest, pdf,
+    fetchImpl, pollMs: 0, timeoutMs: 150 }), /Timed out waiting for real visual indexing/);
+  assert.equal(pollingAborted, true);
+});
+
 test('a matching page number with a noncanonical page ID fails before requesting answers', async () => {
   await assert.rejects(run(fixtureTransport({ mapPages: pages => [{ ...pages[0], id: citationId }] })),
     /canonical page mapping/);
