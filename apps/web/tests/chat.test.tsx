@@ -105,6 +105,35 @@ it("does not report explicitly loaded history as a newly arrived answer", async 
   expect(history.scrollTop).toBe(100);
   expect(screen.queryByRole("button", { name: "Show new messages" })).not.toBeInTheDocument();
 });
+
+it("keeps the newest citation available while paging through older turns and merges the persisted copy once", async () => {
+  const { methods, api } = fixture();
+  const onCitation = vi.fn();
+  const citation = { id: "citation", document_id: "doc", page_id: "page-id", page_number: 7, rank: 1, index_version: "version" };
+  const question = message("user", { content: "Newest question" });
+  const answer = message("assistant", { content: "Newest answer", citations: [citation] });
+  methods.messages
+    .mockResolvedValueOnce({ items: [message("user", { id: "first", content: "First question" })], next_cursor: "middle" })
+    .mockResolvedValueOnce({ items: [message("assistant", { id: "middle", content: "Middle answer" })], next_cursor: "latest" })
+    .mockResolvedValueOnce({ items: [question, answer], next_cursor: null });
+  methods.ask.mockResolvedValue({ user_message: question, assistant_message: answer });
+  render(<ChatPanel api={api} conversation={conversation} documents={[]} onCitation={onCitation} onUnauthorized={vi.fn()} />);
+  await screen.findByText("First question");
+  await userEvent.type(screen.getByLabelText("Ask about your documents"), "Newest question");
+  await userEvent.click(screen.getByRole("button", { name: "Send question" }));
+  await screen.findByText("Newest answer");
+  await userEvent.click(screen.getByRole("button", { name: "Load more messages" }));
+  const middle = await screen.findByText("Middle answer");
+  const newest = screen.getByText("Newest answer");
+  expect(middle.compareDocumentPosition(newest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const source = () => screen.getByRole("button", { name: "Open source document, page 7" });
+  await userEvent.click(source());
+  await userEvent.click(screen.getByRole("button", { name: "Load more messages" }));
+  expect(screen.getAllByText("Newest answer")).toHaveLength(1);
+  await userEvent.click(source());
+  expect(onCitation.mock.calls).toEqual([[citation], [citation]]);
+});
+
 it("navigates to the actual cited page ID and 1-based page number", async () => {
   const { methods, api } = fixture();
   const onCitation = vi.fn();

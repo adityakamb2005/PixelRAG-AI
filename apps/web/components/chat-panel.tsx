@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import {
   ArrowUp,
@@ -34,7 +34,14 @@ export function ChatPanel({
   onCitation: (citation: Citation) => void;
   onUnauthorized: () => void;
 }) {
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [history, setHistory] = useState<Message[]>([]);
+  const [unpagedMessages, setUnpagedMessages] = useState<Message[]>([]);
+  const messages = useMemo(() => {
+    // The API paginates oldest first. A newly sent turn may be beyond the
+    // current cursor, so keep it after loaded history until a page includes it.
+    const loaded = new Set(history.map((item) => item.id));
+    return [...history, ...unpagedMessages.filter((item) => !loaded.has(item.id))];
+  }, [history, unpagedMessages]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [historyReady, setHistoryReady] = useState(false);
@@ -63,6 +70,13 @@ export function ChatPanel({
     if (arrived && !historyOnly && !shouldFollow.current) setNewMessages(true);
     for (const item of items) observedMessages.current.set(item.id, item.status);
   }, []);
+  const reconcileUnpaged = useCallback((items: Message[]) => {
+    const loaded = new Set(items.map((item) => item.id));
+    setUnpagedMessages((previous) => {
+      const remaining = previous.filter((item) => !loaded.has(item.id));
+      return remaining.length === previous.length ? previous : remaining;
+    });
+  }, []);
   const refresh = useCallback(async (shouldApply: () => boolean = () => true) => {
     const version = ++historyVersion.current;
     const items: Message[] = [];
@@ -76,11 +90,12 @@ export function ChatPanel({
     }
     if (alive.current && version === historyVersion.current && shouldApply()) {
       observeMessages(items);
-      setMessages(items);
+      setHistory(items);
+      reconcileUnpaged(items);
       setCursor(next);
       setHistoryReady(true);
     }
-  }, [api, conversation.id, observeMessages]);
+  }, [api, conversation.id, observeMessages, reconcileUnpaged]);
   useEffect(() => {
     alive.current = true;
     refresh()
@@ -129,21 +144,9 @@ export function ChatPanel({
       const result = await api.ask(conversation.id, content, key);
       if (!alive.current) return;
       observeMessages([result.user_message, result.assistant_message]);
-      setMessages((items) => {
-        const ids = new Set([
-          result.user_message.id,
-          result.assistant_message.id,
-        ]);
-        return [
-          ...items.filter((item) => !ids.has(item.id)),
-          result.user_message,
-          result.assistant_message,
-        ].sort(
-          (a, b) =>
-            a.created_at.localeCompare(b.created_at) ||
-            a.id.localeCompare(b.id),
-        );
-      });
+      const turn = [result.user_message, result.assistant_message];
+      const ids = new Set(turn.map((item) => item.id));
+      setUnpagedMessages((items) => [...items.filter((item) => !ids.has(item.id)), ...turn]);
       if (result.assistant_message.status === "failed") {
         setAttempt({ content, key, uncertain: false });
         setError(
@@ -189,12 +192,11 @@ export function ChatPanel({
       if (alive.current && version === historyVersion.current) {
         loadedPages.current++;
         observeMessages(result.items, true);
-        setMessages((items) => [
-          ...items,
-          ...result.items.filter(
-            (item) => !items.some((old) => old.id === item.id),
-          ),
-        ]);
+        setHistory((items) => {
+          const loaded = new Set(items.map((item) => item.id));
+          return [...items, ...result.items.filter((item) => !loaded.has(item.id))];
+        });
+        reconcileUnpaged(result.items);
         setCursor(result.next_cursor);
       }
     } catch (err) {
