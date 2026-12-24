@@ -36,6 +36,7 @@ def worker_output():
     ("job_failed", logging.WARNING, "verifying_pages", "PROCESSING_FAILED"),
     ("job_lease_lost", logging.WARNING, "building", None),
     ("maintenance_failed", logging.WARNING, "expire_requests", "MAINTENANCE_FAILED"),
+    ("worker_database_retry", logging.WARNING, "runtime", "WORKER_DATABASE_RETRY"),
     ("worker_failed", logging.ERROR, "runtime", "WORKER_FAILED"),
 ])
 def test_known_events_emit_safe_metadata(worker_output, event, level, stage, code):

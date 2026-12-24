@@ -552,8 +552,27 @@ async def run() -> None:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
             queue = Queue(pool, settings)
             worker = Worker(queue, AI(settings, client), Storage(settings, client))
+            retry_delay = 2
             while True:
-                if not await worker.tick():
+                started = time.monotonic()
+                try:
+                    processed = await worker.tick()
+                except (
+                    ConnectionError, TimeoutError, asyncpg.ConnectionDoesNotExistError,
+                    asyncpg.ConnectionFailureError, asyncpg.AdminShutdownError,
+                    asyncpg.CrashShutdownError, asyncpg.CannotConnectNowError,
+                ):
+                    # Resume with a new claim. An interrupted job remains fenced
+                    # by PostgreSQL and can be reclaimed after its lease expires.
+                    log.warning("worker_database_retry", extra={
+                        "stage": "runtime", "safe_code": "WORKER_DATABASE_RETRY",
+                        "duration_seconds": round(time.monotonic() - started, 6),
+                    })
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(30, retry_delay * 2)
+                    continue
+                retry_delay = 2
+                if not processed:
                     await asyncio.sleep(2)
     finally:
         # asyncpg terminates remaining connections if close() is cancelled.

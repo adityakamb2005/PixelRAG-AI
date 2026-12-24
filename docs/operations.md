@@ -142,6 +142,10 @@ The worker emits allowlisted job, lease, maintenance and fatal events as JSON, w
 canonical job IDs, stage, safe code and finite duration when available. Its logger
 does not enable root/HTTPX INFO output or render arbitrary message arguments and
 tracebacks. `WORKER_FAILED` plus exit 1 indicates an unexpected failure.
+Alert on repeated `WORKER_DATABASE_RETRY` events. The running worker retries
+transient database connection failures with a delay capped at 30 seconds and
+resumes normal claiming when the database is reachable. Any interrupted job
+remains subject to its persisted lease and fencing token.
 A handled SIGTERM on a supported event loop exits 0 after cancellation and cleanup.
 Ctrl-C or other unhandled cancellation exits 130. Check actual signal delivery and
 lease reclaim on the target container. Alert on repeated maintenance failures even while jobs

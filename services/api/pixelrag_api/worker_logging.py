@@ -14,6 +14,7 @@ _EVENTS = {
     "job_lease_lost": (_JOB_STAGES, None),
     "job_failed": (_JOB_STAGES, "PROCESSING_FAILED"),
     "maintenance_failed": (_MAINTENANCE_STAGES, "MAINTENANCE_FAILED"),
+    "worker_database_retry": ({"runtime"}, "WORKER_DATABASE_RETRY"),
     "worker_failed": ({"runtime"}, "WORKER_FAILED"),
 }
 _LEVELS = {logging.DEBUG: "DEBUG", logging.INFO: "INFO", logging.WARNING: "WARNING",

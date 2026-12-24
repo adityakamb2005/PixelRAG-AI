@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import asyncpg
 import pytest
 
 from pixelrag_api.worker import Queue, Worker
@@ -101,7 +102,8 @@ async def test_claim_failure_is_not_misreported_as_maintenance_success():
     worker.process.assert_not_awaited()
 
 
-async def test_worker_shutdown_cancellation_still_closes_pool_and_http_client(settings, monkeypatch):
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, RuntimeError])
+async def test_worker_tick_exit_still_closes_pool_and_http_client(settings, monkeypatch, failure):
     pool = SimpleNamespace(close=AsyncMock())
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=object())
@@ -109,9 +111,33 @@ async def test_worker_shutdown_cancellation_still_closes_pool_and_http_client(se
     monkeypatch.setattr(worker_module, "Settings", lambda: settings)
     monkeypatch.setattr(worker_module.asyncpg, "create_pool", AsyncMock(return_value=pool))
     monkeypatch.setattr(worker_module.httpx, "AsyncClient", lambda **kwargs: client)
-    monkeypatch.setattr(worker_module.Worker, "tick", AsyncMock(side_effect=asyncio.CancelledError()))
-    with pytest.raises(asyncio.CancelledError):
+    monkeypatch.setattr(worker_module.Worker, "tick", AsyncMock(side_effect=failure()))
+    with pytest.raises(failure):
         await worker_module.run()
+    pool.close.assert_awaited_once_with()
+    client.__aexit__.assert_awaited_once()
+
+
+async def test_worker_retries_transient_database_failures_and_resets_backoff(settings, monkeypatch, caplog):
+    pool = SimpleNamespace(close=AsyncMock())
+    client = MagicMock()
+    sleep = AsyncMock()
+    unavailable = asyncpg.AdminShutdownError("PRIVATE transport detail")
+    tick = AsyncMock(side_effect=[unavailable, ConnectionResetError(), TimeoutError(),
+                                  unavailable, unavailable, True, unavailable, False, asyncio.CancelledError()])
+    monkeypatch.setattr(worker_module, "Settings", lambda: settings)
+    monkeypatch.setattr(worker_module.asyncpg, "create_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(worker_module.httpx, "AsyncClient", lambda **kwargs: client)
+    monkeypatch.setattr(worker_module.Worker, "tick", tick)
+    monkeypatch.setattr(worker_module.asyncio, "sleep", sleep)
+
+    with caplog.at_level(logging.WARNING, logger="pixelrag_worker"), pytest.raises(asyncio.CancelledError):
+        await worker_module.run()
+
+    assert tick.await_count == 9
+    assert [call.args for call in sleep.await_args_list] == [(2,), (4,), (8,), (16,), (30,), (2,), (2,)]
+    assert [record.safe_code for record in caplog.records] == ["WORKER_DATABASE_RETRY"] * 6
+    assert "PRIVATE" not in caplog.text
     pool.close.assert_awaited_once_with()
     client.__aexit__.assert_awaited_once()
 
