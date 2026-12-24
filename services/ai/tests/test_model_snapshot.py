@@ -13,7 +13,7 @@ import pytest
 
 from pixelrag_ai import gpu_readiness, model_snapshot
 from pixelrag_ai.config import Settings, UPSTREAM_REVISION
-from pixelrag_ai.embedding import OfficialPixelRAGEmbedder
+from pixelrag_ai.embedding import OfficialPixelRAGEmbedder, read_embedding_image
 from pixelrag_ai.errors import EngineError
 
 
@@ -338,3 +338,44 @@ def test_candidate_readiness_rejects_modified_lock(tmp_path):
     with pytest.raises(EngineError) as caught:
         gpu_readiness._candidate_versions(lock)
     assert caught.value.code == "invalid_candidate_lock"
+
+
+@pytest.mark.parametrize("fmt,mode", [("PNG", "RGB"), ("JPEG", "CMYK")])
+def test_embedding_raster_preserves_supported_image_inputs(tmp_path, fmt, mode):
+    from PIL import Image
+
+    image = tmp_path / "image"
+    with Image.new(mode, (3, 2)) as source:
+        source.save(image, format=fmt)
+    with read_embedding_image(image, 6) as decoded:
+        assert decoded.mode == "RGB" and decoded.size == (3, 2)
+    with pytest.raises(EngineError, match="bounded") as caught:
+        read_embedding_image(image, 5)
+    assert caught.value.code == "invalid_embedding_image"
+
+
+@pytest.mark.parametrize("case", ["tiff", "integer_png", "animated_png", "invalid_bytes"])
+def test_invalid_embedding_raster_rejected_before_gpu_readiness(tmp_path, monkeypatch, case):
+    from PIL import Image
+
+    image = tmp_path / "image.png"
+    if case == "invalid_bytes":
+        image.write_bytes(b"not a raster")
+    elif case == "animated_png":
+        with Image.new("RGB", (3, 2)) as first, Image.new("RGB", (3, 2), "white") as second:
+            first.save(image, save_all=True, append_images=[second])
+    else:
+        mode, fmt = ("RGB", "TIFF") if case == "tiff" else ("I;16", "PNG")
+        with Image.new(mode, (3, 2)) as source:
+            source.save(image, format=fmt)
+    with pytest.raises(EngineError) as caught:
+        read_embedding_image(image, 6)
+    assert caught.value.code == "invalid_embedding_image"
+
+    def unexpected_load(*_):
+        pytest.fail("An invalid image must fail before model or GPU work")
+
+    monkeypatch.setattr(gpu_readiness, "verify_snapshot", unexpected_load)
+    with pytest.raises(EngineError) as caught:
+        gpu_readiness.check(tmp_path / "model", image=image)
+    assert caught.value.code == "invalid_smoke_image"

@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from .config import Settings, UPSTREAM_REVISION
-from .embedding import OfficialPixelRAGEmbedder
+from .embedding import OfficialPixelRAGEmbedder, read_embedding_image
 from .errors import EngineError
 from .model_snapshot import SnapshotError, model_pin, verify_snapshot
 
@@ -60,6 +60,14 @@ def _l4_kernel(torch) -> None:
 
 def check(model_path: Path, *, load_model: bool = False, image: Path | None = None,
           candidate_lock: Path | None = None) -> dict:
+    if image is not None:
+        try:
+            if image.is_symlink() or not image.is_file() or not 0 < image.stat().st_size <= 52_428_800:
+                raise ValueError("image outside byte limit")
+            with read_embedding_image(image, 25_000_000):
+                pass
+        except (ValueError, OSError, EngineError) as exc:
+            raise EngineError("invalid_smoke_image", "Use a bounded local PNG or JPEG page image.", 503) from exc
     result = verify_snapshot(model_path)
     expected = {
         "torch": "2.9.1+cu129", "torchvision": "0.24.1+cu129",
@@ -99,12 +107,6 @@ def check(model_path: Path, *, load_model: bool = False, image: Path | None = No
             result["timings_seconds"]["model_load"] = round(time.perf_counter() - started, 6)
         result["model_loaded"] = True
         if image is not None:
-            if image.is_symlink() or not image.is_file() or image.stat().st_size > 52_428_800:
-                raise EngineError("invalid_smoke_image", "Use a bounded local page image.", 503)
-            from PIL import Image
-            with Image.open(image) as opened:
-                if opened.width * opened.height > 25_000_000:
-                    raise EngineError("invalid_smoke_image", "Use a bounded local page image.", 503)
             started = time.perf_counter()
             images = embedder.images([image.resolve()])
             if candidate:

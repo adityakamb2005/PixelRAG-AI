@@ -12,6 +12,19 @@ from .errors import EngineError
 from . import model_snapshot
 
 
+def read_embedding_image(path: Path, max_pixels: int) -> Image.Image:
+    """Decode only bounded, single-frame PNG/JPEG into the model's RGB input."""
+    try:
+        with Image.open(path, formats=("PNG", "JPEG")) as opened:
+            if (opened.format not in {"PNG", "JPEG"} or opened.width * opened.height > max_pixels
+                    or getattr(opened, "n_frames", 1) != 1
+                    or opened.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "CMYK"}):
+                raise ValueError("unsupported raster")
+            return opened.convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise EngineError("invalid_embedding_image", "Embedding requires a bounded RGB-compatible PNG or JPEG.", 422) from exc
+
+
 class Embedder(Protocol):
     def images(self, paths: list[Path]) -> np.ndarray: ...
     def query(self, text: str) -> np.ndarray: ...
@@ -62,8 +75,8 @@ class OfficialPixelRAGEmbedder:
             embed.set_instruction(DOCUMENT_INSTRUCTION)
             vectors = []
             for path in paths:
-                with Image.open(path) as opened:
-                    image = embed._clamp_width_pil(opened.convert("RGB"))
+                with read_embedding_image(path, self.settings.max_page_pixels) as opened:
+                    image = embed._clamp_width_pil(opened)
                     vectors.extend(embed._embed_direct_gpu(engine, "", [image]))
             return np.asarray(vectors, dtype=np.float32)
 

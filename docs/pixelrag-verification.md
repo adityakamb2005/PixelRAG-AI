@@ -442,6 +442,11 @@ artifact provenance separate from the production locks and the frozen
 benchmark. Stable release qualification still requires published Pillow
 wheels, an audit of the exact selected locks and the native GPU checks.
 
+The embedding adapter limits Pillow to bounded, single-frame PNG or JPEG
+with standard RGB-compatible modes. The PDF renderer supplies RGB PNG.
+The compatibility probe rejects invalid images before model initialization.
+These controls restrict decoder exposure. The Pillow advisory remains open.
+
 The verified nightly wheels installed with hash enforcement and decoded a
 native PNG pixel round-trip on Linux x86-64 CPython 3.12.16 and 3.13.16.
 Windows CPython 3.12 passed all 118 generation import tests with both
