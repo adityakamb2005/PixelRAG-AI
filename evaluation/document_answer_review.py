@@ -27,12 +27,16 @@ def summarize(answers_raw: bytes, reference_raw: bytes, review: dict, *, ranking
             and review["answer_sha256"] == sha(answers_raw)
             and review["reference_sha256"] == sha(reference_raw)
             and review["reviewer_kind"] in ("assistant", "independent_human")
-            and answers["completed"] is True and answers["mode"] in ("retrieved", "oracle", "contract_retry", "candidate_4b")
+            and answers["completed"] is True
+            and answers["mode"] in ("retrieved", "oracle", "contract_retry", "candidate_4b", "held_out_2b")
             and isinstance(review["cases"], dict), "review_provenance_mismatch")
     rows = answers["answers"]
     ids = [row["id"] for row in rows]
     require(len(ids) == len(set(ids)) and review["cases"].keys() == set(ids) and set(ids) <= set(refs),
             "review_case_coverage_mismatch")
+    if answers["mode"] == "held_out_2b":
+        require(bool(ids) and set(ids) == {case for case, ref in refs.items() if ref["split"] == "held_out"},
+                "review_held_out_case_coverage_mismatch")
     retrieval = None
     if rankings_raw is not None:
         require(answers["mode"] == "retrieved" and answers.get("rankings_sha256") == sha(rankings_raw),

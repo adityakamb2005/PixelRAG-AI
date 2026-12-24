@@ -26,10 +26,12 @@ from document_corpus import (
 )
 from document_answer_review import template as review_template
 from colab_document_eval import (
-    CANDIDATE_MODE, CONTRACT_RETRY_PROMPT, PROMPT, PROFILE, PartIndex, candidate_pin, merge_question, validate_answer,
+    CANDIDATE_MODE, CONTRACT_RETRY_PROMPT, HELD_OUT_BASELINE_MODE, PROMPT, PROFILE, PartIndex,
+    candidate_pin, merge_question, validate_answer,
 )
 from colab_retrieval import validate_pages
-from colab_t4 import CANDIDATE_DEPENDENCY_PROFILE, dependency_identity, dependency_versions
+from colab_t4 import (CANDIDATE_DEPENDENCY_PROFILE, REQUALIFIED_DEPENDENCY_PROFILE, dependency_identity,
+                     dependency_versions)
 from colab_vlm import MAX_PIXELS, MAX_NEW_TOKENS, pin
 from pixelrag_ai.config import UPSTREAM_REVISION
 from pixelrag_ai.model_snapshot import model_pin
@@ -106,10 +108,10 @@ def checked_matrix(data: bytes, rows: int) -> np.ndarray:
     return matrix
 
 
-def validate_runtime(report: dict, key: str) -> None:
+def validate_runtime(report: dict, key: str, profile: str = CANDIDATE_DEPENDENCY_PROFILE) -> None:
     runtime = report["runtime"]
-    versions = dependency_versions(CANDIDATE_DEPENDENCY_PROFILE)
-    require(report[key] == dependency_identity(CANDIDATE_DEPENDENCY_PROFILE)
+    versions = dependency_versions(profile)
+    require(report[key] == dependency_identity(profile)
             and runtime["gpu"] in ("Tesla T4", "NVIDIA Tesla T4", "NVIDIA T4")
             and runtime["compute_capability"] == [7, 5] and runtime["selected_dtype"] == "float16"
             and runtime["torch"] == versions["torch"] and runtime["torchvision"] == versions["torchvision"]
@@ -153,13 +155,13 @@ def verify_rankings(data: bytes, manifest: dict, questions: list[dict], files: d
 
 
 def check_answer_rows(report: dict, rank_hash: str, retrieval: dict, selections: dict[str, list[int]],
-                      references: dict, *, mode: str) -> dict:
+                      references: dict, *, mode: str, profile: str = CANDIDATE_DEPENDENCY_PROFILE) -> dict:
     require(report["completed"] is True and report["mode"] == mode and report["rankings_sha256"] == rank_hash
             and isinstance(report["answers"], list), "generation_run_lineage_mismatch")
     if not selections:
         require(report["generation_executed"] is False and not report["answers"], "unexpected_oracle_answers")
         return {"evaluated_cases": 0}
-    validate_runtime(report, "dependencies")
+    validate_runtime(report, "dependencies", profile)
     expected_prompt = CONTRACT_RETRY_PROMPT if mode == "contract_retry" else PROMPT
     model = pin()
     if mode == CANDIDATE_MODE:
@@ -332,9 +334,14 @@ def followup_restoration(run: dict, expected: str | None) -> dict:
 
 def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, destination: Path,
                                expected_bundle: str, *, mode: str, expected_restoration: str | None = None,
-                               candidate_split: str = "development", expected_reference: str | None = None) -> dict:
+                               candidate_split: str = "development", expected_reference: str | None = None,
+                               requalified: bool = False) -> dict:
+    require(not requalified or (candidate_split == "held_out" and mode in (CANDIDATE_MODE, HELD_OUT_BASELINE_MODE)),
+            "invalid_requalified_followup")
+    require(mode != HELD_OUT_BASELINE_MODE or requalified, "baseline_comparator_requires_requalification")
+    selection_mode = CANDIDATE_MODE if mode == HELD_OUT_BASELINE_MODE else mode
     retrieval, ranking_bytes, reference_bytes, selections, baseline_answer_sha = followup_context(
-        baseline, prepared, expected_bundle, mode=mode, candidate_split=candidate_split)
+        baseline, prepared, expected_bundle, mode=selection_mode, candidate_split=candidate_split)
     if candidate_split == "held_out":
         require(sha(reference_bytes) == expected_reference, "held_out_reference_changed")
     references = parse_json(reference_bytes)
@@ -345,9 +352,18 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
             and run["production_pipeline_verified"] is False and run["semantic_correctness_verified"] is False,
             "followup_archive_lineage_mismatch")
-    if mode == CANDIDATE_MODE:
+    if mode in (CANDIDATE_MODE, HELD_OUT_BASELINE_MODE):
         require(run.get("candidate_split", "development") == candidate_split, "followup_candidate_split_mismatch")
     restoration = followup_restoration(run, expected_restoration)
+    profile = CANDIDATE_DEPENDENCY_PROFILE
+    if requalified:
+        profile = REQUALIFIED_DEPENDENCY_PROFILE
+        require(run.get("generation_dependencies") == dependency_identity(profile), "requalified_run_lock_mismatch")
+        if run["status"] == "completed":
+            require(restoration.get("restoration_bundle_sha256") == expected_restoration
+                    and isinstance(expected_restoration, str), "requalified_run_requires_restored_bundle")
+            probe = run["locked_preflight"]
+            validate_runtime({"runtime": probe, "dependencies": probe["dependency_profile"]}, "dependencies", profile)
     if candidate_split == "held_out" and run["status"] == "stopped":
         code = run.get("failure_code")
         require(isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", code), "invalid_followup_stop_receipt")
@@ -359,13 +375,13 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
         write_json(destination / "verification.json", result)
         return result
     require(run["status"] == "completed", "followup_archive_lineage_mismatch")
-    if mode in ("contract_retry", CANDIDATE_MODE):
+    if mode in ("contract_retry", CANDIDATE_MODE, HELD_OUT_BASELINE_MODE):
         require(run.get("baseline_answers_sha256") == baseline_answer_sha, "retry_baseline_answers_changed")
     answer_bytes = members["generation/answers.json"]
     answers = parse_json(answer_bytes)
     rank_hash = sha(ranking_bytes)
-    review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode=mode)
-    if mode == CANDIDATE_MODE:
+    review = check_answer_rows(answers, rank_hash, retrieval, selections, references, mode=mode, profile=profile)
+    if mode == CANDIDATE_MODE and not requalified:
         before = bounded(baseline / "answers.json", 2_000_000)
         require(sha(before) == baseline_answer_sha, "candidate_baseline_answers_changed")
         tokens = {row["id"]: row["token_usage"] for row in parse_json(before)["answers"]}
@@ -382,8 +398,10 @@ def verify_and_import_followup(archive: Path, baseline: Path, prepared: Path, de
     write_json(destination / "review-annotations.private.json", review_template(answer_bytes, reference_bytes))
     result = {"archive_sha256": sha(data), "baseline_rankings_sha256": rank_hash,
               f"{mode}_cases": len(selections), "semantic_correctness_verified": False, **restoration}
-    if mode == CANDIDATE_MODE:
+    if mode in (CANDIDATE_MODE, HELD_OUT_BASELINE_MODE):
         result["candidate_split"] = candidate_split
+    if requalified:
+        result["generation_dependencies"] = run["generation_dependencies"]
     write_json(destination / "verification.json", result)
     return result
 
@@ -401,10 +419,24 @@ def publish_combined_import(verified: Path, destination: Path) -> None:
             time.sleep(delay)
 
 
+def verify_pair_inputs(baseline: dict, candidate: dict) -> None:
+    keys = ("gpu", "python", "torch", "torchvision", "cuda", "cudnn", "compute_capability", "selected_dtype")
+    require(all(baseline["runtime"][key] == candidate["runtime"][key] for key in keys),
+            "held_out_pair_runtime_changed")
+    for left, right in zip(baseline["answers"], candidate["answers"], strict=True):
+        require(left["id"] == right["id"] and left["sources"] == right["sources"]
+                and all(left["token_usage"][key] == right["token_usage"][key] for key in ("input_tokens", "image_grid_thw")),
+                "held_out_pair_inputs_changed")
+
+
 def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, destination: Path,
-                               expected_bundle: str, *, expected_restoration: str | None = None) -> dict:
-    required = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
-    modes = {**required, "candidate-4b.zip": CANDIDATE_MODE}
+                               expected_bundle: str, *, expected_restoration: str | None = None,
+                               requalified: bool = False, expected_reference: str | None = None) -> dict:
+    if requalified:
+        required = modes = {"held-out-2b.zip": HELD_OUT_BASELINE_MODE, "candidate-4b.zip": CANDIDATE_MODE}
+    else:
+        required = {"oracle.zip": "oracle", "contract-retry.zip": "contract_retry"}
+        modes = {**required, "candidate-4b.zip": CANDIDATE_MODE}
     data = bounded(archive, ARCHIVE_LIMIT)
     members = read_archive(data, set(modes))
     require(required.keys() <= members.keys(), "combined_followup_members_changed")
@@ -423,6 +455,13 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
             nested = members[filename]
             path = staging / filename
             path.write_bytes(nested)
+            if requalified:
+                imported = verify_and_import_followup(path, baseline, prepared, verified / mode, expected_bundle,
+                                                      mode=mode, expected_restoration=expected_restoration,
+                                                      candidate_split="held_out", expected_reference=expected_reference,
+                                                      requalified=True)
+                result["experiments"][mode] = {"status": "completed", **imported}
+                continue
             inner = read_archive(nested, allowed)
             run = parse_json(inner["run.json"])
             require(run["bundle_sha256"] == expected_bundle and run["mode"] == mode
@@ -443,6 +482,12 @@ def verify_and_import_combined(archive: Path, baseline: Path, prepared: Path, de
                 result["experiments"][mode] = {"status": "stopped", "failure_code": code,
                                                "archive_sha256": sha(nested), **restoration}
         (verified / "followups.zip").write_bytes(data)
+        if requalified:
+            result["paired_inputs_verified"] = all(row["status"] == "completed" for row in result["experiments"].values())
+            if result["paired_inputs_verified"]:
+                verify_pair_inputs(read_json(verified / HELD_OUT_BASELINE_MODE / "answers.json"),
+                                   read_json(verified / CANDIDATE_MODE / "answers.json"))
+            result["semantic_correctness_verified"] = False
         write_json(verified / "verification.json", result)
         publish_combined_import(verified, destination)
     return result
@@ -457,6 +502,7 @@ def main() -> int:
     mode.add_argument("--retry-baseline", type=Path, help="Previously verified baseline directory for a contract-retry result")
     mode.add_argument("--candidate-baseline", type=Path, help="Previously verified baseline directory for a 4B comparison")
     mode.add_argument("--held-out-candidate-baseline", type=Path, help="Previously verified baseline for the held-out 4B comparison")
+    mode.add_argument("--requalified-held-out-baseline", type=Path, help="Previously verified frozen baseline for the paired requalified run")
     mode.add_argument("--combined-baseline", type=Path, help="Previously verified baseline directory for a combined result")
     mode.add_argument("--retrieval-only", action="store_true", help="Verify frozen retrieval even if generation stopped")
     args = parser.parse_args()
@@ -466,7 +512,13 @@ def main() -> int:
         bundle_receipt = read_json(args.bundle_receipt)
         bundle = bundle_receipt["bundle_sha256"]
         restoration = bundle_receipt.get("restoration_bundle_sha256")
-        if args.combined_baseline:
+        if args.requalified_held_out_baseline:
+            require(bundle_receipt.get("generation_dependencies") == dependency_identity(REQUALIFIED_DEPENDENCY_PROFILE),
+                    "requalified_preparation_lock_mismatch")
+            receipt = verify_and_import_combined(args.archive, args.requalified_held_out_baseline, args.prepared, destination,
+                                                 bundle, expected_restoration=restoration, requalified=True,
+                                                 expected_reference=bundle_receipt.get("reference_sha256"))
+        elif args.combined_baseline:
             receipt = verify_and_import_combined(args.archive, args.combined_baseline, args.prepared, destination,
                                                  bundle, expected_restoration=restoration)
         elif baseline := args.oracle_baseline or args.retry_baseline or args.candidate_baseline or args.held_out_candidate_baseline:

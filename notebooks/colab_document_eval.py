@@ -26,8 +26,8 @@ from document_corpus import (
 )
 from colab_retrieval import build_index, digest, render_pages, search, validate_pages
 from colab_t4 import (
-    CANDIDATE_DEPENDENCY_PROFILE, ColabFP16Embedder, ProbeError, checked, load_fp16, measured,
-    preflight, runtime_modules, verify_dependencies, verify_upstream,
+    CANDIDATE_DEPENDENCY_PROFILE, REQUALIFIED_DEPENDENCY_PROFILE, ColabFP16Embedder, ProbeError,
+    checked, dependency_identity, load_fp16, measured, preflight, runtime_modules, verify_dependencies, verify_upstream,
 )
 from colab_vlm import MAX_NEW_TOKENS, MAX_PIXELS, pin, verify_vlm_snapshot
 from pixelrag_ai.config import Settings, UPSTREAM_REVISION
@@ -48,6 +48,7 @@ PROFILE = "colab-t4-document-visual-baseline-v1"
 PAGE_BYTES = 20_971_520
 CANDIDATE_PIN = ROOT / "notebooks/vlm-candidate-qwen3-vl-4b.json"
 CANDIDATE_MODE = "candidate_4b"
+HELD_OUT_BASELINE_MODE = "held_out_2b"
 
 
 def candidate_pin() -> tuple[dict, str]:
@@ -106,10 +107,10 @@ def merge_question(parts: list[PartIndex], vector: np.ndarray) -> list[dict]:
     return [{**hit, "rank": rank} for rank, hit in enumerate(candidates[:5], 1)]
 
 
-def gpu_preflight() -> tuple[object, dict, dict]:
-    identities = verify_dependencies(CANDIDATE_DEPENDENCY_PROFILE)
+def gpu_preflight(profile: str = CANDIDATE_DEPENDENCY_PROFILE) -> tuple[object, dict, dict]:
+    identities = verify_dependencies(profile)
     torch, vision = runtime_modules()
-    return torch, identities, preflight(torch, vision, dependency_profile=CANDIDATE_DEPENDENCY_PROFILE)
+    return torch, identities, preflight(torch, vision, dependency_profile=profile)
 
 
 def run_retrieval(inputs: Path, snapshot: Path, output: Path) -> None:
@@ -257,11 +258,16 @@ def generate(torch, model, processor, question: str, evidence: list[tuple[dict, 
 
 def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, oracle: Path | None = None, *,
                    contract_retry: Path | None = None, candidate_4b: Path | None = None,
-                   download_candidate: bool = False, restored_evidence: bool = False) -> None:
-    require(sum(mode is not None for mode in (oracle, contract_retry, candidate_4b)) <= 1, "generation_modes_are_exclusive")
+                   download_candidate: bool = False, restored_evidence: bool = False,
+                   held_out_2b: Path | None = None, requalified: bool = False) -> None:
+    require(sum(mode is not None for mode in (oracle, contract_retry, candidate_4b, held_out_2b)) <= 1,
+            "generation_modes_are_exclusive")
     require(not download_candidate or candidate_4b is not None, "candidate_download_needs_comparison")
-    require(not restored_evidence or any(mode is not None for mode in (oracle, contract_retry, candidate_4b)),
+    require(not restored_evidence or any(mode is not None for mode in (oracle, contract_retry, candidate_4b, held_out_2b)),
             "restored_evidence_requires_followup")
+    require(not requalified or (restored_evidence and (candidate_4b is not None or held_out_2b is not None)),
+            "requalified_requires_restored_comparison")
+    require(held_out_2b is None or requalified, "held_out_comparator_requires_requalified_profile")
     manifest, questions = read_inputs(inputs, restored_evidence=restored_evidence)
     ranking_bytes = bounded(retrieval / "rankings.json", 2_000_000)
     ranking_report = parse_json(ranking_bytes)
@@ -288,9 +294,9 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         selected = load_selection(contract_retry, ranking_bytes, manifest, rankings)
         require(bool(selected) and all(pages == retrieved[identifier] for identifier, pages in selected.items()),
                 "retry_retrieved_sources_changed")
-    elif candidate_4b is not None:
-        mode = CANDIDATE_MODE
-        selected = load_selection(candidate_4b, ranking_bytes, manifest, rankings)
+    elif (comparison := candidate_4b or held_out_2b) is not None:
+        mode = CANDIDATE_MODE if candidate_4b is not None else HELD_OUT_BASELINE_MODE
+        selected = load_selection(comparison, ranking_bytes, manifest, rankings)
         require(bool(selected) and all(pages == retrieved[identifier] for identifier, pages in selected.items()),
                 "candidate_retrieved_sources_changed")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -298,8 +304,13 @@ def run_generation(inputs: Path, snapshot: Path, retrieval: Path, output: Path, 
         write_json(output / "answers.json", {"completed": True, "mode": mode, "rankings_sha256": sha(ranking_bytes),
                                              "generation_executed": False, "answers": []})
         return
-    torch, dependencies, runtime = gpu_preflight()
-    require(dependencies == ranking_report["dependency_profile"], "generation_dependency_profile_mismatch")
+    if requalified:
+        require(ranking_report["dependency_profile"] == dependency_identity(CANDIDATE_DEPENDENCY_PROFILE),
+                "historical_retrieval_dependency_profile_mismatch")
+        torch, dependencies, runtime = gpu_preflight(REQUALIFIED_DEPENDENCY_PROFILE)
+    else:
+        torch, dependencies, runtime = gpu_preflight()
+        require(dependencies == ranking_report["dependency_profile"], "generation_dependency_profile_mismatch")
     identity = {}
     model = pin()
     if candidate_4b is None:
@@ -363,19 +374,22 @@ def main() -> int:
     mode.add_argument("--oracle", type=Path)
     mode.add_argument("--contract-retry", type=Path)
     mode.add_argument("--candidate-4b", type=Path)
+    mode.add_argument("--held-out-2b", type=Path)
     parser.add_argument("--download-candidate", action="store_true")
     parser.add_argument("--restored-evidence", action="store_true")
+    parser.add_argument("--requalified", action="store_true")
     args = parser.parse_args()
     try:
         if args.stage == "retrieve":
-            require(all(value is None for value in (args.oracle, args.contract_retry, args.candidate_4b, args.retrieval))
-                    and not args.download_candidate and not args.restored_evidence, "retrieval_rejects_labels")
+            require(all(value is None for value in (args.oracle, args.contract_retry, args.candidate_4b,
+                                                  args.held_out_2b, args.retrieval))
+                    and not (args.download_candidate or args.restored_evidence or args.requalified), "retrieval_rejects_labels")
             run_retrieval(args.inputs, args.snapshot, args.output)
         else:
             require(args.retrieval is not None, "retrieval_artifacts_required")
             run_generation(args.inputs, args.snapshot, args.retrieval, args.output, args.oracle, contract_retry=args.contract_retry,
                            candidate_4b=args.candidate_4b, download_candidate=args.download_candidate,
-                           restored_evidence=args.restored_evidence)
+                           restored_evidence=args.restored_evidence, held_out_2b=args.held_out_2b, requalified=args.requalified)
         return 0
     except Exception as error:
         print(json.dumps({"code": safe_failure_code(error), "stage": args.stage}), flush=True)

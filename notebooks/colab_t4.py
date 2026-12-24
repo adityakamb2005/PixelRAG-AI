@@ -25,10 +25,13 @@ PROFILE = "colab-t4-fp16-v1"
 LEGACY_DEPENDENCY_PROFILE = "colab-t4-py313-legacy-v1"
 DEPENDENCY_PROFILE = "colab-t4-py313-security-v2"
 CANDIDATE_DEPENDENCY_PROFILE = "colab-t4-py313-cu130-candidate"
+REQUALIFIED_DEPENDENCY_PROFILE = "colab-t4-py313-cu130-requalification"
+LOCKED_CUDA_PROFILES = (CANDIDATE_DEPENDENCY_PROFILE, REQUALIFIED_DEPENDENCY_PROFILE)
 DEPENDENCY_LOCKS = {
     LEGACY_DEPENDENCY_PROFILE: ("notebooks/deps/colab-t4-py313-legacy-v1.lock", "126c6b8c2aa6a2188a8889d50212109ddd8167e5d61564ebde891a49cc2eb26e"),
     DEPENDENCY_PROFILE: ("notebooks/deps/colab-t4-py313.lock", "b51e1534bb0eba3c9ff48f3c0cede2f1abeb6bb156709032699d694e34a9ffd7"),
     CANDIDATE_DEPENDENCY_PROFILE: ("services/ai/candidates/cu130-py313.lock", "8892e14ebcb08d4940e60106c7003f6423c30bfb4266ba3bef6fc8fe8b2af838"),
+    REQUALIFIED_DEPENDENCY_PROFILE: ("services/ai/candidates/cu130-py313-requalification.lock", "e8515a7700403fded6bcbe3a0ad3210020fd5ef0bddb01792c70e41ee43a278f"),
 }
 
 
@@ -56,8 +59,16 @@ def dependency_versions(profile: str = DEPENDENCY_PROFILE) -> dict[str, str]:
             re.findall(r"(?m)^([A-Za-z0-9_-]+)==([^\s]+)", data.decode("utf-8"))}
 
 
+def stable_patched_pillow(version: str) -> bool:
+    return (re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", version) is not None
+            and tuple(map(int, version.split("."))) >= (13, 1, 0))
+
+
 def verify_dependencies(profile: str = DEPENDENCY_PROFILE) -> dict:
-    for name, version in dependency_versions(profile).items():
+    versions = dependency_versions(profile)
+    if profile == REQUALIFIED_DEPENDENCY_PROFILE and not stable_patched_pillow(versions.get("pillow", "")):
+        raise ProbeError("stable_patched_pillow_required")
+    for name, version in versions.items():
         try:
             installed = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -88,7 +99,7 @@ def preflight(torch, vision, python_version: tuple[int, int] | None = None, *,
               dependency_profile: str = DEPENDENCY_PROFILE) -> dict:
     if (python_version or sys.version_info[:2]) != (3, 13):
         raise ProbeError("expected_colab_python_313")
-    if dependency_profile == CANDIDATE_DEPENDENCY_PROFILE:
+    if dependency_profile in LOCKED_CUDA_PROFILES:
         versions = dependency_versions(dependency_profile)
         expected_torch, expected_vision = versions["torch"], versions["torchvision"]
         actual_vision = vision.__version__
@@ -277,7 +288,7 @@ def run(snapshot: Path, source: Path, page: int, question: str, output: Path, *,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, CANDIDATE_DEPENDENCY_PROFILE),
+    parser.add_argument("--dependency-profile", choices=(DEPENDENCY_PROFILE, *LOCKED_CUDA_PROFILES),
                         default=DEPENDENCY_PROFILE)
     parser.add_argument("--model-path", type=Path)
     parser.add_argument("--input", type=Path)
@@ -288,7 +299,7 @@ def main() -> None:
     try:
         if args.preflight:
             dependencies = (verify_dependencies(args.dependency_profile)
-                            if args.dependency_profile == CANDIDATE_DEPENDENCY_PROFILE else None)
+                            if args.dependency_profile in LOCKED_CUDA_PROFILES else None)
             torch, torchvision = runtime_modules()
             result = preflight(torch, torchvision, dependency_profile=args.dependency_profile)
             if dependencies is not None:

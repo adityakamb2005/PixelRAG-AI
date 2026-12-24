@@ -240,10 +240,13 @@ def document_followup_step(workspace, mode, runner, inputs, snapshot, retrieval,
             with plan.open("x", encoding="utf-8") as stream:
                 json.dump(selection, stream)
             print(f"Generating {len(selection['selection'])} cases ({mode})", flush=True)
-            flag = {"oracle": "--oracle", "contract_retry": "--contract-retry", "candidate_4b": "--candidate-4b"}[mode]
+            flag = {"oracle": "--oracle", "contract_retry": "--contract-retry", "candidate_4b": "--candidate-4b",
+                    "held_out_2b": "--held-out-2b"}[mode]
             extra = ["--download-candidate"] if mode == "candidate_4b" else []
             if receipt.get("input_mode") == "restored_bundle":
                 extra.append("--restored-evidence")
+            if "generation_dependencies" in receipt:
+                extra.append("--requalified")
             run(workspace, mode, [sys.executable, str(runner), "generate", "--inputs", str(inputs),
                                   "--snapshot", str(snapshot), "--retrieval", str(retrieval),
                                   flag, str(plan), "--output", str(output), *extra], offline, 1800)
@@ -263,18 +266,22 @@ def followup_failure(error):
 
 def run_document_contract_retry(resume, selection, baseline_digest, runner_source, *, oracle_selection=None,
                                 candidate_manifest=None, candidate_selection=None, restored=None,
-                                candidate_split="development"):
+                                candidate_split="development", requalified_pair=False):
     require((candidate_selection is None or candidate_manifest is not None and oracle_selection is not None)
             and (candidate_manifest is None or oracle_selection is None or candidate_selection is not None),
             "followup_selection_missing")
     require(candidate_split == "development" or (
         candidate_split == "held_out" and candidate_manifest is not None and oracle_selection is None
     ), "invalid_candidate_split")
+    require(not requalified_pair or (candidate_split == "held_out" and restored is not None and not resume),
+            "requalified_pair_requires_portable_held_out")
     plans = {}
     if oracle_selection is not None:
         plans["oracle"] = oracle_selection
     if candidate_manifest is None or candidate_selection is not None:
         plans["contract_retry"] = selection
+    if requalified_pair:
+        plans["held_out_2b"] = selection
     if candidate_manifest is not None:
         plans["candidate_4b"] = candidate_selection if candidate_selection is not None else selection
     workspace = colab_workspace("pixelrag-document-followups-")
@@ -284,23 +291,27 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
     receipt = {"bundle_sha256": DOCUMENT_BUNDLE_SHA, "production_pipeline_verified": False,
                "semantic_correctness_verified": False, "runtime_diagnostics": diagnostics,
                "last_stage": "runtime_host"}
+    if requalified_pair:
+        receipt["generation_dependencies"] = {"id": PROFILE, "lock_sha256": LOCK_SHA}
     root = retrieval = env = offline = followup_runner = None
     try:
         print("Verifying the original checkpoint and cached experiment inputs", flush=True)
         runtime_host(diagnostics)
         receipt["last_stage"] = "original_checkpoint"
-        try:
-            origin = document_workspace(resume)
-            retrieval = document_checkpoint(origin)
-            baseline = origin / "baseline" / "answers.json"
-            require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
-                    and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
-                    and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
-        except (ValidationStopped, OSError, ValueError, KeyError, TypeError) as error:
-            if restored is None:
-                raise
-            receipt["cached_checkpoint_unavailable"] = followup_failure(error)
-            origin = None
+        origin = None
+        if not requalified_pair:
+            try:
+                origin = document_workspace(resume)
+                retrieval = document_checkpoint(origin)
+                baseline = origin / "baseline" / "answers.json"
+                require(baseline.parent.is_dir() and not baseline.parent.is_symlink()
+                        and baseline.is_file() and not baseline.is_symlink() and 0 < baseline.stat().st_size <= 2_000_000
+                        and sha(baseline.read_bytes()) == baseline_digest, "retry_baseline_answers_changed")
+            except (ValidationStopped, OSError, ValueError, KeyError, TypeError) as error:
+                if restored is None:
+                    raise
+                receipt["cached_checkpoint_unavailable"] = followup_failure(error)
+                origin = None
         fresh = origin is None
         receipt["input_mode"] = "restored_bundle" if fresh else "cached_workspace"
         if fresh:
@@ -359,7 +370,7 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
 
     snapshot = None
     baseline_receipt = {**receipt, "snapshot_diagnostics": {}}
-    if "failure_code" not in receipt and ("oracle" in plans or "contract_retry" in plans):
+    if "failure_code" not in receipt and any(mode in plans for mode in ("oracle", "contract_retry", "held_out_2b")):
         try:
             baseline_receipt["last_stage"] = "baseline_snapshot"
             snapshot = model_snapshot(workspace, root, env, True, baseline_receipt["snapshot_diagnostics"])
@@ -370,6 +381,8 @@ def run_document_contract_retry(resume, selection, baseline_digest, runner_sourc
     archives = {}
     for mode, plan in plans.items():
         stage_receipt = baseline_receipt
+        if mode == "held_out_2b":
+            stage_receipt = {**baseline_receipt, "candidate_split": candidate_split}
         if mode == "candidate_4b":
             stage_receipt = {**receipt, "candidate_split": candidate_split}
             if "failure_code" not in receipt:

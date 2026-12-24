@@ -138,6 +138,32 @@ def test_restore_rejects_changed_source_evidence(restored_upload):
         followups.restored_payloads(*args)
 
 
+@pytest.mark.parametrize("modified", [False, True])
+def test_requalified_bundle_reuses_only_verified_frozen_images(restored_upload, tmp_path, modified):
+    upload, specification, selection, args, _ = restored_upload
+    _, prepared, ranks, rank_bytes, _, _, source_sha, limit = args
+    if modified:
+        with ZipFile(io.BytesIO(upload)) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        entries["retrieval/part-02/pages/page-1.png"] = b"replaced bytes"
+        upload = builder.zipped_bytes(entries, 0)
+    lineage = {"reference_sha256": "a" * 64, "candidate_split": "held_out"}
+    corpus.write_json(tmp_path / "verification.json", {
+        **lineage, "cases": list(selection["selection"]), "reference_answers_included": False,
+        "restoration_bundle_sha256": corpus.sha(upload), "restoration_members": specification["members"],
+    })
+    (tmp_path / "pixelrag-document-held-out-input.zip").write_bytes(upload)
+    inputs = (tmp_path, prepared, ranks, rank_bytes, selection, lineage, source_sha, limit, b"qualified source")
+    if modified:
+        with pytest.raises(ValueError, match="frozen_held_out_member_checksum_mismatch"):
+            followups.frozen_restored_payloads(*inputs)
+    else:
+        restored = followups.frozen_restored_payloads(*inputs)
+        assert restored.pop("source.zip") == b"qualified source"
+        assert {name: corpus.sha(payload) for name, payload in restored.items()} == {
+            name: digest for name, digest in specification["members"].items() if name != "source.zip"}
+
+
 def fixture_dependency_cache(workspace, scope):
     versions = dependency_versions(scope["PROFILE"])
     for name, version in versions.items():
@@ -187,7 +213,7 @@ def test_stale_colab_cache_is_skipped_without_reinstalling_over_it(tmp_path):
     assert reused and str(work / "candidate") in environment["PYTHONPATH"]
 
 
-@pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle", "held_out"])
+@pytest.mark.parametrize("execution", ["fresh", "invalid_checkpoint", "without_gpu", "interrupted", "no_bundle", "held_out", "paired"])
 def test_portable_followup_restores_missing_workspace_and_packages_results(
         restored_upload, visual_source, tmp_path, monkeypatch, execution):
     upload, specification, selection, args, image = restored_upload
@@ -224,6 +250,9 @@ def test_portable_followup_restores_missing_workspace_and_packages_results(
                                        "selected_dtype": "float16"})
             return report
         assert "--restored-evidence" in command and not any(flag == "index" for flag in command)
+        if execution == "paired":
+            assert "--requalified" in command
+            assert ("--held-out-2b" if label == "held_out_2b" else "--candidate-4b") in command
         inputs = Path(command[command.index("--inputs") + 1])
         assert runner.read_inputs(inputs, restored_evidence=True)[0] == manifest
         with pytest.raises(ValueError, match="unexpected_corpus_input_members"):
@@ -245,13 +274,24 @@ def test_portable_followup_restores_missing_workspace_and_packages_results(
                  model_snapshot=lambda *_: tmp_path / "fixture-model")
 
     def execute():
-        kwargs = ({"candidate_split": "held_out"} if execution == "held_out"
+        kwargs = ({"candidate_split": "held_out", "requalified_pair": execution == "paired"}
+                  if execution in ("held_out", "paired")
                   else {"oracle_selection": selection, "candidate_selection": selection})
-        scope["run_document_contract_retry"](missing, selection, "a" * 64, b"fixture runner",
+        scope["run_document_contract_retry"]("" if execution == "paired" else missing, selection, "a" * 64, b"fixture runner",
             candidate_manifest=json.dumps({"revision": "b" * 40}).encode(),
             restored=None if execution == "no_bundle" else specification, **kwargs)
 
     execute()
+    if execution == "paired":
+        assert len(uploads) == len(installs) == 1 and stages == ["locked_preflight", "held_out_2b", "candidate_4b"]
+        with ZipFile(downloads[-1]) as archive:
+            assert set(archive.namelist()) == {"held-out-2b.zip", "candidate-4b.zip"}
+            for name in archive.namelist():
+                with ZipFile(io.BytesIO(archive.read(name))) as result:
+                    receipt = json.loads(result.read("run.json"))
+                    assert receipt["status"] == "completed" and receipt["candidate_split"] == "held_out"
+                    assert receipt["generation_dependencies"] == {"id": scope["PROFILE"], "lock_sha256": scope["LOCK_SHA"]}
+        return
     if execution == "held_out":
         assert len(uploads) == len(installs) == 1 and stages == ["locked_preflight", "candidate_4b"]
         with ZipFile(downloads[-1]) as archive:
@@ -697,6 +737,33 @@ def test_retry_runs_one_selected_case_with_same_sources(visual_source, tmp_path,
     assert calls[-1] == (questions[0]["query"], [1, 2, 3], runner.SYSTEM_PROMPT)
     assert snapshots == [(snapshot, candidate["model_id"], 14.5, True)]
 
+    restore = tmp_path / "restored"
+    restore.mkdir()
+    for filename in ("corpus.json", "questions.json"):
+        (restore / filename).write_bytes((prepared / filename).read_bytes())
+    retrieved = tmp_path / "paired-retrieval"
+    retrieved.mkdir()
+    ranking["dependency_profile"] = runner.dependency_identity(runner.CANDIDATE_DEPENDENCY_PROFILE)
+    corpus.write_json(retrieved / "rankings.json", ranking)
+    pair_plan = tmp_path / "paired-plan.json"
+    corpus.write_json(pair_plan, {"ranking_sha256": corpus.sha((retrieved / "rankings.json").read_bytes()),
+                                  "selection": {"q001": [1, 2, 3]}})
+    profiles = []
+
+    def paired_preflight(profile):
+        profiles.append(profile)
+        return None, runner.dependency_identity(profile), {"memory": {"free_gib": 14.5}}
+
+    monkeypatch.setattr(runner, "gpu_preflight", paired_preflight)
+    for key, mode in (("held_out_2b", runner.HELD_OUT_BASELINE_MODE), ("candidate_4b", runner.CANDIDATE_MODE)):
+        output = tmp_path / key
+        runner.run_generation(restore, snapshot, retrieved, output, restored_evidence=True, requalified=True,
+                              **{key: pair_plan})
+        report = corpus.read_json(output / "answers.json")
+        assert report["mode"] == mode and report["prompt"] == runner.PROMPT
+    assert profiles == [runner.REQUALIFIED_DEPENDENCY_PROFILE] * 2
+    assert calls[-1] == calls[-2] == (questions[0]["query"], [1, 2, 3], runner.SYSTEM_PROMPT)
+
 
 def test_candidate_snapshot_checks_memory_hashes_and_builtin_model_identity(tmp_path, monkeypatch):
     model, _ = runner.candidate_pin()
@@ -809,6 +876,157 @@ def test_oracle_import_requires_the_same_baseline_and_only_the_offline_selection
     hardcopy(bad)
     with pytest.raises(ValueError, match="generation_sources_changed"):
         verifier.verify_and_import_followup(bad, baseline, prepared, tmp_path / "bad-import", bundle, mode="oracle")
+
+
+@pytest.mark.parametrize("variation", ["pass", "stopped", "different_inputs", "wrong_lock"])
+def test_import_requalified_held_out_pair(visual_source, tmp_path, monkeypatch, variation):
+    prepared, manifest, _ = visual_source
+    reference_bytes = json.dumps({"references": {"q001": {"category": "fixture", "split": "held_out",
+                                                         "criteria": ["Synthetic criterion."], "groups": [[1]]}}}).encode()
+    ranks = b"frozen ranking fixture"
+    images = {"corpus": manifest, "parts": [{"id": part["id"], "pages": [{"image": {"sha256": "a" * 64}}]
+                                             * part["page_count"]} for part in manifest["parts"]]}
+    monkeypatch.setattr(verifier, "followup_context", lambda *_args, **_kw: (
+        images, ranks, reference_bytes, {"q001": [1]}, "b" * 64))
+    profile = runner.REQUALIFIED_DEPENDENCY_PROFILE
+    identity = verifier.dependency_identity(profile)
+    versions = verifier.dependency_versions(profile)
+    runtime = {"gpu": "Tesla T4", "compute_capability": [7, 5], "selected_dtype": "float16",
+               "torch": versions["torch"], "torchvision": versions["torchvision"], "cuda": "13.0", "cudnn": 91000,
+               "python": "3.13.16", "production_python_312_profile_validated": False, "memory": {"free_gib": 14.4}}
+    bundle, restoration = "c" * 64, "d" * 64
+    archive = tmp_path / "pair.zip"
+    with ZipFile(archive, "w") as pair:
+        for mode, model in ((runner.HELD_OUT_BASELINE_MODE, runner.pin()), (runner.CANDIDATE_MODE, runner.candidate_pin()[0])):
+            stopped = mode == runner.CANDIDATE_MODE and variation == "stopped"
+            receipt = {"mode": mode, "status": "stopped" if stopped else "completed", "bundle_sha256": bundle,
+                       "production_pipeline_verified": False, "semantic_correctness_verified": False,
+                       "candidate_split": "held_out", "input_mode": "restored_bundle", "restoration_bundle_sha256": restoration,
+                       "generation_dependencies": identity, "baseline_answers_sha256": "b" * 64,
+                       "locked_preflight": {**runtime, "dependency_profile": identity}}
+            if stopped:
+                receipt["failure_code"] = "interrupted"
+            number = 1
+            source = {"citation_id": str(uuid5(NAMESPACE_URL, f"pixelrag:visual-corpus:{manifest['original_sha256']}:{number}")),
+                      "original_page": number, "part": "part-01", "local_page": 1, "sha256": "a" * 64}
+            draft = json.dumps({"content": "Synthetic answer.", "answer_status": "grounded", "citation_ids": [source["citation_id"]]})
+            changed = mode == runner.CANDIDATE_MODE and variation == "different_inputs"
+            row = {"id": "q001", "sources": [source], "raw_output": draft, "output_contract_valid": True,
+                   "answer": runner.validate_answer(draft, [source], True, model_id=model["model_id"]),
+                   "token_usage": {"input_tokens": 21 if changed else 20, "generated_tokens": 2,
+                                   "eos_reached": True, "image_grid_thw": [[1, 2, 2]]},
+                   "generation": fixture_measurement()}
+            generation = {"mode": mode, "completed": True, "rankings_sha256": corpus.sha(ranks), "profile": runner.PROFILE,
+                          "runtime": runtime, "dependencies": identity, "prompt": runner.PROMPT, "model_revision": model["revision"],
+                          "snapshot_checksums_verified": True, "generation_executed": True,
+                          "independent_grounding_review_complete": False, "application_citations_verified": False,
+                          "model_load": fixture_measurement(), "answers": [row]}
+            if mode == runner.CANDIDATE_MODE:
+                generation["model_file_manifest_sha256"] = runner.candidate_pin()[1]
+                if variation == "wrong_lock":
+                    generation["dependencies"] = verifier.dependency_identity(runner.CANDIDATE_DEPENDENCY_PROFILE)
+            payload = io.BytesIO()
+            with ZipFile(payload, "w") as single:
+                single.writestr("run.json", json.dumps(receipt))
+                if not stopped:
+                    single.writestr("generation/answers.json", json.dumps(generation))
+                    single.writestr("generation/q001.json", json.dumps(row))
+            pair.writestr(f"{mode.replace('_', '-')}.zip", payload.getvalue())
+
+    destination = tmp_path / "import"
+    args = (archive, tmp_path, prepared, destination, bundle)
+    options = {"expected_restoration": restoration, "requalified": True, "expected_reference": corpus.sha(reference_bytes)}
+    if variation in ("different_inputs", "wrong_lock"):
+        code = "held_out_pair_inputs_changed" if variation == "different_inputs" else "candidate_runtime_provenance_mismatch"
+        with pytest.raises(ValueError, match=code):
+            verifier.verify_and_import_combined(*args, **options)
+        assert not destination.exists()
+    else:
+        result = verifier.verify_and_import_combined(*args, **options)
+        assert result["paired_inputs_verified"] is (variation == "pass")
+        assert result["semantic_correctness_verified"] is False
+        from document_answer_review import summarize
+
+        baseline_result = destination / runner.HELD_OUT_BASELINE_MODE
+        answers = (baseline_result / "answers.json").read_bytes()
+        review = corpus.read_json(baseline_result / "review-annotations.private.json")
+        review.update(reviewer_kind="assistant", cases={"q001": {"facts": ["supported"], "visual_grounding": "supported",
+                                                                  "citations_supported": True, "unsupported_claims": 0}})
+        assert summarize(answers, reference_bytes, review)["summary"]["held_out"]["passed"] == 1
+        other = json.loads(reference_bytes)
+        other["references"]["q002"] = other["references"]["q001"]
+        widened_refs = json.dumps(other).encode()
+        review["reference_sha256"] = corpus.sha(widened_refs)
+        with pytest.raises(ValueError, match="review_held_out_case_coverage_mismatch"):
+            summarize(answers, widened_refs, review)
+        assert result["experiments"][runner.CANDIDATE_MODE]["status"] == ("stopped" if variation == "stopped" else "completed")
+
+
+def test_requalified_preparation_requires_stable_patched_pillow_before_packaging(monkeypatch):
+    import colab_t4
+
+    for version in ("13.0.0", "13.1.0.dev1", "13.1.0a1", "13.1.0+nightly"):
+        monkeypatch.setattr(colab_t4, "dependency_versions", lambda _profile: {"pillow": version})
+        with pytest.raises(ValueError, match="stable_patched_pillow_required"):
+            followups.qualified_colab_source({})
+        with pytest.raises(colab_t4.ProbeError, match="stable_patched_pillow_required"):
+            colab_t4.verify_dependencies(colab_t4.REQUALIFIED_DEPENDENCY_PROFILE)
+
+
+@pytest.mark.parametrize("advisory", [False, True])
+def test_qualified_source_audits_exact_staged_lock_before_packaging(tmp_path, monkeypatch, advisory):
+    import colab_t4
+
+    name = "services/ai/candidates/cu130-py313-requalification.lock"
+    lock = b"synthetic qualified lock"
+    digest = corpus.sha(lock)
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    path.write_bytes(lock)
+    monkeypatch.setattr(followups, "ROOT", tmp_path)
+    monkeypatch.setitem(colab_t4.DEPENDENCY_LOCKS, colab_t4.REQUALIFIED_DEPENDENCY_PROFILE, (name, digest))
+    monkeypatch.setattr(colab_t4, "dependency_versions", lambda _profile: {"pillow": "13.1.0"})
+    checks = []
+    monkeypatch.setattr(followups, "check_published_pillow", lambda version, data: checks.append((version, data)))
+
+    def lookup(packages):
+        assert packages == [("pillow", "13.1.0"), ("torch", "2.13.0"), ("torch", "2.13.0+cu130")]
+        return {"synthetic_advisory": advisory}
+
+    monkeypatch.setattr(followups.runpy, "run_path", lambda _path: {
+        "locked_packages": lambda selected: [("pillow", "13.1.0"), ("torch", "2.13.0+cu130")] if selected == path else [],
+        "request_batch": lookup, "summarize": lambda _packages, response: [response] if response["synthetic_advisory"] else [],
+    })
+    staged = builder.zipped_bytes({name: lock}, 0)
+    source = {"SOURCE_FILES": ("services/ai/candidates/cu130-py313.lock",), "source_bundle": lambda _files: staged}
+    if advisory:
+        with pytest.raises(ValueError, match="requalified_lock_has_advisories"):
+            followups.qualified_colab_source(source)
+    else:
+        assert followups.qualified_colab_source(source) == ((name,), (colab_t4.REQUALIFIED_DEPENDENCY_PROFILE, name, digest), staged)
+    assert checks == [("13.1.0", lock)]
+
+
+@pytest.mark.parametrize("variant", ["matched", "different_hash", "wrong_platform", "yanked"])
+def test_requalified_preparation_requires_an_official_locked_colab_wheel(monkeypatch, variant):
+    digest = "a" * 64
+    lock = f"pillow==13.1.0 \\\n    --hash=sha256:{digest}\n".encode()
+    wheel = {"packagetype": "bdist_wheel", "yanked": variant == "yanked",
+             "filename": "pillow-13.1.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+             "digests": {"sha256": "b" * 64 if variant == "different_hash" else digest}}
+    if variant == "wrong_platform":
+        wheel["filename"] = wheel["filename"].replace("x86_64", "aarch64")
+
+    def fetch(url, *, timeout):
+        assert url == "https://pypi.org/pypi/Pillow/13.1.0/json" and timeout == 15
+        return io.BytesIO(json.dumps({"info": {"version": "13.1.0"}, "urls": [wheel]}).encode())
+
+    monkeypatch.setattr(followups, "urlopen", fetch)
+    if variant == "matched":
+        followups.check_published_pillow("13.1.0", lock)
+    else:
+        with pytest.raises(ValueError, match="official_colab_pillow_wheel_not_locked"):
+            followups.check_published_pillow("13.1.0", lock)
 
 
 def test_measurements_reject_invalid_latency_and_inconsistent_gpu_peaks():

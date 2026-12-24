@@ -102,11 +102,54 @@ The prepared private notebook and input ZIP under
 `.local/colab/computer-networks/held-out-4b-cache-checked/` retain the baseline
 lock and frozen inputs. Keep this bundle as historical evidence. The
 [replacement locks](../docs/pixelrag-verification.md#resolution-of-the-replacement-dependency-sets)
-still fail the Pillow audit. After the exact Colab lock passes the audit and
-native smoke, issue a dependency-qualified notebook with a new profile digest
-and the same evidence and protocol. If the environment changes, run both
-generation models on the new runtime to isolate model differences. Retain
-the original 2B output and score separately.
+still fail the Pillow audit. Once a fixed stable Pillow wheel is published,
+regenerate `services/ai/candidates/cu130-py313-requalification.lock`, verify its
+Linux wheel hashes, and update its SHA-256 under `REQUALIFIED_DEPENDENCY_PROFILE`
+in `notebooks/colab_t4.py`. Use the reviewed and committed lock and source to
+prepare a fresh private bundle from the already verified held-out archive.
+The preparation verifies the archived images against the original rankings,
+so this path needs no PDF rerendering or embedding run. Run from the repository root.
+
+```powershell
+. .\scripts\dev-environment.ps1
+$python = 'services/ai/.venv/Scripts/python.exe'
+$prepared = '.local/evaluation/computer-networks/prepared-v2'
+$baseline = '.local/evaluation/computer-networks/suo399ct'
+$releaseBundle = '.local/colab/computer-networks/held-out-4b-release'
+& $python scripts/prepare-document-contract-retry.py `
+  --bundle .local/colab/computer-networks/baseline-v1 `
+  --baseline $baseline --prepared $prepared --destination $releaseBundle `
+  --frozen-held-out .local/colab/computer-networks/held-out-4b-cache-checked `
+  --candidate-4b --held-out --requalified-pair
+```
+
+If the private archive is unavailable, replace `--frozen-held-out` and its path
+with `--portable-pdf` and the permitted original Computer Networks PDF path.
+Preparation requires an official stable CPython 3.13 Linux wheel whose hash
+matches the selected lock and a clean advisory audit of that lock. Open
+`pixelrag_document_candidate_held_out.ipynb` from the new directory in private
+Colab, connect a free T4 and run the code cell. Upload only its matching
+`pixelrag-document-held-out-input.zip`. The notebook checks the locked CUDA FP16
+runtime and runs the 2B and 4B models sequentially on the frozen evidence. Keep
+the original 2B result and score separately. Download the paired results ZIP
+to an ignored directory and set `$resultsZip` to its path.
+
+```powershell
+& $python scripts/verify-document-evaluation.py --archive $resultsZip `
+  --prepared $prepared --bundle-receipt "$releaseBundle/verification.json" `
+  --requalified-held-out-baseline $baseline `
+  --destination .local/evaluation/computer-networks/held-out-4b-release
+```
+
+A complete paired import reports `paired_inputs_verified: true`. The importer
+checks both model pins, lock identity, the source order and hashes, and the
+processed input tokens and image grids. A stopped model run retains its private
+receipt and any partial reports. Independent grading remains a separate step.
+Complete each model's generated `review-annotations.private.json` using the
+frozen rubric before comparing the outcomes. Summarize each completed review
+with `evaluation/document_answer_review.py --answers <answers.json> --references
+<references.private.json> --review <review-annotations.private.json>
+--destination <new-ignored-review-summary.json>`.
 
 The study uses all 11 preregistered held-out cases and exactly the original top
 three page images for each. It sends no expected answers, rubric criteria, 2B
@@ -115,7 +158,7 @@ outputs, oracle pages or retry prompt to generation. The original baseline is th
 because its reference-page diagnostic was already reviewed. The q017 oracle
 answer cannot substitute for either paired answer.
 
-Import the downloaded archive using
+For an older single-model held-out archive, import using
 `scripts/verify-document-evaluation.py --held-out-candidate-baseline
 <verified-baseline-directory>` with `--bundle-receipt` set to the new private
 `verification.json`. The verifier binds the run to the frozen rubric, archive,

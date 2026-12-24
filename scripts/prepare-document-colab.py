@@ -40,9 +40,9 @@ def zipped_bytes(payloads: dict[str, bytes], compression: int) -> bytes:
     return stream.getvalue()
 
 
-def source_bundle() -> bytes:
+def source_bundle(files: tuple[str, ...] = SOURCE_FILES) -> bytes:
     payloads = {}
-    for name in SOURCE_FILES:
+    for name in files:
         data = subprocess.check_output(["git", "show", f":{name}"], cwd=ROOT, timeout=15)
         require(0 < len(data) <= MAX_SOURCE, "source_byte_limit")
         payloads[name] = data
@@ -74,13 +74,17 @@ def shared_bootstrap(source: str) -> str:
     return "\n\n".join(code)
 
 
-def notebook_cell(bundle: bytes, members: dict[str, str], parts: list[str]) -> str:
+def notebook_cell(bundle: bytes, members: dict[str, str], parts: list[str], *,
+                  source_files: tuple[str, ...] = SOURCE_FILES,
+                  generation_profile: tuple[str, str, str] | None = None) -> str:
     notebook = parse_json((ROOT / "notebooks/pixelrag_complete_gpu_validation.ipynb").read_bytes())
     original = next(cell for cell in notebook["cells"] if cell["cell_type"] == "code")
     bootstrap = shared_bootstrap("".join(original["source"]))
     driver = (ROOT / "notebooks/colab_document_driver.py").read_text(encoding="utf-8")
     configuration = (f"DOCUMENT_BUNDLE_SHA = {sha(bundle)!r}\nDOCUMENT_MEMBER_SHAS = {members!r}\n"
-                     f"DOCUMENT_SOURCE_FILES = {SOURCE_FILES!r}\nDOCUMENT_PARTS = {parts!r}")
+                     f"DOCUMENT_SOURCE_FILES = {source_files!r}\nDOCUMENT_PARTS = {parts!r}")
+    if generation_profile is not None:
+        configuration += f"\nPROFILE, LOCK, LOCK_SHA = {generation_profile!r}"
     cell = f"{bootstrap}\n\n{configuration}\n\n{driver}\n\nrun_document_baseline()\n"
     compile(cell, "pixelrag_document_evaluation.ipynb", "exec")
     return cell

@@ -63,14 +63,11 @@ requires external access, a publishable dependency, or independent human review.
    runtime audit as well. Follow the [lock recompilation procedure](pixelrag-verification.md#resolution-of-the-replacement-dependency-sets)
    when a fixed Pillow wheel is published. Record the exact lock hashes in the
    notebook and image used for each check.
-2. Open the dependency-qualified `pixelrag_document_candidate_held_out.ipynb`
-   in a private Colab session. Select **Runtime → Change runtime type → T4 GPU**,
-   connect, and run the code cell. Upload the matching one-file
-   `pixelrag-document-held-out-input.zip` when prompted. Keep the download
-   private and import it with the freshly generated `verification.json` using
-   the [held-out procedure](../evaluation/vlm-candidates.md#held-out-run). A new
-   runtime keeps the same questions, ranked images, prompts and decoding
-   settings. Compare the two models under the same revised environment.
+2. Generate the audited paired Colab bundle with `--requalified-pair`. Open the
+   generated notebook in a private Colab session, select a free T4 runtime and
+   upload its matching input ZIP. Keep the download private and import both
+   runs with the new `verification.json`. Complete independent grading on the
+   frozen rubric. [Exact preparation and import commands](../evaluation/vlm-candidates.md#held-out-run)
 3. On the authorized L4, follow the [network-disabled container commands](cloud-gpu.md#isolated-python-312-and-cuda-13-compatibility-probe)
    for the qualified Linux Python 3.12 lock. Preserve both the CUDA 13 native
    BF16 kernel and pinned image/query embedding results. Keep the model mount
