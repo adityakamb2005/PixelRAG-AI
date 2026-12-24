@@ -341,6 +341,22 @@ async def test_experimental_page_uuid_requires_an_actual_owned_database_page():
     pool.execute.assert_not_called()
 
 
+@pytest.mark.parametrize("field,value", [
+    ("rank", True), ("rank", 1.0), ("rank", 2),
+    ("page_number", True), ("page_number", 1.0),
+    ("score", True), ("score", float("nan")), ("score", float("inf")),
+])
+async def test_malformed_retrieval_metadata_is_rejected_before_page_lookup(field, value):
+    owner, document, version, _, hit = citation_boundary_fixture()
+    hit[field] = value
+    pool = AsyncMock()
+    with pytest.raises(ValueError, match="Invalid retrieval metadata"):
+        await Repository(pool).validate_hits(
+            owner, [{"document_id": document, "index_version": version}], [hit], 1,
+        )
+    pool.fetchrow.assert_not_awaited()
+
+
 @pytest.mark.parametrize("owned_document", [False, True])
 async def test_experimental_page_uuid_cannot_mint_a_signed_source(owned_document):
     owner, document, _, experimental, _ = citation_boundary_fixture()

@@ -2,7 +2,6 @@ import base64
 import hashlib
 import json
 import logging
-import math
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -664,12 +663,18 @@ class Repository:
                 or str(version) != allowed[str(document)]
                 or citation in seen
                 or (document, page) in pages_seen
-                or hit["rank"] in ranks_seen
             ):
                 raise ValueError("Out-of-scope source")
+            rank, page_number, score = hit.get("rank"), hit.get("page_number"), hit.get("score")
+            if (
+                type(rank) is not int or not 1 <= rank <= top_k or rank in ranks_seen
+                or type(page_number) is not int or page_number < 1
+                or type(score) not in (float, int) or not -1.001 <= score <= 1.001
+            ):
+                raise ValueError("Invalid retrieval metadata")
             seen.add(citation)
             pages_seen.add((document, page))
-            ranks_seen.add(hit["rank"])
+            ranks_seen.add(rank)
             row = await self.pool.fetchrow(
                 "select * from public.document_pages where owner_id=$1 and document_id=$2 and id=$3",
                 owner,
@@ -678,16 +683,10 @@ class Repository:
             )
             if (
                 row is None
-                or row["page_number"] != hit["page_number"]
+                or row["page_number"] != page_number
                 or hit["image"] != {"bucket": "page-images", "key": row["image_path"]}
             ):
                 raise ValueError("Source page mismatch")
-            if (
-                not math.isfinite(hit["score"])
-                or not -1.001 <= hit["score"] <= 1.001
-                or not 1 <= hit["rank"] <= 10
-            ):
-                raise ValueError("Invalid retrieval metadata")
         return hits
 
     async def complete_turn(
